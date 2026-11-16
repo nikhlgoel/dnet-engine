@@ -24,7 +24,7 @@
   let done = $state(false);
   let asked = $state(0);
 
-  const connected = $derived((app.look?.switch.on ?? false) === true);
+  const connected = $derived(app.tunnelUp);
 
   async function make(event: Event): Promise<void> {
     event.preventDefault();

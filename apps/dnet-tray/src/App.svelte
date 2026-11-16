@@ -3,12 +3,13 @@
   import { AppState } from './lib/app.svelte';
   import type { Bridge } from './lib/bridge';
   import type { WindowChrome } from './lib/chrome';
-  import { chips as chipsOf, freshness, strip as cellsOf } from './lib/describe';
+  import { chips as chipsOf, freshness, liveFrom, strip as cellsOf } from './lib/describe';
   import { en } from './lib/messages';
   import About from './lib/About.svelte';
   import Caption from './components/Caption.svelte';
   import Consent from './components/Consent.svelte';
   import Dock from './components/Dock.svelte';
+  import Icon from './components/Icon.svelte';
   import Intro from './components/Intro.svelte';
   import Mark from './components/Mark.svelte';
   import Drawer from './components/Drawer.svelte';
@@ -50,6 +51,14 @@
   const chipRows = $derived(app.snapshot ? chipsOf(app.snapshot) : []);
   const cellRows = $derived(app.snapshot ? cellsOf(app.snapshot) : []);
   const onStatus = $derived(app.view === 'status');
+  const manage = [
+    { view: 'endpoints' as const, label: t.nav.endpoints, icon: 'endpoints' as const },
+    { view: 'rules' as const, label: t.nav.rules, icon: 'rules' as const },
+  ];
+  // The pages that belong to Servers keep it lit, so a person always knows where they are.
+  const topCurrent = $derived(
+    app.view === 'wizard' || app.view === 'join' || app.view === 'invite' ? 'endpoints' : app.view,
+  );
 
   // Theme and motion are attributes of the root, where the design tokens look for them.
   $effect(() => {
@@ -58,6 +67,8 @@
     else root.removeAttribute('data-theme');
     if (still) root.setAttribute('data-motion', 'reduce');
     else root.removeAttribute('data-motion');
+    if (app.solid) root.setAttribute('data-solid', '');
+    else root.removeAttribute('data-solid');
   });
 
   // A state change is announced once: a failure interrupts, everything else waits its turn.
@@ -136,9 +147,28 @@
         <Wordmark />
         <span class="engine">engine</span>
       </button>
-      <div class="heartbeat" aria-live="off">
-        <i class:stale={!beat.live}></i>
-        <span class="num">{beat.text}</span>
+      <div class="top-right">
+        <!-- Servers and Rules: places to go and manage now and then, not stations of the bar below. -->
+        <div class="manage" role="group" aria-label={t.nav.manage}>
+          {#each manage as m (m.view)}
+            <a
+              href={`#${m.view}`}
+              aria-label={m.label}
+              aria-current={topCurrent === m.view ? 'page' : undefined}
+              onclick={(event) => {
+                event.preventDefault();
+                app.go(m.view);
+              }}
+            >
+              <Icon name={m.icon} size={16} />
+              <span>{m.label}</span>
+            </a>
+          {/each}
+        </div>
+        <div class="heartbeat" aria-live="off">
+          <i class:stale={!beat.live}></i>
+          <span class="num">{beat.text}</span>
+        </div>
       </div>
     </header>
 
@@ -147,6 +177,7 @@
         <Scene
           look={app.look}
           chips={chipRows}
+          live={liveFrom(app.snapshot)}
           {still}
           visible={app.visible}
           themeKey={`${dark ?? 'system'}`}
@@ -156,7 +187,6 @@
           look={app.look}
           warnings={app.snapshot.warnings}
           notice={app.notice}
-          ontoggle={() => void app.toggle()}
           onaction={() => app.look?.action && void app.act(app.look.action.id)}
         />
       {:else if onStatus}
@@ -191,15 +221,14 @@
       <div></div>
     {/if}
 
-    <!-- The pages that belong to Servers keep it lit, so a person always knows where they are. -->
     <Dock
-      current={app.view === 'wizard' || app.view === 'join' || app.view === 'invite' ? 'endpoints' : app.view}
+      current={app.view}
       onnavigate={(view) => app.go(view)}
     />
   </div>
 </div>
 
-{#if !introOver && !still}
+{#if app.intro && !introOver && !still}
   <Intro running={app.visible} ondone={() => (introOver = true)} />
 {/if}
 
@@ -308,6 +337,59 @@
     color: var(--c-text-3);
     padding-bottom: 3px;
     text-transform: uppercase;
+  }
+
+  .top-right {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-4);
+  }
+
+  .manage {
+    display: inline-flex;
+    gap: var(--s-1);
+  }
+
+  .manage a {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    height: 32px;
+    padding: 0 var(--s-3);
+    border-radius: var(--r-pill);
+    color: var(--c-text-2);
+    text-decoration: none;
+    font: 500 var(--fs-xs) / 1 var(--font-display);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    transition:
+      background var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease);
+  }
+
+  .manage a:hover,
+  .manage a[aria-current='page'] {
+    background: var(--c-card);
+    color: var(--c-text);
+  }
+
+  .manage a[aria-current='page'] {
+    box-shadow: inset 0 -2px 0 var(--c-accent);
+  }
+
+  .manage a:focus-visible {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 2px;
+  }
+
+  @container (max-width: 700px) {
+    .manage a span {
+      display: none;
+    }
+
+    .manage a {
+      padding: 0 var(--s-2);
+    }
   }
 
   .heartbeat {

@@ -32,7 +32,7 @@ const alerts = (): HTMLElement[] => within(document.querySelector('section.view'
 async function openWizard(options: MockOptions = {}): Promise<MockController> {
   const mock = mount(options);
   await screen.findByRole('switch');
-  await fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Servers' }));
+  await fireEvent.click(screen.getByRole('link', { name: 'Servers' }));
   await click('Set up a server for me');
   await screen.findByRole('heading', { level: 1, name: 'Set up your server' });
   return mock;

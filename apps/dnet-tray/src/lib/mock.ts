@@ -32,39 +32,39 @@ export type MockNetworks = 'one' | 'two' | 'three';
 /** What each failure says, in the words the service would send (title, detail, action). */
 export const MOCK_FAILURES: Record<FailureCause, { title: string; detail: string; action: string }> = {
   NoEndpointReachable: {
-    title: 'None of your endpoints are reachable.',
-    detail: 'DNet Engine tried every endpoint you have added and none answered.',
-    action: 'Check that the endpoint server is running and that this network allows connections to it, or add another endpoint.',
+    title: 'Can’t reach your server',
+    detail: 'DNet Engine couldn’t connect to any of your servers from this network, so nothing is going through it right now.',
+    action: 'Check that your server is switched on, or try another network, such as mobile data. If you have a second server, add it under Servers.',
   },
   AllProfilesBlocked: {
-    title: 'This network is blocking every connection method.',
-    detail: 'All three methods were tried and none got through.',
-    action: 'Try a different network, such as mobile data, or check for an update that adds a method this network does not recognise.',
+    title: 'This network is blocking DNet Engine',
+    detail: 'Your server is there, but this network is blocking every way DNet Engine has of talking to it, so nothing can go through.',
+    action: 'Try another network, such as mobile data, or look for an update that adds a new way to connect.',
   },
   CaptivePortalUnsatisfied: {
-    title: 'This network needs you to log in first.',
-    detail: 'It is asking for a sign-in page before it lets anything out.',
-    action: 'Open a browser, complete the network’s sign-in page, then connect again.',
+    title: 'Sign in to this network first',
+    detail: 'This network is holding all traffic until you sign in on its web page, which also stops DNet Engine from connecting.',
+    action: 'Open a browser, finish the network’s sign-in page, then turn DNet Engine on again.',
   },
   InsufficientPrivilege: {
-    title: 'DNet Engine needs administrator rights.',
-    detail: 'Its background service is not running with the permission it needs.',
-    action: 'Start the DNet Engine service as the system or as an administrator, then try again.',
+    title: 'DNet Engine needs administrator permission',
+    detail: 'The background service doesn’t have the permission it needs to change network settings, so it won’t start a connection.',
+    action: 'Restart the DNet Engine service as an administrator, or reinstall DNet Engine, then try again.',
   },
   CoreFailedPersistently: {
-    title: 'A component keeps failing to start.',
-    detail: 'It stopped 5 times in a row, so DNet Engine has given up on it for now.',
-    action: 'Open the activity list to read what it last said, then restart the service.',
+    title: 'Part of DNet Engine keeps stopping',
+    detail: 'The main connection engine stopped several times in a row, so DNet Engine has stopped restarting it to avoid a loop.',
+    action: 'Open Activity to read what it said, then restart the service. If it keeps happening, report the problem.',
   },
   NoUsablePath: {
-    title: 'No usable network connection.',
-    detail: 'This computer has no network that can reach the internet.',
-    action: 'Connect to a network, then try again.',
+    title: 'No internet connection DNet Engine can use',
+    detail: 'None of this computer’s connections to the internet can be used. DNet Engine needs one that gives an IPv4 address.',
+    action: 'Connect to Wi-Fi or mobile data, then try again.',
   },
   ConfigurationInvalid: {
-    title: 'Configuration is invalid: the endpoint address is empty.',
-    detail: 'Nothing was changed on this computer.',
-    action: 'Check the endpoint’s address and connection details, or add the endpoint again.',
+    title: 'A setting can’t be used',
+    detail: 'The server’s address is empty. Nothing was changed on this computer.',
+    action: 'Check the server’s address and connection details, or add the server again.',
   },
 };
 

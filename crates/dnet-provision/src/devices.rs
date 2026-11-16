@@ -152,6 +152,9 @@ struct ReportWire {
     devices: Option<u32>,
     #[serde(default)]
     list: Option<Vec<ListedDevice>>,
+    /// The device's own login on the REALITY carrier, from a server that makes one (T213).
+    #[serde(default)]
+    carrier_id: Option<String>,
 }
 
 /// One device as the server lists it.
@@ -175,6 +178,9 @@ pub struct DeviceAdded {
     pub devices: u32,
     /// Whether the device was new: asking again for one the server already has is not an error.
     pub added: bool,
+    /// The device's own login on the REALITY carrier, when the server makes one (T213). `None` from a server set up
+    /// before, which the device then uses through the session as before.
+    pub carrier_id: Option<String>,
 }
 
 fn report_of(pasted: &str) -> Result<ReportWire, DeviceError> {
@@ -235,6 +241,12 @@ impl DeviceAdded {
         if key != request.public_key || name != request.name {
             return Err(DeviceError::Mismatch);
         }
+        // A login that is not a UUID is not a login: refuse the report rather than store something the core would refuse.
+        if let Some(id) = &wire.carrier_id {
+            if id.len() != 36 || uuid::Uuid::try_parse(id).is_err() {
+                return Err(DeviceError::NotAReport);
+            }
+        }
         if !dnet_config::session::is_device_address(address)
             || !is_device_key(&server)
             || port == 0
@@ -251,6 +263,7 @@ impl DeviceAdded {
             port,
             devices,
             added,
+            carrier_id: wire.carrier_id,
         })
     }
 }
@@ -317,6 +330,7 @@ import base64
 import json
 import os
 import sys
+import uuid
 
 try:
     import fcntl
@@ -343,6 +357,13 @@ def key_ok(key):
         return False
     # 32 bytes, and not the all-zero key (the placeholder an invite carries, never a real key).
     return len(raw) == 32 and raw != bytes(32)
+
+
+def carrier_ok(value):
+    try:
+        return str(uuid.UUID(value)) == value
+    except Exception:
+        return False
 
 
 def name_ok(name):
@@ -382,20 +403,26 @@ class Registry:
             with open(self.path, "r") as f:
                 data = json.load(f)
             devices = data["devices"]
-            seen_keys, seen_addresses, seen_names = set(), set(), set()
+            seen_keys, seen_addresses, seen_names, seen_logins = set(), set(), set(), set()
             for d in devices:
-                if sorted(d.keys()) != ["address", "name", "public_key"]:
+                if sorted(d.keys()) not in (["address", "name", "public_key"], ["address", "carrier_id", "name", "public_key"]):
                     raise ValueError("fields")
+                if "carrier_id" in d and not carrier_ok(d["carrier_id"]):
+                    raise ValueError("carrier login")
                 if d["address"] not in ADDRESSES or not key_ok(d["public_key"]) or not name_ok(d["name"]):
                     raise ValueError("value")
                 if d["public_key"] in seen_keys or d["address"] in seen_addresses or d["name"] in seen_names:
                     raise ValueError("duplicate")
+                if "carrier_id" in d:
+                    if d["carrier_id"] in seen_logins:
+                        raise ValueError("duplicate")
+                    seen_logins.add(d["carrier_id"])
                 seen_keys.add(d["public_key"])
                 seen_addresses.add(d["address"])
                 seen_names.add(d["name"])
             return devices
         except Exception:
-            fail(7, "the list of devices on this server is damaged; it was not changed. Look at %s" % self.path)
+            fail(7, "the list of devices on this server is damaged; it was not changed, and no device can be added or removed until it is repaired. Look at %s" % self.path)
 
 
 def peers_text(devices):
@@ -420,6 +447,40 @@ def registry_text(devices):
 PEERS_START = '"peers": [\n'
 PEERS_END = "\n      ]"
 
+# The REALITY carrier's users: one line for the shared login that only the session may use (kept so a device that has
+# not been given its own can still reach the session), and one for each device that has its own login, which may carry
+# ordinary connections (T213). A server set up before has the users on one line, and is left as it is.
+USERS_START = '"users": [\n'
+USERS_END = "\n      ],"
+
+
+def user_name(device):
+    return "device-" + device["address"].rsplit(".", 1)[1]
+
+
+def users_text(devices):
+    return ",\n".join(
+        '        { "name": "%s", "uuid": "%s", "flow": "xtls-rprx-vision" }' % (user_name(d), d["carrier_id"])
+        for d in devices
+        if "carrier_id" in d
+    )
+
+
+def users_supported(text):
+    return text.count(USERS_START) == 1
+
+
+def with_logins(config_path, devices):
+    """Each device given a login of its own, when this server's configuration can hold them; otherwise as they were."""
+    try:
+        with open(config_path, "r", newline="") as f:
+            supported = users_supported(f.read())
+    except OSError:
+        supported = False
+    if not supported:
+        return devices
+    return [d if "carrier_id" in d else dict(d, carrier_id=str(uuid.uuid4())) for d in devices]
+
 
 def config_with(config_path, devices):
     """The configuration with its session peers replaced: text, in the form the setup script writes."""
@@ -433,6 +494,20 @@ def config_with(config_path, devices):
     if end < 0:
         fail(7, "the server's configuration is not in the form this program changes; it was not changed")
     out = text[:start] + peers_text(devices) + text[end:]
+    if users_supported(out):
+        ustart = out.find(USERS_START) + len(USERS_START)
+        uend = out.find(USERS_END, ustart)
+        if uend < 0:
+            fail(7, "the server's configuration is not in the form this program changes; it was not changed")
+        try:
+            kept = [u for u in json.loads("[" + out[ustart:uend] + "]") if u.get("name") == "dnet"]
+        except Exception:
+            fail(7, "the server's configuration is not in the form this program changes; it was not changed")
+        lines = ['        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' % u["uuid"] for u in kept]
+        extra = users_text(devices)
+        if extra:
+            lines.append(extra)
+        out = out[:ustart] + ",\n".join(lines) + out[uend:]
     try:
         json.loads(out)
     except Exception:
@@ -492,6 +567,7 @@ def main(argv):
             config_path, keys = rest[0], rest[1:]
             devices = r.load() if r.exists() else import_from_config(config_path)
             before = json.dumps(devices)
+            devices = [d if "carrier_id" in d else dict(d, carrier_id=str(uuid.uuid4())) for d in devices]
             for key in keys:
                 if not key_ok(key):
                     fail(2, "a device key is not valid")
@@ -499,7 +575,7 @@ def main(argv):
                     free = first_free(devices)
                     if free is None:
                         fail(6, "this server already has the most devices it can have")
-                    devices.append({"address": free, "public_key": key,
+                    devices.append({"address": free, "public_key": key, "carrier_id": str(uuid.uuid4()),
                                     "name": "first device" if not devices else "device %d" % (len(devices) + 1)})
             if not r.exists() or json.dumps(devices) != before:
                 write_new(path, registry_text(devices))
@@ -509,7 +585,12 @@ def main(argv):
             print(peers_text(r.load()))
             return
         if command == "json":
-            print(json.dumps([{"address": d["address"], "public_key": d["public_key"]} for d in r.load()], separators=(",", ":")))
+            # Only the first device's login goes in the report: that is the device the client makes credentials for, and
+            # the others belong to other people.
+            print(json.dumps([dict({"address": d["address"], "public_key": d["public_key"]}, **({"carrier_id": d["carrier_id"]} if i == 0 and "carrier_id" in d else {})) for i, d in enumerate(r.load())], separators=(",", ":")))
+            return
+        if command == "users":
+            print(users_text(r.load()))
             return
         if command == "list":
             print(json.dumps([{"address": d["address"], "public_key": d["public_key"], "name": d["name"]} for d in r.load()], separators=(",", ":")))
@@ -533,15 +614,20 @@ def main(argv):
                     fail(6, "this server already has the most devices it can have (%d); remove one first" % MAX_DEVICES)
                 device, added = {"address": free, "public_key": key, "name": name}, True
                 devices = devices + [device]
+            devices = with_logins(config_path, devices)
+            device = [d for d in devices if d["public_key"] == key][0]
             stage(r, config_path, devices)
-            print(json.dumps({"address": device["address"], "name": device["name"], "devices": len(devices), "added": added}))
+            result = {"address": device["address"], "name": device["name"], "devices": len(devices), "added": added}
+            if "carrier_id" in device:
+                result["carrier_id"] = device["carrier_id"]
+            print(json.dumps(result))
             return
         if command == "remove":
             config_path, key = rest[0], rest[1]
             if not key_ok(key):
                 fail(2, "the device key is not valid")
             devices = r.load() if r.exists() else import_from_config(config_path)
-            kept = [d for d in devices if d["public_key"] != key]
+            kept = with_logins(config_path, [d for d in devices if d["public_key"] != key])
             if not kept:
                 fail(5, "that is the only device on this server; removing it would leave nobody able to use it")
             stage(r, config_path, kept)
@@ -653,6 +739,7 @@ r = json.loads(e["RESULT"])
 print("DNET-DEVICE-REPORT " + json.dumps({{
     "version": 1, "action": "add", "public_key": e["KEY"], "name": e["NAME"], "address": r["address"],
     "added": r["added"], "server_public_key": e["SESSION_PUBLIC"], "port": {session_port}, "devices": r["devices"],
+    **({{"carrier_id": r["carrier_id"]}} if "carrier_id" in r else {{}}),
 }}, separators=(",", ":")))
 REPORT_EOF
 "##,

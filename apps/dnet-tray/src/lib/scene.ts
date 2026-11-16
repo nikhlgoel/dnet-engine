@@ -25,6 +25,8 @@ export const FRAME_MS_SLOW = 66;
 export interface SceneColors {
   text2: string;
   text3: string;
+  /** The second voice: the far side of the figure and the traffic that is being carried. */
+  accent: string;
   ok: string;
   probe: string;
   warn: string;
@@ -118,7 +120,44 @@ export function easeHover(current: number, hovered: boolean, dt: number, still: 
   return Math.min(1, Math.max(0, from + (target - from) * rate));
 }
 
-const SPEED: Record<Lamp, number> = { off: 0.03, probe: 0.5, ok: 0.34, warn: 0.2, fail: 0.12 };
+/** Radians per second the figure turns at, at a pace of 1. Slow on purpose: it is a gauge to be read, not a screensaver. */
+const SPEED: Record<Lamp, number> = { off: 0.02, probe: 0.2, ok: 0.1, warn: 0.07, fail: 0.04 };
+
+/**
+ * What the figure is told about the connection beyond its state: the carrying network's last measurement. Every number
+ * is the service's own; `null` where nothing was measured, and then the figure behaves as it did before.
+ */
+export interface Live {
+  rttMs: number | null;
+  jitterMs: number | null;
+  /** A fraction from 0 to 1. */
+  loss: number | null;
+  /** When the service read it. A new time is a new reading: the figure pulses once for each. */
+  asOfMs: number;
+}
+
+/** How fast the figure and its beam move for a round-trip time: quick when the line is quick, slow when it drags. */
+export function speedFactor(rttMs: number | null): number {
+  if (rttMs === null || !Number.isFinite(rttMs)) return 1;
+  return Math.min(1.15, Math.max(0.6, 1.15 - rttMs / 500));
+}
+
+/** The share of the figure's dots that go dim for a loss (a fraction): loss, drawn, and never more than half. */
+export function dropFraction(loss: number | null): number {
+  if (loss === null || !Number.isFinite(loss) || loss <= 0) return 0;
+  return Math.min(0.5, loss * 4);
+}
+
+/** How unsteady the dots' light is for a jitter in milliseconds, 0 (steady) to 0.5. */
+export function shimmer(jitterMs: number | null): number {
+  if (jitterMs === null || !Number.isFinite(jitterMs) || jitterMs <= 0) return 0;
+  return Math.min(0.5, jitterMs / 40);
+}
+
+/** How long the ring that marks a new reading takes to leave the figure, in seconds. */
+export const PULSE_S = 1.6;
+/** At most one ring this often, whatever the rate the service sends readings at. */
+const PULSE_GAP_S = 6;
 const TAU = Math.PI * 2;
 
 export class Scene {
@@ -130,9 +169,16 @@ export class Scene {
   private shape: Shape = 'ring';
   private roles: ChipRole[] = [];
   private angle = 0;
+  /** How far along its beam each travelling dot is (0 to 1, wrapping). Accumulated, never computed from the clock times
+   *  a pace, because a pace that changes would then throw every dot to a new place at once. */
+  private beamPhase = 0;
   private roll = 0;
   private hover = false;
   private lift = 0;
+  private live: Live | null = null;
+  /** The reading a pulse was last drawn for, and when that pulse began (scene seconds). */
+  private seenReading = 0;
+  private pulseStart = -1000;
   private width = 0;
   private height = 0;
   private dpr = 1;
@@ -173,6 +219,11 @@ export class Scene {
 
   setNetworks(roles: ChipRole[]): void {
     this.roles = roles;
+  }
+
+  /** The carrying network's latest measurement, or `null` when nothing is carrying or nothing was measured. */
+  setLive(live: Live | null): void {
+    this.live = live;
   }
 
   /** The pointer is over the figure (it is the switch's pointer target). */
@@ -260,10 +311,33 @@ export class Scene {
       ctx.fill();
     }
 
+    if (!still) this.beamPhase = (this.beamPhase + dt * speedFactor(this.live?.rttMs ?? null)) % 1000;
     this.drawBeams(t, still, lamp, cx, cy, base);
 
+    // The line's own pace: a quick line turns the figure quickly, a slow one slowly. Only while carrying.
+    const carrying = this.lamp === 'ok' || this.lamp === 'warn';
+    const pace = carrying ? speedFactor(this.live?.rttMs ?? null) : 1;
+    const dim = carrying ? dropFraction(this.live?.loss ?? null) : 0;
+    const unsteady = carrying ? shimmer(this.live?.jitterMs ?? null) : 0;
+    // A new reading from the service: one ring leaves the figure, so a live figure is seen to be live.
+    if (carrying && this.live && this.live.asOfMs !== this.seenReading) {
+      if (this.seenReading !== 0 && !still && t - this.pulseStart > PULSE_GAP_S) this.pulseStart = t;
+      this.seenReading = this.live.asOfMs;
+    }
+    const pulseAge = t - this.pulseStart;
+    if (!still && pulseAge >= 0 && pulseAge < PULSE_S) {
+      const q = pulseAge / PULSE_S;
+      ctx.globalAlpha = 0.35 * (1 - q);
+      ctx.strokeStyle = lamp;
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.arc(cx, cy, base * (1.05 + 0.5 * q), 0, TAU);
+      ctx.stroke();
+      ctx.globalAlpha = 1;
+    }
+
     // The core.
-    const speed = SPEED[this.lamp];
+    const speed = SPEED[this.lamp] * pace;
     if (!still) {
       this.angle += speed * dt;
       if (this.lamp === 'fail') this.roll += 0.1 * dt;
@@ -354,8 +428,11 @@ export class Scene {
           if (p.i % 9 === 0) alpha *= still ? 0.3 : 0.15 + 0.5 * hash(p.i + Math.floor(t * 5));
           break;
       }
+      // Loss: a steady share of the dots go dim. Jitter: the rest waver, in proportion.
+      if (dim > 0 && hash(p.i * 3 + 1) < dim) alpha *= 0.2;
+      if (unsteady > 0 && !still) alpha *= 1 - unsteady * hash(p.i + Math.floor(t * 9));
       ctx.globalAlpha = Math.max(0, Math.min(1, alpha * (1 + 0.22 * this.lift)));
-      ctx.fillStyle = lamp;
+      ctx.fillStyle = this.lamp === 'ok' && depth < 0.5 ? c.accent : lamp;
       ctx.beginPath();
       ctx.arc(px, py, size * (1 + 0.15 * this.lift), 0, TAU);
       ctx.fill();
@@ -385,11 +462,11 @@ export class Scene {
       const probing = this.lamp === 'probe';
       const carry = role === 'carry';
       const poor = carry && this.lamp === 'warn';
-      ctx.fillStyle = carry ? lamp : probing && role === 'avail' ? c.probe : c.text3;
+      ctx.fillStyle = carry ? (this.lamp === 'ok' ? c.accent : lamp) : probing && role === 'avail' ? c.probe : c.text3;
       for (let k = 0; k < count; k += 1) {
         let u = k / count;
         // Dots travel toward the core only on the network that is carrying traffic.
-        if (carry && !still) u = (u + t * (poor ? 0.12 : 0.28)) % 1;
+        if (carry && !still) u = (u + this.beamPhase * (poor ? 0.07 : 0.14)) % 1;
         if (probing && !still) u = (u + t * 0.35 + i * 0.3) % 1;
         if (role === 'lost' && k % 3) continue;
         if (role === 'avail' && !probing && k % 2) continue;

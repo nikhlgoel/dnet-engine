@@ -35,6 +35,11 @@ const ACKNOWLEDGED_KEY = 'dnet.acceptable-use.v1';
 interface Prefs {
   theme: ThemePref;
   reduceMotion: boolean;
+  /** Play the opening (the tunnel drawing itself in) when the window opens. */
+  intro: boolean;
+  /** Solid surfaces instead of see-through ones: for anyone who finds blur hard to read. */
+  solid: boolean;
+  /** Keep Servers and Rules open in the bar. */
 }
 
 /** Storage can be missing or refuse (a private window, cleared data); the window works without it. */
@@ -55,7 +60,7 @@ function write(key: string, value: string): void {
 }
 
 function loadPrefs(): Prefs {
-  const fallback: Prefs = { theme: 'system', reduceMotion: false };
+  const fallback: Prefs = { theme: 'system', reduceMotion: false, intro: true, solid: false };
   const raw = read(PREFS_KEY);
   if (raw === null) return fallback;
   try {
@@ -65,6 +70,8 @@ function loadPrefs(): Prefs {
     return {
       theme: p.theme === 'dark' || p.theme === 'light' ? p.theme : 'system',
       reduceMotion: p.reduceMotion === true,
+      intro: p.intro !== false,
+      solid: p.solid === true,
     };
   } catch {
     return fallback;
@@ -88,6 +95,8 @@ export class AppState {
   visible = $state(true);
   theme = $state<ThemePref>('system');
   reduceMotion = $state(false);
+  intro = $state(true);
+  solid = $state(false);
   /** The acceptable-use acknowledgement has been given (FR-032). */
   acknowledged = $state(false);
 
@@ -100,6 +109,8 @@ export class AppState {
     const prefs = loadPrefs();
     this.theme = prefs.theme;
     this.reduceMotion = prefs.reduceMotion;
+    this.intro = prefs.intro;
+    this.solid = prefs.solid;
     this.acknowledged = read(ACKNOWLEDGED_KEY) !== null;
   }
 
@@ -148,8 +159,27 @@ export class AppState {
     this.savePrefs();
   }
 
+  setIntro(on: boolean): void {
+    this.intro = on;
+    this.savePrefs();
+  }
+
+  setSolid(on: boolean): void {
+    this.solid = on;
+    this.savePrefs();
+  }
+
+
   private savePrefs(): void {
-    write(PREFS_KEY, JSON.stringify({ theme: this.theme, reduceMotion: this.reduceMotion }));
+    write(
+      PREFS_KEY,
+      JSON.stringify({
+        theme: this.theme,
+        reduceMotion: this.reduceMotion,
+        intro: this.intro,
+        solid: this.solid,
+      }),
+    );
   }
 
   /** Record the acknowledgement with the time and the exact text the person saw (design-system §13). */
@@ -185,6 +215,16 @@ export class AppState {
   }
 
   /** The one control. Turning it off is immediate; turning it on may need the Tier 2 consent first. */
+  /**
+   * Whether a tunnel is up or being brought up: the changes that would redirect it are locked while so. Not the same as
+   * the switch being on: after a failure the switch is on (the service keeps trying) but nothing is up, and the person
+   * must still be able to fix the settings that caused the failure.
+   */
+  get tunnelUp(): boolean {
+    const status = this.snapshot?.status;
+    return status === 'Connected' || status === 'Probing';
+  }
+
   async toggle(): Promise<void> {
     const on = this.look?.switch.on ?? false;
     this.notice = null;

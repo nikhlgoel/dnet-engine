@@ -27,7 +27,7 @@
 
   // Endpoints change only while disconnected: the engine and what it drives were built from the endpoints of
   // the moment. The buttons say so instead of being refused after the fact.
-  const locked = $derived((app.look?.switch.on ?? false) === true);
+  const locked = $derived(app.tunnelUp);
 
   async function load(): Promise<void> {
     try {

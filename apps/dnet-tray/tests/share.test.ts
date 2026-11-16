@@ -34,7 +34,7 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('butto
 async function onServers(options: MockOptions = {}): Promise<MockController> {
   const mock = mount(options);
   await screen.findByRole('switch');
-  await fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Servers' }));
+  await fireEvent.click(screen.getByRole('link', { name: 'Servers' }));
   await screen.findByRole('heading', { level: 1, name: 'Servers' });
   return mock;
 }

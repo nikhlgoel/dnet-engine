@@ -604,7 +604,7 @@ impl DnetService {
             );
             // Only endpoints that can be used, and profiles they can serve, are known to the engine,
             // so it never chooses one that would fail after a race.
-            let engine = Engine::new(profiles, usable);
+            let engine = Engine::new(profiles, usable).with_race_retry(true);
             orchestrator::spawn(engine, Arc::new(effects), bus.clone(), timing)
         };
         let handle = {

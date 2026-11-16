@@ -61,10 +61,10 @@ afterEach(() => {
 });
 
 describe('the title bar', () => {
-  it('names the window and has the three buttons a window has', async () => {
+  it('has the three buttons a window has, and does not say the name a second time (the plate below does)', async () => {
     mount(fakeChrome());
     const bar = await screen.findByRole('region', { name: 'Window' });
-    expect(bar.textContent).toContain('DNet Engine');
+    expect(bar.textContent?.trim()).toBe('');
     expect(screen.getByRole('button', { name: 'Minimize' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Maximize' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();

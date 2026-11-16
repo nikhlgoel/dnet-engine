@@ -5,32 +5,34 @@
 
   let { current, onnavigate }: { current: ViewId; onnavigate: (view: ViewId) => void } = $props();
 
-  const stations: { view: ViewId; label: string; icon: IconName }[] = [
-    { view: 'status', label: en.nav.status, icon: 'status' },
-    { view: 'endpoints', label: en.nav.endpoints, icon: 'endpoints' },
-    { view: 'rules', label: en.nav.rules, icon: 'rules' },
-    { view: 'activity', label: en.nav.activity, icon: 'activity' },
-    { view: 'settings', label: en.nav.settings, icon: 'settings' },
+  /**
+   * The bar has three stations and nothing else: Activity on the left, Status in the middle (an icon, larger, the home),
+   * Settings on the right. The grid is `1fr auto 1fr`, so Status is exactly in the middle of the bar whatever the
+   * sides hold, and the bar is exactly in the middle of the window. Servers and Rules are not here: they are
+   * destinations you go to now and then, and live in the top bar (App.svelte).
+   */
+  const stations: { view: ViewId; label: string; icon: IconName; slot: 'l' | 'c' | 'r' }[] = [
+    { view: 'activity', label: en.nav.activity, icon: 'activity', slot: 'l' },
+    { view: 'status', label: en.nav.status, icon: 'status', slot: 'c' },
+    { view: 'settings', label: en.nav.settings, icon: 'settings', slot: 'r' },
   ];
 </script>
 
-<!-- A real <nav> of links: tab order is left to right, the current page is aria-current, Ctrl+K duplicates it.
-     Each link carries its own name: in a narrow window its words are hidden and only the icon shows. -->
 <div class="dock">
   <nav aria-label={en.nav.sections}>
-    {#each stations as station, i (station.view)}
-      {#if i > 0}<i class="sep"></i>{/if}
+    {#each stations as s (s.view)}
       <a
-        href={`#${station.view}`}
-        aria-label={station.label}
-        aria-current={current === station.view ? 'page' : undefined}
+        href={`#${s.view}`}
+        class="slot-{s.slot}"
+        aria-label={s.label}
+        title={s.label}
+        aria-current={current === s.view ? 'page' : undefined}
         onclick={(event) => {
           event.preventDefault();
-          onnavigate(station.view);
+          onnavigate(s.view);
         }}
       >
-        <Icon name={station.icon} />
-        <span class="label">{station.label}</span>
+        <Icon name={s.icon} size={s.slot === 'c' ? 30 : 22} />
       </a>
     {/each}
   </nav>
@@ -40,33 +42,34 @@
   .dock {
     display: flex;
     justify-content: center;
-    padding: 0 var(--s-5) var(--s-4);
+    padding: var(--s-5) var(--s-5) var(--s-4);
   }
 
+  /* A short, rounded bar. Status is lifted out of the middle of its top edge, ringed in the colour of the state;
+     the ring in the ground colour is what makes it look cut out of the bar rather than laid on it. */
   nav {
-    display: flex;
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
     align-items: center;
-    gap: 2px;
-    padding: 5px;
-    box-shadow: var(--shadow-dock);
+    justify-items: center;
+    width: min(280px, 100%);
+    height: 52px;
+    padding: 0 var(--s-3);
+    border: 1px solid var(--c-line);
     border-radius: var(--r-pill);
-    background: color-mix(in srgb, var(--c-raised) 82%, transparent);
-    backdrop-filter: blur(10px);
+    background: var(--c-raised);
+    box-shadow: var(--shadow-dock);
   }
 
   a {
     position: relative;
     display: inline-flex;
     align-items: center;
-    gap: 8px;
+    justify-content: center;
+    width: 48px;
     height: 40px;
-    padding: 0 16px;
     border-radius: var(--r-pill);
     color: var(--c-text-2);
-    text-decoration: none;
-    font: 500 var(--fs-sm) / 1 var(--font-display);
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
     transition:
       background var(--dur-1) var(--ease),
       color var(--dur-1) var(--ease);
@@ -79,40 +82,47 @@
 
   a[aria-current='page'] {
     color: var(--c-text);
-    background: var(--c-card);
   }
 
-  /* The current station has a dot above it: shape, not only colour. */
-  a[aria-current='page']::before {
+  /* The current side station has a dot under it: shape, not only colour. */
+  a[aria-current='page']::after {
     content: '';
     position: absolute;
-    top: 3px;
+    bottom: 3px;
     left: 50%;
     width: 4px;
     height: 4px;
     margin-left: -2px;
     border-radius: 50%;
-    background: var(--c-text);
+    background: var(--c-accent);
   }
 
-  .sep {
-    width: 3px;
-    height: 3px;
+  .slot-c {
+    width: 68px;
+    height: 68px;
+    margin-top: -22px;
     border-radius: 50%;
-    background: var(--c-line-strong);
+    color: var(--c-text);
+    background: var(--c-card);
+    box-shadow:
+      0 0 0 5px var(--c-base),
+      0 0 0 6.5px var(--ambient, var(--c-line-strong));
   }
 
-  @container (max-width: 760px) {
-    a:not([aria-current='page']) .label {
-      display: none;
-    }
+  .slot-c:hover {
+    background: var(--c-raised);
+  }
 
-    a {
-      padding: 0 12px;
-    }
+  .slot-c[aria-current='page']::after {
+    bottom: 11px;
+  }
 
-    .sep {
-      display: none;
-    }
+  a:focus-visible {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 3px;
+  }
+
+  :global([data-motion='reduce']) a {
+    transition: none;
   }
 </style>

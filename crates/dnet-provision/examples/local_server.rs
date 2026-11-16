@@ -158,6 +158,7 @@ fn invite(args: &[String]) -> Result<(), String> {
         &owner,
         added.address,
         request.public_key(),
+        added.carrier_id.as_deref(),
     )
     .map_err(|e| e.to_string())?;
     let text = invite.encode().map_err(|e| e.to_string())?;

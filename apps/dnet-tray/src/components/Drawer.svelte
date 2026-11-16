@@ -9,6 +9,15 @@
   const measuredById = $derived(new Map(snapshot.paths.paths.map((p) => [p.id, p])));
   const stats = $derived(snapshot.stats);
 
+  /** A press outside the drawer closes it, except on the button that toggles it. */
+  function onpointerdown(event: PointerEvent): void {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    if (target.closest('#drawer') !== null || target.closest('[aria-controls="drawer"]') !== null) return;
+    if (document.querySelector('dialog[open]') !== null) return;
+    onclose();
+  }
+
   /** Esc closes it, unless a dialog is open: that Esc belongs to the dialog. */
   function onkeydown(event: KeyboardEvent): void {
     if (event.key === 'Escape' && document.querySelector('dialog[open]') === null) {
@@ -18,8 +27,9 @@
   }
 </script>
 
-<!-- An overlay, so opening it moves nothing. Esc closes it; the caller returns focus to the chevron. -->
-<svelte:window {onkeydown} />
+<!-- An overlay, so opening it moves nothing. Esc closes it, and so does a press anywhere outside it (the button that
+     opens it toggles it by itself, so it is left alone); the caller returns focus to the chevron. -->
+<svelte:window {onkeydown} {onpointerdown} />
 
 <div class="drawer" id="drawer" role="region" aria-label={en.drawer.networks}>
   <div>
@@ -85,11 +95,26 @@
     padding: var(--s-4) var(--s-5);
     border: 1px solid var(--c-line-strong);
     border-radius: var(--r-card);
-    background: var(--c-raised);
+    /* Translucent: what is behind it still shows through, softened, so it reads as a layer and not a wall. */
+    background: color-mix(in srgb, var(--c-raised) 80%, transparent);
+    -webkit-backdrop-filter: blur(16px);
+    backdrop-filter: blur(16px);
     box-shadow: var(--shadow-dialog);
+    animation: drawer-in var(--dur-3) var(--ease) backwards;
     display: grid;
     gap: var(--s-4);
     grid-template-columns: 1.5fr 1fr;
+  }
+
+  @keyframes drawer-in {
+    from {
+      opacity: 0;
+      transform: translateY(var(--s-2));
+    }
+  }
+
+  :global([data-motion='reduce']) .drawer {
+    animation: none;
   }
 
   @container (max-width: 720px) {

@@ -450,3 +450,18 @@ input.toggle:disabled {
     color: HighlightText;
   }
 }
+
+/* Solid surfaces (Settings → Look): every panel that is normally see-through is filled in, and nothing is blurred.
+ * The selector names the surfaces rather than changing their colours one by one, so a new see-through surface has to
+ * be added here too; a test in tests/components.test.ts reads the sources and fails when one is missing. */
+:root[data-solid] :is(.drawer, .dock nav, .grip) {
+  background: var(--c-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-solid] :is(.detail-card, .sat, .sat[data-role='carry'], .panel, .card, .more, .pill) {
+  background: var(--c-card);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}

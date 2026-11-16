@@ -2,7 +2,8 @@
   import { onMount } from 'svelte';
   import type { AppState } from '../lib/app.svelte';
   import { en, fill } from '../lib/messages';
-  import type { ComponentsView } from '../lib/model';
+  import { countKinds, filterActivity, isFiltering, kindOf, NO_FILTERS, pageOf, PAGE, type Filters, type KindFilter, type WindowFilter } from '../lib/activity';
+  import type { ActivityItem, ComponentsView } from '../lib/model';
 
   let { app }: { app: AppState } = $props();
 
@@ -18,6 +19,36 @@
     Blocked: 'warn',
     Failed: 'fail',
   };
+
+  // The history: filtered, shown a page at a time (not one long scroll), and pausable so a list being read does not move.
+  let filters = $state<Filters>({ ...NO_FILTERS });
+  let pages = $state(1);
+  let paused = $state(false);
+  let frozen = $state<ActivityItem[]>([]);
+  let partsOpen = $state(true);
+  const source = $derived(paused ? frozen : app.activity);
+  const counts = $derived(countKinds(source));
+  const matching = $derived(filterActivity(source, filters, app.now));
+  const shown = $derived(pageOf(matching, pages));
+  const fresh = $derived(paused ? Math.max(0, app.activity.length - frozen.length) : 0);
+  const f = t.filters;
+
+  function setKind(kind: KindFilter): void {
+    filters.kind = kind;
+    pages = 1;
+  }
+  function setWindow(window: WindowFilter): void {
+    filters.window = window;
+    pages = 1;
+  }
+  function clearFilters(): void {
+    filters = { ...NO_FILTERS };
+    pages = 1;
+  }
+  function togglePause(): void {
+    if (!paused) frozen = [...app.activity];
+    paused = !paused;
+  }
 
   let map = $state<ComponentsView | null>(null);
   let mapError = $state<string | null>(null);
@@ -55,14 +86,21 @@
   <h1 id="activity-title">{t.title}</h1>
   <p class="lede">{t.note}</p>
 
-  <h2 class="cat">{p.title}</h2>
-  {#if mapError}
+  <div class="cat-row">
+    <h2 class="cat">{p.title}</h2>
+    <button type="button" class="link" aria-expanded={partsOpen} aria-controls="parts-list" onclick={() => (partsOpen = !partsOpen)}>
+      {partsOpen ? f.partsHide : f.partsShow}
+    </button>
+  </div>
+  {#if !partsOpen}
+    <!-- folded: the history below is what most visits are for -->
+  {:else if mapError}
     <p class="notice" role="alert">{mapError}</p>
   {:else if map && !map.supported}
     <p class="notice" role="status">{p.unsupported}</p>
   {:else if map}
     <p class="hint">{p.note}</p>
-    <ul class="panel parts" aria-label={p.title}>
+    <ul class="panel parts" id="parts-list" aria-label={p.title}>
       {#each map.parts as part (part.kind + part.id)}
         <li class="row part">
           <span class={`dot ${lampOf[part.state]}`} aria-hidden="true"></span>
@@ -82,26 +120,122 @@
     </ul>
   {/if}
 
-  <h2 class="cat">{p.log}</h2>
-  {#if app.activity.length === 0}
+  <div class="cat-row">
+    <h2 class="cat">{p.log}</h2>
+    <button type="button" class="link" aria-pressed={paused} onclick={togglePause}>
+      {paused ? f.resume : f.pause}{#if paused && fresh > 0}<span class="num"> · {fill(f.paused, { count: fresh })}</span>{/if}
+    </button>
+  </div>
+  {#if source.length === 0}
     <div class="panel"><p class="empty row">{t.empty}</p></div>
   {:else}
-    <!-- Newest first. Each line says what happened and why (principle 3); a bare "Reconnecting…" is not acceptable. -->
-    <ol class="panel log">
-      {#each app.activity as item (item.seq ?? item.atMs)}
-        <li class="row entry">
-          <time class="num" datetime={new Date(item.atMs).toISOString()}>{clock(item.atMs)}</time>
-          <span class="text">
-            <strong class="title">{item.event}</strong>
-            <span class="desc">{item.because}</span>
-          </span>
-        </li>
-      {/each}
-    </ol>
+    <div class="filterbar" role="search" aria-label={f.label}>
+      <input class="input search" type="search" aria-label={f.search} placeholder={f.placeholder} bind:value={filters.text} oninput={() => (pages = 1)} />
+      <div class="segmented" role="radiogroup" aria-label={f.label}>
+        {#each ['all', 'problem', 'network', 'connection'] as const as kind (kind)}
+          <label>
+            <input type="radio" name="activity-kind" value={kind} checked={filters.kind === kind} onchange={() => setKind(kind)} />
+            {f.kinds[kind]} <span class="num count">{counts[kind]}</span>
+          </label>
+        {/each}
+      </div>
+      <select class="input window" aria-label={f.window.label} value={filters.window} onchange={(e) => setWindow(e.currentTarget.value as WindowFilter)}>
+        <option value="all">{f.window.all}</option>
+        <option value="hour">{f.window.hour}</option>
+        <option value="ten">{f.window.ten}</option>
+      </select>
+    </div>
+    {#if matching.length === 0}
+      <div class="panel">
+        <p class="empty row">{f.none}</p>
+        <div class="row"><button type="button" class="btn" onclick={clearFilters}>{f.clear}</button></div>
+      </div>
+    {:else}
+      <!-- Newest first. Each line says what happened and why (principle 3); a bare "Reconnecting…" is not acceptable. -->
+      <ol class="panel log">
+        {#each shown as item (item.seq ?? item.atMs)}
+          <li class="row entry" data-kind={kindOf(item.event)}>
+            <time class="num" datetime={new Date(item.atMs).toISOString()}>{clock(item.atMs)}</time>
+            <span class="text">
+              <strong class="title">{item.event}</strong>
+              <span class="desc">{item.because}</span>
+            </span>
+          </li>
+        {/each}
+      </ol>
+      <div class="pager">
+        <span class="num">{fill(f.showing, { shown: shown.length, total: matching.length })}</span>
+        {#if shown.length < matching.length}
+          <button type="button" class="btn" onclick={() => (pages += 1)}>{fill(f.more, { count: Math.min(PAGE, matching.length - shown.length) })}</button>
+        {/if}
+        {#if isFiltering(filters)}
+          <button type="button" class="link" onclick={clearFilters}>{f.clear}</button>
+        {/if}
+      </div>
+    {/if}
   {/if}
 </section>
 
 <style>
+  .cat-row {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--s-3);
+  }
+
+  .link {
+    padding: var(--s-1) var(--s-2);
+    border: 0;
+    border-radius: var(--r-ctl);
+    background: transparent;
+    color: var(--c-text-2);
+    font: 500 var(--fs-sm) / 1 var(--font-ui);
+    cursor: pointer;
+  }
+
+  .link:hover {
+    color: var(--c-text);
+    background: var(--c-card);
+  }
+
+  .filterbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-3);
+    margin-bottom: var(--s-3);
+  }
+
+  .search {
+    flex: 1 1 14ch;
+    min-width: 12ch;
+  }
+
+  .window {
+    flex: none;
+  }
+
+  .count {
+    margin-left: var(--s-1);
+    color: var(--c-text-3);
+    font-size: var(--fs-xs);
+  }
+
+  .pager {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-3);
+    margin-top: var(--s-3);
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+  }
+
+  .entry[data-kind='problem'] .title {
+    color: var(--c-warn);
+  }
+
   .hint {
     color: var(--c-text-2);
     font-size: var(--fs-sm);

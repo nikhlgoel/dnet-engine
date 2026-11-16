@@ -15,6 +15,32 @@ hostile network, a Windows lab and, where it says so, a clean Windows machine. N
 network yet; the checks that need one are listed in [`docs/owner-gates.md`](docs/owner-gates.md), and a first
 release waits for them.
 
+### Fixed
+
+- **A tunnel over the TCP method no longer collapses under normal use.** On a phone tether the tunnel used to die
+  about 30 seconds after it came up (all of the computer's traffic sat in one connection that carried other
+  connections). Now ordinary connections travel as streams of their own, with a login for each device on the server.
+  On the same tether, same hour: before, 0 to 11 Mbit/s and large downloads were reset; after, about 28 Mbit/s for one
+  download and 32 for four at once, which is what the phone's line to that server can carry at that time. Removing a
+  device from a server also removes its login. Servers and devices set up before keep working as they did, until
+  the server is updated and the device is given its own login.
+- **A connection attempt that finds nothing is tried once more** before the program falls back to a method it cannot
+  test ahead of time.
+
+### Changed
+
+- **The window reads like a person wrote it.** A failure now says "Can't reach your server" or "Sign in to this
+  network first", with the reasons and what to try behind one arrow. While the service is still retrying, the switch
+  stays on and can be turned off.
+- **A new bottom bar**: Activity, Status and Settings always in view; Servers and Rules fold out when you point at it
+  (or stay open if you ask in Settings). The top bar lost its duplicate name and its line.
+- **The picture follows the line.** Its pace, brightness and steadiness come from the measured delay, loss and
+  jitter, and it slows when the reading goes stale.
+- **Activity and Rules have filters.** Activity shows 20 at a time and can be paused; a rule that cannot work is
+  explained next to the field before anything is sent.
+- **Settings**: About is an icon beside the title; opening animation, solid surfaces and keep-the-bar-open are
+  switches. The icon has a black core in its light and a lit patch of floor.
+
 ### Added
 
 - **The service (`dnetd`).** Connects through three connection methods, chooses between them by measuring,

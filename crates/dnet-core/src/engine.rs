@@ -194,6 +194,10 @@ pub struct Engine {
     requested: Option<ProfileId>,
     /// The exits of the transport process on this connection, for the restart budget (T182).
     crashes: CrashTracker,
+    /// Whether a race in which nothing could connect is run once more before anything is concluded (T212).
+    retry_failed_race: bool,
+    /// The one retry of this connect has been used.
+    race_retried: bool,
 }
 
 impl Engine {
@@ -210,7 +214,20 @@ impl Engine {
             replacing: None,
             requested: None,
             crashes: CrashTracker::new(),
+            retry_failed_race: false,
+            race_retried: false,
         }
+    }
+
+    /// Run a race in which no profile could be used once more before concluding anything (T212). A single failed race
+    /// is weak evidence on a mobile network: on the owner's phone tether the very next race, a minute later, often
+    /// picked the same profiles at once, while the failed one had sent the connection to a method that cannot be tested
+    /// ahead of time and carried nothing. Off in `new`, so the state machine's tests say exactly what they did; the
+    /// service turns it on.
+    #[must_use]
+    pub fn with_race_retry(mut self, on: bool) -> Self {
+        self.retry_failed_race = on;
+        self
     }
 
     pub fn phase(&self) -> &Phase {
@@ -273,6 +290,7 @@ impl Engine {
         self.crashes.reset();
         self.raced.clear();
         self.replacing = None;
+        self.race_retried = false;
         self.reach.clear();
         self.requested = requested.clone();
         // A request to connect is a new attempt, and the network may not be the one an endpoint failed on. An endpoint
@@ -341,6 +359,7 @@ impl Engine {
         self.phase = Phase::Idle;
         self.raced.clear();
         self.replacing = None;
+        self.race_retried = false;
         actions
     }
 
@@ -365,6 +384,18 @@ impl Engine {
             }
         }
         let endpoint = self.endpoint.expect("a race always has an endpoint");
+        // Nothing could be used, and nothing says why (the machine, the endpoint and the privilege are ruled out
+        // first): try the same profiles once more, silently, before concluding that the network blocks them.
+        if self.retry_failed_race
+            && !self.race_retried
+            && decision == RaceDecision::NoneUsable
+            && self.phase == Phase::Probing
+            && self.classify(true).is_none()
+        {
+            self.race_retried = true;
+            let profiles = self.raced.clone();
+            return vec![Action::StartRace { profiles, endpoint }];
+        }
         let recovering = self.phase == Phase::Recovering;
         let mut actions = self.record_results(&decision, results, now);
 
@@ -1385,6 +1416,94 @@ mod tests {
         assert!(!actions
             .iter()
             .any(|a| matches!(a, Action::WarnTier2 { .. })));
+    }
+
+    fn nothing_usable() -> Input {
+        Input::RaceFinished {
+            decision: RaceDecision::NoneUsable,
+            results: vec![
+                (id("hy2"), ProfileProbe::HandshakeFailed),
+                (id("reality"), ProfileProbe::HandshakeFailed),
+            ],
+        }
+    }
+
+    #[test]
+    fn a_race_that_finds_nothing_is_run_once_more_before_the_blind_fallback() {
+        let (e, eid) = engine();
+        let mut e = e.with_race_retry(true);
+        step(&mut e, connect());
+        let first = step(&mut e, nothing_usable());
+        // The same profiles are raced again, nothing is said, nothing is blocked, and AmneziaWG is not started.
+        assert!(
+            matches!(first.as_slice(), [Action::StartRace { endpoint, .. }] if *endpoint == eid),
+            "{first:?}"
+        );
+        assert!(events(&first).is_empty());
+        assert!(!first
+            .iter()
+            .any(|a| matches!(a, Action::StartTunnel { .. })));
+        // The second failure is believed: now the fallback runs.
+        let second = step(&mut e, nothing_usable());
+        assert!(
+            second.contains(&Action::StartTunnel {
+                profile: id("awg"),
+                endpoint: eid
+            }),
+            "{second:?}"
+        );
+    }
+
+    #[test]
+    fn the_retry_that_succeeds_connects_normally() {
+        let (e, eid) = engine();
+        let mut e = e.with_race_retry(true);
+        step(&mut e, connect());
+        step(&mut e, nothing_usable());
+        let actions = step(
+            &mut e,
+            Input::RaceFinished {
+                decision: selected("reality", 5),
+                results: vec![(id("reality"), good(5_000_000))],
+            },
+        );
+        assert!(
+            actions.contains(&Action::StartTunnel {
+                profile: id("reality"),
+                endpoint: eid
+            }),
+            "{actions:?}"
+        );
+    }
+
+    #[test]
+    fn the_retry_is_given_once_per_connect_and_again_for_the_next_one() {
+        let (e, _) = engine();
+        let mut e = e.with_race_retry(true);
+        step(&mut e, connect());
+        step(&mut e, nothing_usable());
+        step(&mut e, nothing_usable()); // the fallback starts; the retry is spent
+        step(&mut e, Input::Disconnect);
+        step(&mut e, connect());
+        let again = step(&mut e, nothing_usable());
+        assert!(
+            matches!(again.as_slice(), [Action::StartRace { .. }]),
+            "{again:?}"
+        );
+    }
+
+    #[test]
+    fn without_the_retry_the_first_failure_is_believed() {
+        let (mut e, eid) = engine();
+        step(&mut e, connect());
+        let actions = step(&mut e, nothing_usable());
+        assert!(
+            actions.contains(&Action::StartTunnel {
+                profile: id("awg"),
+                endpoint: eid
+            }),
+            "{actions:?}"
+        );
     }
 
     #[test]

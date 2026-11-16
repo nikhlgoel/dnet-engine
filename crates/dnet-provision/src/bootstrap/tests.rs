@@ -584,14 +584,33 @@ fn the_firewall_tool_is_installed_if_it_is_missing_and_its_lock_is_waited_for_by
 fn a_stranger_hammering_the_reality_door_is_limited_by_where_it_comes_from() {
     let text = script(&plan()).unwrap();
     let net = net_up(&text);
-    // Each of those connections makes the server call the cover site once. A device keeps one connection to the door,
-    // so a handful a second from one address is more than enough for it and a flood from one address is stopped.
+    // Each of those connections makes the server call the cover site once. A device with a login of its own opens one
+    // connection to the door for each connection it makes, and friends can share an address, so the limit is generous
+    // (50 a second, a burst of 200), and a flood from one address is still stopped.
     let reality = plan().ports.reality_tcp;
     for tool in ["", "6"] {
-        let rule = format!(
-            "jump{tool} INPUT -p tcp --dport {reality} -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality{tool} --hashlimit-mode srcip --hashlimit-above 5/second --hashlimit-burst 20 -j DROP"
+        // The limit is in a chain of its own, emptied and rebuilt every run, and reached by one stable jump...
+        let in_chain = format!(
+            "-A DNET-DOOR{tool} -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality{tool} --hashlimit-mode srcip --hashlimit-above 50/second --hashlimit-burst 200 -j DROP"
         );
-        assert!(net.contains(&rule), "{rule}");
+        let jump = format!("jump{tool} INPUT -p tcp --dport {reality} -j DNET-DOOR{tool}");
+        let fresh = format!("fresh{tool} DNET-DOOR{tool}");
+        assert!(net.contains(&in_chain), "{in_chain}");
+        assert!(net.contains(&jump), "{jump}");
+        assert!(net.contains(&fresh), "{fresh}");
+        // ...and the earlier forms, which sat in INPUT itself, are removed so a changed limit cannot be left beside the old.
+        let tool_cmd = if tool.is_empty() {
+            "iptables"
+        } else {
+            "ip6tables"
+        };
+        assert!(
+            net.contains(&format!(
+                "while {tool_cmd} -D INPUT -p tcp --dport {reality} "
+            )),
+            "the earlier rules of the door are not removed"
+        );
+        assert!(net.contains("\"5/second --hashlimit-burst 20\""));
     }
 }
 
@@ -1698,6 +1717,24 @@ fn a_device_key_with_shell_syntax_is_refused_before_any_text_is_made() {
 /// The peers the server's own device program prints for these keys, as `$SESSION_PEERS` holds them on a server: the
 /// program is run, exactly as the script runs it (`sync`, then `peers`).
 fn session_peers_as_the_server_has_them(keys: &[String]) -> String {
+    server_lists(keys).0
+}
+
+/// The REALITY carrier's users the script puts in the configuration: the shared login, then one for each device, the
+/// way the script joins them.
+fn reality_users_as_the_server_has_them(keys: &[String]) -> String {
+    let devices = server_lists(keys).1;
+    let legacy =
+        "        { \"name\": \"dnet\", \"uuid\": \"bf000d23-0752-40b4-affe-68f7707a9661\", \"flow\": \"xtls-rprx-vision\" }";
+    if devices.is_empty() {
+        legacy.to_owned()
+    } else {
+        format!("{legacy},\n{devices}")
+    }
+}
+
+/// `(peers, users)` as the server's device program prints them for these setup keys.
+fn server_lists(keys: &[String]) -> (String, String) {
     let python = ["python3", "python"]
         .into_iter()
         .find(|p| {
@@ -1733,9 +1770,13 @@ fn session_peers_as_the_server_has_them(keys: &[String]) -> String {
     ];
     sync.extend(keys.iter().cloned());
     run(&sync.iter().map(String::as_str).collect::<Vec<_>>());
-    run(&["peers", &registry.to_string_lossy()])
+    let peers = run(&["peers", &registry.to_string_lossy()])
         .trim_end()
-        .to_owned()
+        .to_owned();
+    let users = run(&["users", &registry.to_string_lossy()])
+        .trim_end()
+        .to_owned();
+    (peers, users)
 }
 
 #[test]
@@ -1789,38 +1830,60 @@ fn the_setup_script_takes_the_devices_from_the_servers_list_and_never_replaces_i
 }
 
 #[test]
-fn the_carriers_may_reach_only_the_session_and_the_session_may_not_reach_the_machine() {
+fn the_carriers_may_reach_only_the_session_unless_the_login_is_a_devices_own_and_then_only_the_public_internet(
+) {
     let text = script(&plan()).unwrap();
     let config = text
         .split("<<CONFIG_EOF\n")
         .nth(1)
         .and_then(|rest| rest.split("\nCONFIG_EOF").next())
         .expect("a configuration block");
-    // The carriers: UDP to the session port on loopback, then everything else refused.
+    // Both carriers: UDP to the session port on loopback, first of all.
     let allow = config
-        .find("\"ip_cidr\": [ \"127.0.0.1/32\" ], \"port\": [ 25182 ], \"network\": [ \"udp\" ]");
-    let refuse_rest =
-        config.find("{ \"inbound\": [ \"hy2-in\", \"reality-in\" ], \"action\": \"reject\" }");
-    assert!(allow.is_some() && refuse_rest.is_some());
+        .find("\"ip_cidr\": [ \"127.0.0.1/32\" ], \"port\": [ 25182 ], \"network\": [ \"udp\" ]")
+        .expect("the session port is allowed");
+    // Hysteria 2 has no login that may carry anything else: everything else is refused.
+    let hy2_refuse = config
+        .find("{ \"inbound\": [ \"hy2-in\" ], \"action\": \"reject\" }")
+        .expect("Hysteria 2 is refused everything else");
+    // And so does the shared REALITY login (the one every device of an older server holds): the session and nothing else.
+    let shared_refuse = config
+        .find("{ \"inbound\": [ \"reality-in\" ], \"auth_user\": [ \"dnet\" ], \"action\": \"reject\" }")
+        .expect("the shared REALITY login is refused everything else");
     assert!(
-        allow < refuse_rest,
-        "the refusal comes before the allowance"
+        allow < hy2_refuse && allow < shared_refuse,
+        "the refusals come before the allowance"
     );
-    // The session: the origin's address maps to the loopback origin, names are resolved, and anything
-    // private (loopback, link-local such as a cloud metadata address, 10/8 and the rest) is refused.
+    // A device's own REALITY login is treated like the session: the origin's address maps to the loopback origin, names
+    // are resolved, and anything private (loopback, link-local such as a cloud metadata address, 10/8 and the
+    // rest) is refused. These come AFTER the refusal of the shared login, so it never reaches them.
     let origin = config.find("\"override_address\": \"127.0.0.1\"").unwrap();
     let resolve = config.find("\"action\": \"resolve\"").unwrap();
     let private = config
         .find("\"ip_is_private\": true, \"action\": \"reject\"")
         .unwrap();
-    assert!(origin < resolve && resolve < private, "rules out of order");
-    // And no rule lets a carrier reach anything but the session.
-    assert_eq!(
-        config
-            .matches("\"inbound\": [ \"hy2-in\", \"reality-in\" ]")
-            .count(),
-        2
+    assert!(
+        shared_refuse < origin && origin < resolve && resolve < private,
+        "rules out of order"
     );
+    for rule in [origin, resolve, private] {
+        let line_start = config[..rule].rfind('\n').unwrap();
+        let line_end = rule + config[rule..].find('\n').unwrap();
+        let line = &config[line_start..line_end];
+        assert!(
+            line.contains("\"inbound\": [ \"session-in\", \"reality-in\" ]"),
+            "a rule for a device's own login must name exactly the session and REALITY: {line}"
+        );
+    }
+    // No other rule names a carrier: nothing opens a way the three above do not.
+    assert_eq!(
+        config.matches("\"reality-in\" ]").count() + config.matches("\"reality-in\",").count(),
+        6, // five rules, and the inbound's own tag
+        "{config}"
+    );
+    // The route's last word stays "direct" for the users that get past the rules above, so the rules above
+    // are the whole boundary: the test for each is the real core's own check, below.
+    assert!(config.contains("\"final\": \"direct\""));
 }
 
 #[test]
@@ -2198,6 +2261,10 @@ fn written_configuration_text(
         .replace("$SESSION_PRIVATE", &session_private)
         // What the server's own device program makes of the setup keys, so the core checks the true result.
         .replace(
+            "$REALITY_USERS",
+            &reality_users_as_the_server_has_them(&[device_key(1), device_key(2)]),
+        )
+        .replace(
             "$SESSION_PEERS",
             &session_peers_as_the_server_has_them(&[device_key(1), device_key(2)]),
         );
@@ -2353,7 +2420,37 @@ fn a_device_added_to_the_real_configuration_is_accepted_by_the_real_core_and_not
     assert_eq!(peers[2]["public_key"], friend.as_str());
     assert_eq!(peers[2]["allowed_ips"][0], "10.9.0.4/32");
     new["endpoints"][0]["peers"] = old["endpoints"][0]["peers"].clone();
-    assert_eq!(new, old, "something other than the peers changed");
+    // The REALITY carrier's users changed in the one way they should: the shared login and the two devices that were
+    // there are kept, and the friend has a login of their own, the one the add reported (T213). The logins are made
+    // at random, so they are compared by name and by what the add said, and then set aside.
+    let reality = |v: &serde_json::Value| -> usize {
+        v["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i["tag"] == "reality-in")
+            .unwrap()
+    };
+    let (ri_old, ri_new) = (reality(&old), reality(&new));
+    let users = new["inbounds"][ri_new]["users"].as_array().unwrap().clone();
+    let names: Vec<&str> = users.iter().map(|u| u["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["dnet", "device-2", "device-3", "device-4"]);
+    assert_eq!(
+        users[0]["uuid"], "bf000d23-0752-40b4-affe-68f7707a9661",
+        "the shared login is unchanged"
+    );
+    let reported: serde_json::Value = serde_json::from_str(&added).unwrap();
+    assert_eq!(
+        users[3]["uuid"], reported["carrier_id"],
+        "the friend's login is the one that was reported"
+    );
+    new["inbounds"][ri_new]["users"] = serde_json::Value::Null;
+    let mut old = old;
+    old["inbounds"][ri_old]["users"] = serde_json::Value::Null;
+    assert_eq!(
+        new, old,
+        "something other than the peers and the carrier's users changed"
+    );
 }
 
 #[test]

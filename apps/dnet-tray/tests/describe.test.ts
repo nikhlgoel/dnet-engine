@@ -48,7 +48,7 @@ describe('look: every state says what it is and why (principle 3)', () => {
     expect(look(snap('off')).switch).toMatchObject({ on: false, busy: false, word: 'Stabilize' });
     expect(look(snap('probe')).switch).toMatchObject({ on: true, busy: true });
     expect(look(snap('ok')).switch).toMatchObject({ on: true, busy: false, word: 'Stabilized' });
-    expect(look(snap('fail')).switch.on).toBe(false);
+    expect(look(snap('fail')).switch.on).toBe(true);
   });
 
   it('only a failure interrupts a screen reader, and only a failure offers an action', () => {

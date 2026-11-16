@@ -35,7 +35,7 @@ const openDialog = async (): Promise<HTMLElement> => {
 };
 
 const go = async (name: string): Promise<void> => {
-  await fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name }));
+  await fireEvent.click(screen.getByRole('link', { name }));
 };
 
 beforeEach(() => {
@@ -117,20 +117,19 @@ describe('every view', () => {
       await screen.findByRole('switch');
       await go(name);
       await screen.findByRole('heading', { level: 1, name: heading });
-      expect(within(screen.getByRole('navigation')).getByRole('link', { name }).getAttribute('aria-current')).toBe('page');
+      expect(screen.getByRole('link', { name }).getAttribute('aria-current')).toBe('page');
       expect(await violations()).toEqual([]);
     });
   }
 
-  /** In a narrow window the dock shows only the icon of each section it is not on (`Dock.svelte`, a container
-   * query jsdom does not run). The words are hidden then, so each link must keep its name without them. */
-  it('the dock’s links keep their names when their words are hidden in a narrow window', async () => {
+  /** In a narrow window the top bar shows only the icons of Servers and Rules (a container query jsdom does not run).
+   * The words are hidden then, so each link must keep its name without them. */
+  it('the links keep their names when their words are hidden in a narrow window', async () => {
     mount();
     await screen.findByRole('switch');
-    const nav = screen.getByRole('navigation');
-    for (const words of nav.querySelectorAll<HTMLElement>('a .label')) words.style.display = 'none';
+    for (const words of document.querySelectorAll<HTMLElement>('.manage a span')) words.style.display = 'none';
     for (const name of ['Status', 'Servers', 'Rules', 'Activity', 'Settings']) {
-      expect(within(nav).getByRole('link', { name })).toBeTruthy();
+      expect(screen.getByRole('link', { name })).toBeTruthy();
     }
     expect(await violations()).toEqual([]);
   });
@@ -277,15 +276,15 @@ describe('Rules: a person adds and removes their own (T108)', () => {
     await waitFor(() => expect(screen.queryByText('example.com and its subdomains')).toBeNull());
   });
 
-  it('a refused rule shows the service’s reason and adds nothing', async () => {
+  it('a value that cannot be a rule is said so in plain words before anything is sent, and adds nothing', async () => {
     const mock = mount();
     await screen.findByRole('switch');
     await go('Rules');
     await screen.findByRole('table');
     await fireEvent.change(screen.getByLabelText(/^match$/i), { target: { value: 'ip_cidr' } });
     await fireEvent.input(screen.getByLabelText(/site or address/i), { target: { value: 'not a range' } });
-    await fireEvent.click(screen.getByRole('button', { name: /add rule/i }));
-    expect((await within(screen.getByRole('main')).findByRole('alert')).textContent).toMatch(/address range/);
+    expect((await within(screen.getByRole('main')).findByRole('status')).textContent).toMatch(/space in it/);
+    expect((screen.getByRole('button', { name: /add rule/i }) as HTMLButtonElement).disabled).toBe(true);
     expect((await mock.rules()).rules.filter((r) => !r.builtin)).toHaveLength(0);
   });
 

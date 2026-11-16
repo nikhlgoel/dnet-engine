@@ -46,8 +46,9 @@ use crate::tls::ServerTrust;
 /// The newest version of the stored form this version reads and the one it writes when a bundle needs it.
 /// Bumped on any change a reader of the old form would misread. Version 2 added the session (ADR-0008);
 /// a bundle without one is still written as version 1, so a version that predates the session keeps reading
-/// every bundle that does not need it, and says "version 2" about one that does.
-pub const FORMAT_VERSION: u32 = 2;
+/// every bundle that does not need it, and says "version 2" about one that does. Version 3 added the device's own
+/// carrier login (T213): a bundle that holds one says "version 3".
+pub const FORMAT_VERSION: u32 = 3;
 /// The oldest version still read.
 const OLDEST_VERSION: u32 = 1;
 
@@ -114,6 +115,11 @@ pub struct SessionBundle {
     pub device_address: Ipv4Addr,
     /// The UDP port the session listens on, on the server's own loopback, reached through a carrier.
     pub session_port: u16,
+    /// This device's own login on the server's REALITY carrier (T213): a UUID the server made for this device when it
+    /// was added, and removes when the device is removed. Present only for a server that lets a carrier carry
+    /// ordinary connections directly, so its presence is also how the client knows it may: a server set up before
+    /// that holds no such login and is used through the session, as it always was.
+    pub carrier_id: Option<Secret>,
 }
 
 /// Everything secret about one endpoint. A profile the endpoint does not serve is `None`.
@@ -143,8 +149,14 @@ impl EndpointCredentials {
         self.validate()?;
         let wire = Wire {
             // The lowest version that can hold this bundle.
-            version: if self.session.is_some() {
-                FORMAT_VERSION
+            version: if self
+                .session
+                .as_ref()
+                .is_some_and(|s| s.carrier_id.is_some())
+            {
+                3
+            } else if self.session.is_some() {
+                2
             } else {
                 OLDEST_VERSION
             },
@@ -211,6 +223,7 @@ impl EndpointCredentials {
                 server_public_key: s.server_public_key.clone(),
                 device_address: s.device_address,
                 session_port: s.session_port,
+                carrier_id: s.carrier_id.as_ref().map(|c| c.expose().to_owned()),
             }),
         };
         serde_json::to_vec(&wire).map_err(|e| CredentialsError::Malformed(e.to_string()))
@@ -311,11 +324,22 @@ impl EndpointCredentials {
             })
             .transpose()?;
 
+        if wire.version < 3
+            && wire
+                .session
+                .as_ref()
+                .is_some_and(|s| s.carrier_id.is_some())
+        {
+            return Err(CredentialsError::Malformed(
+                "a version 2 form holds a carrier login".to_owned(),
+            ));
+        }
         let session = wire.session.map(|s| SessionBundle {
             device_private_key: Secret::new(s.device_private_key),
             server_public_key: s.server_public_key,
             device_address: s.device_address,
             session_port: s.session_port,
+            carrier_id: s.carrier_id.map(Secret::new),
         });
 
         let measure_origin = wire
@@ -407,6 +431,16 @@ impl EndpointCredentials {
             if !crate::session::is_device_address(s.device_address) {
                 return Err(CredentialsError::Invalid("session device address"));
             }
+            if let Some(id) = &s.carrier_id {
+                if self.reality.is_none() {
+                    return Err(CredentialsError::Invalid(
+                        "carrier login (it has no REALITY carrier)",
+                    ));
+                }
+                if crate::reality::validate_uuid(id).is_err() {
+                    return Err(CredentialsError::Invalid("carrier login"));
+                }
+            }
             if s.session_port == 0 {
                 return Err(CredentialsError::Invalid("session port"));
             }
@@ -440,6 +474,8 @@ struct SessionWire {
     server_public_key: String,
     device_address: Ipv4Addr,
     session_port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carrier_id: Option<String>,
 }
 
 /// Reads only the version, ignoring everything else.
@@ -677,6 +713,7 @@ pub(crate) mod tests {
             server_public_key: STANDARD.encode([6u8; 32]),
             device_address: Ipv4Addr::new(10, 9, 0, 2),
             session_port: 25182,
+            carrier_id: None,
         }
     }
 
@@ -984,10 +1021,50 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_carrier_login_round_trips_makes_version_3_and_cannot_sit_in_an_older_form() {
+        let mut bundle = with_session();
+        bundle.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        let stored = bundle.to_plaintext_json().unwrap();
+        let text = String::from_utf8(stored.clone()).unwrap();
+        assert!(text.contains("\"version\":3"), "{text}");
+        assert_eq!(
+            EndpointCredentials::from_plaintext_json(&stored).unwrap(),
+            bundle
+        );
+        // A bundle without one stays at the version it was, so older readers keep reading it.
+        assert!(
+            String::from_utf8(with_session().to_plaintext_json().unwrap())
+                .unwrap()
+                .contains("\"version\":2")
+        );
+        // A version 2 form that holds one was not written by this code.
+        let forged = text.replacen("\"version\":3", "\"version\":2", 1);
+        assert!(EndpointCredentials::from_plaintext_json(forged.as_bytes()).is_err());
+        // A login must be a UUID, and needs a REALITY carrier to be a login on.
+        let mut bad = bundle.clone();
+        bad.session.as_mut().unwrap().carrier_id = Some(Secret::new("nope"));
+        assert!(bad.to_plaintext_json().is_err());
+        let mut no_reality = bundle;
+        no_reality.reality = None;
+        assert!(no_reality.to_plaintext_json().is_err());
+        // And the login never shows in Debug.
+        let shown = format!("{:?}", with_login_for_debug());
+        assert!(!shown.contains("3f6c2c1e"), "{shown}");
+    }
+
+    fn with_login_for_debug() -> EndpointCredentials {
+        let mut bundle = with_session();
+        bundle.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        bundle
+    }
+
+    #[test]
     fn another_format_version_is_named_as_such() {
         let good = String::from_utf8(full().to_plaintext_json().unwrap()).unwrap();
-        // 2 is the session's version and is read now; 3 and beyond are not known yet.
-        for version in [0u32, 3, 99] {
+        // 2 is the session's version and 3 the carrier login's, both read now; 4 and beyond are not known yet.
+        for version in [0u32, 4, 99] {
             let other = good.replacen("\"version\":1", &format!("\"version\":{version}"), 1);
             assert_eq!(
                 EndpointCredentials::from_plaintext_json(other.as_bytes()),
@@ -996,8 +1073,8 @@ pub(crate) mod tests {
         }
         // A future form is reported as a version problem even if its other fields are unknown.
         assert_eq!(
-            EndpointCredentials::from_plaintext_json(br#"{"version":3,"shiny":true}"#),
-            Err(CredentialsError::UnsupportedVersion { found: 3 })
+            EndpointCredentials::from_plaintext_json(br#"{"version":4,"shiny":true}"#),
+            Err(CredentialsError::UnsupportedVersion { found: 4 })
         );
     }
 

@@ -246,8 +246,31 @@ pub fn race_origin(credentials: &EndpointCredentials) -> Option<dnet_core::origi
     origin_for(ProfileKind::Hysteria2, credentials)
 }
 
+/// Whether the REALITY carrier of this endpoint carries a person's connections directly, as streams, instead of
+/// carrying the session (T213, ADR-0010).
+///
+/// Over a TCP carrier the session puts a tunnel's packets inside one TCP connection, so each application's TCP
+/// connection is carried inside another one. On a mobile network that melts down under ordinary load: measured on
+/// the owner's computer, name lookups through such a tunnel timed out after ten seconds and the connection was
+/// declared dead about thirty seconds after it came up. Streams have no inner tunnel, so they have no inner timers
+/// fighting the outer ones.
+///
+/// Only a server that made this device its own login on the carrier can do it, so the login is also the proof: a
+/// server set up before that has none, refuses everything else a carrier is asked for, and keeps being used through
+/// the session. Hysteria 2 stays on the session, because its packets ride QUIC datagrams and not a stream.
+pub fn reality_streams(credentials: &EndpointCredentials) -> bool {
+    credentials.reality.is_some()
+        && credentials
+            .session
+            .as_ref()
+            .is_some_and(|s| s.carrier_id.is_some())
+}
+
 /// Whether a connection of `kind` to an endpoint with these credentials is a session over carriers.
 pub fn carried_by_session(kind: ProfileKind, credentials: &EndpointCredentials) -> bool {
+    if kind == ProfileKind::VlessReality && reality_streams(credentials) {
+        return false;
+    }
     kind != ProfileKind::AmneziaWg && credentials.session.is_some()
 }
 
@@ -318,12 +341,21 @@ pub fn primary_transport(
             })
         }),
         ProfileKind::VlessReality => credentials.reality.as_ref().map(|bundle| {
+            let mut login = bundle.credentials.clone();
+            // The device's own login where the server made one: the shared one is not accepted by such a server.
+            if let Some(own) = credentials
+                .session
+                .as_ref()
+                .and_then(|s| s.carrier_id.as_ref())
+            {
+                login.uuid = own.clone();
+            }
             OwnedTransport::VlessReality(RealityTransport {
                 settings: RealitySettings {
                     client: reality_client(client),
                     endpoint: bundle.endpoint.clone(),
                 },
-                credentials: bundle.credentials.clone(),
+                credentials: login,
             })
         }),
     }
@@ -689,6 +721,10 @@ fn session_config(
         (CarrierKind::Hysteria2, ProfileKind::Hysteria2),
         (CarrierKind::Reality, ProfileKind::VlessReality),
     ] {
+        // REALITY carries streams on such a server: it is a profile of its own, never a second carrier of the session.
+        if kind == CarrierKind::Reality && reality_streams(credentials) {
+            continue;
+        }
         let (Some(transport), Some(port)) = (
             primary_transport(profile_kind, credentials, client),
             server_port(profile_kind, credentials),
@@ -1445,6 +1481,7 @@ mod tests {
             server_public_key: STANDARD.encode([6u8; 32]),
             device_address: Ipv4Addr::new(10, 9, 0, 2),
             session_port: 25182,
+            carrier_id: None,
         }
     }
 
@@ -1475,6 +1512,54 @@ mod tests {
             Some(control()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_server_that_gave_the_device_a_carrier_login_is_used_with_streams_over_reality_and_the_session_over_hysteria(
+    ) {
+        let mut creds = with_session();
+        // Without a login: the session over both carriers, as before.
+        assert!(carried_by_session(ProfileKind::VlessReality, &creds));
+        assert!(!reality_streams(&creds));
+        creds.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        assert!(reality_streams(&creds));
+        assert!(!carried_by_session(ProfileKind::VlessReality, &creds));
+        assert!(carried_by_session(ProfileKind::Hysteria2, &creds));
+        assert!(!carried_by_session(ProfileKind::AmneziaWg, &creds));
+    }
+
+    #[test]
+    fn a_reality_connection_with_a_carrier_login_is_planned_as_streams_with_no_session() {
+        let mut creds = with_session();
+        creds.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        let plan = session_plan(ProfileKind::VlessReality, &creds);
+        assert!(plan.session.is_none(), "REALITY streams are not a session");
+        let config = json(&plan);
+        let text = config.to_string();
+        assert!(
+            text.contains("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"),
+            "the device's own login is the one used"
+        );
+        assert!(text.contains("\"vless\""));
+        assert!(
+            config["endpoints"].as_array().is_none_or(Vec::is_empty),
+            "no session endpoint"
+        );
+    }
+
+    #[test]
+    fn hysteria_on_such_a_server_is_still_a_session_and_offers_no_reality_carrier() {
+        let mut creds = with_session();
+        creds.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        let plan = session_plan(ProfileKind::Hysteria2, &creds);
+        let info = plan.session.as_ref().expect("a session");
+        assert_eq!(info.carriers, vec![CarrierKind::Hysteria2]);
+        // And without the login both are carriers, as before.
+        let before = session_plan(ProfileKind::Hysteria2, &with_session());
+        assert_eq!(before.session.as_ref().unwrap().carriers.len(), 2);
     }
 
     #[test]

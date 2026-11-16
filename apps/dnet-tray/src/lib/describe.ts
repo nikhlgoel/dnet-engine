@@ -57,6 +57,14 @@ export const ACTION_FOR_CAUSE: Record<FailureCause, ActionId> = {
   ConfigurationInvalid: 'open-endpoints',
 };
 
+/** The carrying network's latest measurement, for the figure: only what the service measured, and only while connected. */
+export function liveFrom(s: Snapshot): { rttMs: number | null; jitterMs: number | null; loss: number | null; asOfMs: number } | null {
+  if (s.status !== 'Connected') return null;
+  const path = carryingPath(s);
+  if (!path || !path.measured) return null;
+  return { rttMs: path.rttMs, jitterMs: path.jitterMs, loss: path.loss, asOfMs: s.paths.asOfMs };
+}
+
 export function networkTitle(path: PathView): string {
   return path.name ?? en.network[path.kind];
 }
@@ -156,7 +164,9 @@ export function look(s: Snapshot): Look {
         because,
         advice,
         facts: '',
-        switch: { on: false, busy: false, word: en.switch.off },
+        // The service keeps trying after a failure until the person turns it off (it was left on), so the switch is ON
+        // and says so; turning it off stops the trying. Showing it off while the service retries was the lie.
+        switch: { on: true, busy: false, word: en.switch.retrying },
         action: failure ? { id: ACTION_FOR_CAUSE[cause], label: ACTION_LABEL[ACTION_FOR_CAUSE[cause]] } : null,
         announcement: [headline, because, advice].filter((part) => part !== '').join('. '),
         assertive: true,

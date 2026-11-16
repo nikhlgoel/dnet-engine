@@ -24,10 +24,12 @@ You need Windows 10 (version 1809 or later) or Windows 11, 64-bit, and an admini
 words in full), and your Windows version. `dnetctl events` in a terminal prints the recent history; do not send the
 invite itself or screenshots of it.
 
-**What speed to expect (measured on a real network, 2026-11-16):** on a network where the UDP method (Hysteria 2) works, the
-full speed of your line (the server is not the limit). On a network that blocks UDP (a mobile hotspot on Jio was one) only the
-TCP method works and it gave about **10 Mbit/s** and struggled with many downloads at once, although the line gives 180. That is a known
-problem we are working on (T210), not something you did. Tell the owner which network you were on.
+**What speed to expect (measured on a real network, 2026-11-16):** the program can carry about as much as the path from
+your network to the server can. On a mobile hotspot that blocks UDP, the only method that works is the TCP one; with a
+login of your own on the server (ask for a fresh invite if you were added earlier) it stayed up and gave about 28 to 32
+Mbit/s, which is what that phone's line could carry to the server in that hour (a plain ssh connection to the same server
+gave the same). Without one it was unreliable and gave 0 to 11 Mbit/s. Where UDP works (Hysteria 2) it can use more of your
+line. The speed also depends on how far you are from the server. Tell the owner which network you were on.
 
 **Do not rely on it for:**
 - **Exams and other supervised software.** Proctoring and lockdown programs commonly refuse to run next to a VPN, or
@@ -60,6 +62,13 @@ copy: keep it. Do **not** send it to anyone: it holds your keys. Friends get the
 `-Add` writes the invite to `Documents\DNet invites\`. Send that one file to that one friend. It never prints the
 invite, it holds your server's access details (not your keys, not theirs), and a removed friend stops working at once
 without touching anyone else. The server holds at most 8 devices, yours included.
+
+**A friend added before 2026-11-16 should be given a new invite.** The servers now give each device its own login for the
+TCP method, which is what lets ordinary connections travel directly instead of inside another connection (the cause of
+the tunnel dying on phone tethers). A friend who was added earlier keeps working exactly as before, through the slower
+route, until they have one. Run `Add-Friend.ps1 -Add` again for the same request: the server recognises the device, changes nothing
+else, and the new invite carries their login. They paste it in as before. A device removed from the server loses its
+login with it.
 
 **What the servers are.** Both are Oracle Cloud machines in Mumbai.
 

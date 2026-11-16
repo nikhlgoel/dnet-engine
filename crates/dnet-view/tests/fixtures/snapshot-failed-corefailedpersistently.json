@@ -2,10 +2,10 @@
   "activeEndpoint": null,
   "activeProfile": null,
   "failure": {
-    "action": "Open the diagnostics to read the component's last messages, then restart the service. If it keeps failing, report the problem.",
+    "action": "Open Activity to read what it said, then restart the service. If it keeps happening, report the problem.",
     "cause": "CoreFailedPersistently",
-    "detail": "the main connection engine stopped repeatedly, and DNet Engine has stopped restarting it to avoid a restart loop.",
-    "title": "A connection component keeps failing"
+    "detail": "the main connection engine stopped several times in a row, so DNet Engine has stopped restarting it to avoid a loop.",
+    "title": "Part of DNet Engine keeps stopping"
   },
   "lastBecause": null,
   "paths": {

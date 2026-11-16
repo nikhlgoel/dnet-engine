@@ -533,6 +533,13 @@ DEVICES="$STATE/primary/devices.json"
 python3 "$BIN/dnet-devices" sync "$DEVICES" "$STATE/primary/server.json" @@SESSION_KEYS@@
 SESSION_PEERS=$(python3 "$BIN/dnet-devices" peers "$DEVICES")
 SESSION_DEVICES=$(python3 "$BIN/dnet-devices" json "$DEVICES")
+# The REALITY carrier's users (T213): the shared login, which the rules above let reach the session and nothing else,
+# and one login for each device, which may carry ordinary connections. Taking a device off the server takes its login
+# off with it; a leaked shared login is no more than it was before (a door to a session that needs a device key).
+DEVICE_USERS=$(python3 "$BIN/dnet-devices" users "$DEVICES")
+REALITY_USERS=$(printf '        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' "$REALITY_UUID")
+if [ -n "$DEVICE_USERS" ]; then REALITY_USERS="$REALITY_USERS,
+$DEVICE_USERS"; fi
 
 # ---- the primary core's server configuration: checked by the core itself before anything starts.
 # It is derived from the keys above and the devices in this script, so it is rewritten every time and
@@ -561,7 +568,9 @@ cat > "$STATE/primary/server.json.new" <<CONFIG_EOF
       "tag": "reality-in",
       "listen": "::",
       "listen_port": @@REALITY_PORT@@,
-      "users": [ { "name": "dnet", "uuid": "$REALITY_UUID", "flow": "xtls-rprx-vision" } ],
+      "users": [
+$REALITY_USERS
+      ],
       "tls": {
         "enabled": true,
         "server_name": "@@REALITY_TARGET@@",
@@ -594,10 +603,11 @@ $SESSION_PEERS
     "final": "direct",
     "rules": [
       { "inbound": [ "hy2-in", "reality-in" ], "ip_cidr": [ "127.0.0.1/32" ], "port": [ @@SESSION_PORT@@ ], "network": [ "udp" ], "action": "route", "outbound": "direct" },
-      { "inbound": [ "hy2-in", "reality-in" ], "action": "reject" },
-      { "inbound": [ "session-in" ], "ip_cidr": [ "@@SESSION_ORIGIN@@/32" ], "port": [ @@ORIGIN_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@ORIGIN_PORT@@ },
-      { "inbound": [ "session-in" ], "action": "resolve", "strategy": "prefer_ipv4" },
-      { "inbound": [ "session-in" ], "ip_is_private": true, "action": "reject" }
+      { "inbound": [ "hy2-in" ], "action": "reject" },
+      { "inbound": [ "reality-in" ], "auth_user": [ "dnet" ], "action": "reject" },
+      { "inbound": [ "session-in", "reality-in" ], "ip_cidr": [ "@@SESSION_ORIGIN@@/32" ], "port": [ @@ORIGIN_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@ORIGIN_PORT@@ },
+      { "inbound": [ "session-in", "reality-in" ], "action": "resolve", "strategy": "prefer_ipv4" },
+      { "inbound": [ "session-in", "reality-in" ], "ip_is_private": true, "action": "reject" }
     ]
   }
 }
@@ -765,9 +775,19 @@ if command -v iptables >/dev/null 2>&1; then
     rule jump INPUT -i awg0 -j DNET-INPUT
     rule jump INPUT ! -i lo -p udp --dport @@SESSION_PORT@@ -j DROP
     # Every stranger's connection to the REALITY door that does not hold the key makes the server call the cover site
-    # once, as the account whose exit is capped. A device keeps one connection to the door, so a few a second from one
-    # address is more than it needs, and a flood from one address is stopped here instead of using up the cap.
-    rule jump INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality --hashlimit-mode srcip --hashlimit-above 5/second --hashlimit-burst 20 -j DROP
+    # once, as the account whose exit is capped. A device that has a login of its own opens a connection to the door for
+    # each connection it makes (a page can open dozens at once), and several friends can share one address (a mobile
+    # network), so the limit is 50 a second with a burst of 200 from one address: above what people do, and a flood from
+    # one address is still stopped here instead of using up the cap.
+    # The door's limit lives in a chain of its own that is emptied and rebuilt on every run, so a changed limit replaces
+    # the old one instead of being added beside it (an earlier version of this rule sat in INPUT itself, and a second run
+    # of the script left both: the stricter one kept dropping). Those earlier forms are taken out first.
+    for old in "5/second --hashlimit-burst 20" "50/second --hashlimit-burst 200"; do
+      while iptables -D INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality --hashlimit-mode srcip --hashlimit-above $old -j DROP 2>/dev/null; do :; done
+    done
+    fresh DNET-DOOR
+    rule iptables -A DNET-DOOR -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality --hashlimit-mode srcip --hashlimit-above 50/second --hashlimit-burst 200 -j DROP
+    rule jump INPUT -p tcp --dport @@REALITY_PORT@@ -j DNET-DOOR
 
     # The account the carriers run as makes the connections of the session's exit. What it may reach is decided
     # before anything is refused: replies (a client may sit on a private address), this machine's own session port
@@ -821,7 +841,12 @@ if command -v iptables >/dev/null 2>&1; then
       rule ip6tables -A DNET-OUT6 -m conntrack --ctstate NEW -j DNET-CAP-OUT6
       rule jump6 OUTPUT -m owner --uid-owner dnet -j DNET-OUT6
       rule jump6 INPUT ! -i lo -p udp --dport @@SESSION_PORT@@ -j DROP
-      rule jump6 INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality6 --hashlimit-mode srcip --hashlimit-above 5/second --hashlimit-burst 20 -j DROP
+      for old in "5/second --hashlimit-burst 20" "50/second --hashlimit-burst 200"; do
+        while ip6tables -D INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality6 --hashlimit-mode srcip --hashlimit-above $old -j DROP 2>/dev/null; do :; done
+      done
+      fresh6 DNET-DOOR6
+      rule ip6tables -A DNET-DOOR6 -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality6 --hashlimit-mode srcip --hashlimit-above 50/second --hashlimit-burst 200 -j DROP
+      rule jump6 INPUT -p tcp --dport @@REALITY_PORT@@ -j DNET-DOOR6
     fi
 
     # The jumps that carry the protection must exist now. `rule` only notes a rule it could not make, so look: a server
@@ -1236,6 +1261,9 @@ struct DeviceWire {
     address: Ipv4Addr,
     /// The device key the server was given: ties this report to the script that made it.
     public_key: String,
+    /// The device's own login on the REALITY carrier, from a server that makes them (T213).
+    #[serde(default)]
+    carrier_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1331,6 +1359,8 @@ pub struct BootstrapReport {
     session_port: u16,
     session_server_address: Ipv4Addr,
     session_devices: Vec<(Ipv4Addr, String)>,
+    /// The first device's own carrier login: the device the client is making credentials for.
+    first_carrier_id: Option<String>,
     primary_sha256: String,
     primary_version: String,
     awg_sha256: String,
@@ -1452,9 +1482,18 @@ impl BootstrapReport {
             return Err(ReportError::Invalid("session devices"));
         }
         let mut session_devices = Vec::with_capacity(s.devices.len());
-        for device in s.devices {
+        let mut first_carrier_id = None;
+        for (i, device) in s.devices.into_iter().enumerate() {
             if !is_base64_key(&device.public_key) {
                 return Err(ReportError::Invalid("session device key"));
+            }
+            if let Some(id) = &device.carrier_id {
+                if id.len() != 36 || uuid::Uuid::try_parse(id).is_err() {
+                    return Err(ReportError::Invalid("a device's carrier login"));
+                }
+            }
+            if i == 0 {
+                first_carrier_id = device.carrier_id.clone();
             }
             session_devices.push((device.address, device.public_key));
         }
@@ -1479,6 +1518,7 @@ impl BootstrapReport {
             session_port: s.port,
             session_server_address: s.server_address,
             session_devices,
+            first_carrier_id,
             primary_sha256: wire.cores.primary_core.sha256,
             primary_version: wire.cores.primary_core.version,
             awg_sha256: wire.cores.amneziawg.sha256,
@@ -1561,6 +1601,7 @@ impl BootstrapReport {
                     server_public_key: self.session_server_public_key.clone(),
                     device_address: *address,
                     session_port: self.session_port,
+                    carrier_id: self.first_carrier_id.clone().map(Secret::new),
                 }),
             amneziawg: Some(AmneziaWgCredentials {
                 client_private_key: PrivateKey::new(keys.private_hex()),

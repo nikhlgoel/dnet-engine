@@ -2,10 +2,10 @@
   "activeEndpoint": null,
   "activeProfile": null,
   "failure": {
-    "action": "Check that the endpoint server is running and that this network allows connections to it, or add another endpoint.",
+    "action": "Check that your server is switched on, or try another network, such as mobile data. If you have a second server, add it under Servers.",
     "cause": "NoEndpointReachable",
-    "detail": "None of your endpoints answered a direct connection test, so there is nowhere to send your traffic. Nothing is being tunnelled.",
-    "title": "No exit endpoint is reachable"
+    "detail": "DNet Engine couldn't connect to any of your servers from this network, so nothing is going through it right now.",
+    "title": "Can't reach your server"
   },
   "lastBecause": null,
   "paths": {

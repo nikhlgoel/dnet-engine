@@ -3,6 +3,7 @@
   import { onMount } from 'svelte';
   import type { AppState } from '../lib/app.svelte';
   import Consent from '../components/Consent.svelte';
+  import Icon from '../components/Icon.svelte';
   import { brutalWarning, disclosure, en } from '../lib/messages';
   import type { GuardView, ProfileView } from '../lib/model';
 
@@ -30,7 +31,7 @@
   let askBrutal = $state(false);
   let brutalError = $state<string | null>(null);
 
-  const connected = $derived((app.look?.switch.on ?? false) === true);
+  const connected = $derived(app.tunnelUp);
   const locked = $derived(connected || !known);
 
   onMount(async () => {
@@ -162,7 +163,13 @@
 </script>
 
 <section class="view" aria-labelledby="settings-title">
-  <h1 id="settings-title">{t.title}</h1>
+  <div class="head-row">
+    <h1 id="settings-title">{t.title}</h1>
+    <!-- About is a page, not a setting: an icon beside the title, named for a screen reader and by its tooltip. -->
+    <button type="button" class="icon-btn" aria-label={t.about} title={t.about} onclick={() => app.go('about')}>
+      <Icon name="info" size={20} />
+    </button>
+  </div>
 
   <!-- Said once, at the top, instead of inside every group that cannot be changed while connected. -->
   {#if connected}
@@ -192,6 +199,20 @@
         checked={app.reduceMotion}
         onchange={(e) => app.setReduceMotion(e.currentTarget.checked)}
       />
+    </div>
+    <div class="row">
+      <div class="text">
+        <label class="title" for="intro">{t.intro}</label>
+        <p class="desc" id="intro-help">{t.introHelp}</p>
+      </div>
+      <input id="intro" type="checkbox" role="switch" aria-describedby="intro-help" checked={app.intro} onchange={(e) => app.setIntro(e.currentTarget.checked)} />
+    </div>
+    <div class="row">
+      <div class="text">
+        <label class="title" for="solid">{t.solid}</label>
+        <p class="desc" id="solid-help">{t.solidHelp}</p>
+      </div>
+      <input id="solid" type="checkbox" role="switch" aria-describedby="solid-help" checked={app.solid} onchange={(e) => app.setSolid(e.currentTarget.checked)} />
     </div>
   </div>
 
@@ -291,9 +312,6 @@
     </div>
   {/if}
 
-  <div>
-    <button type="button" class="btn" onclick={() => app.go('about')}>{t.about}</button>
-  </div>
 </section>
 
 <Consent
@@ -319,6 +337,37 @@
 />
 
 <style>
+  .head-row {
+    align-items: center;
+  }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--c-line);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--c-text-2);
+    cursor: pointer;
+    transition:
+      background var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease);
+  }
+
+  .icon-btn:hover {
+    background: var(--c-card);
+    color: var(--c-text);
+  }
+
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 2px;
+  }
+
   .result {
     padding: var(--s-3) var(--s-4);
   }
