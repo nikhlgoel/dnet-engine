@@ -120,6 +120,19 @@ pub struct SessionBundle {
     /// ordinary connections directly, so its presence is also how the client knows it may: a server set up before
     /// that holds no such login and is used through the session, as it always was.
     pub carrier_id: Option<Secret>,
+    /// This device's own password on the server's Hysteria 2 carrier (T216): made by the server when the device was added and
+    /// removed with it. Present only for a server that lets that carrier carry ordinary connections directly, so its
+    /// presence is also how the client knows it may. Absent: the carrier is used for the session, as it always was.
+    pub hy2_login: Option<Secret>,
+}
+
+/// A Hysteria 2 login is what the server made for one device: 24 to 64 letters, digits, `-` and `_`.
+#[must_use]
+pub fn is_hy2_login(text: &str) -> bool {
+    (24..=64).contains(&text.len())
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 /// Everything secret about one endpoint. A profile the endpoint does not serve is `None`.
@@ -152,7 +165,7 @@ impl EndpointCredentials {
             version: if self
                 .session
                 .as_ref()
-                .is_some_and(|s| s.carrier_id.is_some())
+                .is_some_and(|s| s.carrier_id.is_some() || s.hy2_login.is_some())
             {
                 3
             } else if self.session.is_some() {
@@ -224,6 +237,7 @@ impl EndpointCredentials {
                 device_address: s.device_address,
                 session_port: s.session_port,
                 carrier_id: s.carrier_id.as_ref().map(|c| c.expose().to_owned()),
+                hy2_login: s.hy2_login.as_ref().map(|c| c.expose().to_owned()),
             }),
         };
         serde_json::to_vec(&wire).map_err(|e| CredentialsError::Malformed(e.to_string()))
@@ -328,7 +342,7 @@ impl EndpointCredentials {
             && wire
                 .session
                 .as_ref()
-                .is_some_and(|s| s.carrier_id.is_some())
+                .is_some_and(|s| s.carrier_id.is_some() || s.hy2_login.is_some())
         {
             return Err(CredentialsError::Malformed(
                 "a version 2 form holds a carrier login".to_owned(),
@@ -340,6 +354,7 @@ impl EndpointCredentials {
             device_address: s.device_address,
             session_port: s.session_port,
             carrier_id: s.carrier_id.map(Secret::new),
+            hy2_login: s.hy2_login.map(Secret::new),
         });
 
         let measure_origin = wire
@@ -441,6 +456,16 @@ impl EndpointCredentials {
                     return Err(CredentialsError::Invalid("carrier login"));
                 }
             }
+            if let Some(login) = &s.hy2_login {
+                if self.hysteria2.is_none() {
+                    return Err(CredentialsError::Invalid(
+                        "Hysteria 2 login (it has no Hysteria 2 carrier)",
+                    ));
+                }
+                if !is_hy2_login(login.expose()) {
+                    return Err(CredentialsError::Invalid("Hysteria 2 login"));
+                }
+            }
             if s.session_port == 0 {
                 return Err(CredentialsError::Invalid("session port"));
             }
@@ -476,6 +501,8 @@ struct SessionWire {
     session_port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     carrier_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hy2_login: Option<String>,
 }
 
 /// Reads only the version, ignoring everything else.
@@ -714,6 +741,7 @@ pub(crate) mod tests {
             device_address: Ipv4Addr::new(10, 9, 0, 2),
             session_port: 25182,
             carrier_id: None,
+            hy2_login: None,
         }
     }
 
@@ -1058,6 +1086,37 @@ pub(crate) mod tests {
         bundle.session.as_mut().unwrap().carrier_id =
             Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
         bundle
+    }
+
+    #[test]
+    fn a_hysteria_login_round_trips_makes_version_3_and_must_be_a_login() {
+        let mut bundle = with_session();
+        bundle.session.as_mut().unwrap().hy2_login =
+            Some(Secret::new("Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MDEy"));
+        let stored = bundle.to_plaintext_json().unwrap();
+        let text = String::from_utf8(stored.clone()).unwrap();
+        assert!(text.contains("\"version\":3"), "{text}");
+        assert_eq!(
+            EndpointCredentials::from_plaintext_json(&stored).unwrap(),
+            bundle
+        );
+        let forged = text.replacen("\"version\":3", "\"version\":2", 1);
+        assert!(EndpointCredentials::from_plaintext_json(forged.as_bytes()).is_err());
+        for bad in [
+            "",
+            "short",
+            "has a space in it 0123456789",
+            &"x".repeat(65),
+            "semi;colon_0123456789abcdef",
+        ] {
+            let mut b = bundle.clone();
+            b.session.as_mut().unwrap().hy2_login = Some(Secret::new(bad));
+            assert!(b.to_plaintext_json().is_err(), "{bad:?}");
+        }
+        let mut no_hy2 = bundle.clone();
+        no_hy2.hysteria2 = None;
+        assert!(no_hy2.to_plaintext_json().is_err());
+        assert!(!format!("{bundle:?}").contains("Zm9vYmFy"));
     }
 
     #[test]

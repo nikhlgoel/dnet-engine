@@ -155,6 +155,9 @@ struct ReportWire {
     /// The device's own login on the REALITY carrier, from a server that makes one (T213).
     #[serde(default)]
     carrier_id: Option<String>,
+    /// The device's own login on the Hysteria 2 carrier (T216), from a server that makes one.
+    #[serde(default)]
+    hy2_login: Option<String>,
 }
 
 /// One device as the server lists it.
@@ -168,7 +171,7 @@ pub struct ListedDevice {
 
 /// What the server said after an add: the address the device has, and the server's session key and port, which must
 /// be the ones the owner already holds for this server.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct DeviceAdded {
     pub public_key: String,
     pub name: String,
@@ -181,6 +184,28 @@ pub struct DeviceAdded {
     /// The device's own login on the REALITY carrier, when the server makes one (T213). `None` from a server set up
     /// before, which the device then uses through the session as before.
     pub carrier_id: Option<String>,
+    /// The device's own login on the Hysteria 2 carrier (T216), when the server makes one. `None` from a server set up
+    /// before, which the device then uses through the session.
+    pub hy2_login: Option<String>,
+}
+
+pub use dnet_config::credentials::is_hy2_login;
+
+/// Not derived: the two logins are secrets and are never printed (the same rule as for every other credential).
+impl std::fmt::Debug for DeviceAdded {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DeviceAdded")
+            .field("name", &self.name)
+            .field("address", &self.address)
+            .field("devices", &self.devices)
+            .field("added", &self.added)
+            .field(
+                "carrier_id",
+                &self.carrier_id.as_ref().map(|_| "<redacted>"),
+            )
+            .field("hy2_login", &self.hy2_login.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
 }
 
 fn report_of(pasted: &str) -> Result<ReportWire, DeviceError> {
@@ -247,6 +272,13 @@ impl DeviceAdded {
                 return Err(DeviceError::NotAReport);
             }
         }
+        if wire
+            .hy2_login
+            .as_deref()
+            .is_some_and(|login| !is_hy2_login(login))
+        {
+            return Err(DeviceError::NotAReport);
+        }
         if !dnet_config::session::is_device_address(address)
             || !is_device_key(&server)
             || port == 0
@@ -264,6 +296,7 @@ impl DeviceAdded {
             devices,
             added,
             carrier_id: wire.carrier_id,
+            hy2_login: wire.hy2_login,
         })
     }
 }
@@ -359,6 +392,14 @@ def key_ok(key):
     return len(raw) == 32 and raw != bytes(32)
 
 
+def hy2_ok(value):
+    return isinstance(value, str) and 24 <= len(value) <= 64 and all(c.isascii() and (c.isalnum() or c in "-_") for c in value)
+
+
+def new_hy2_login():
+    return base64.urlsafe_b64encode(os.urandom(24)).decode("ascii").rstrip("=")
+
+
 def carrier_ok(value):
     try:
         return str(uuid.UUID(value)) == value
@@ -405,18 +446,21 @@ class Registry:
             devices = data["devices"]
             seen_keys, seen_addresses, seen_names, seen_logins = set(), set(), set(), set()
             for d in devices:
-                if sorted(d.keys()) not in (["address", "name", "public_key"], ["address", "carrier_id", "name", "public_key"]):
+                if not set(d.keys()) >= {"address", "name", "public_key"} or not set(d.keys()) <= {"address", "name", "public_key", "carrier_id", "hy2_login"}:
                     raise ValueError("fields")
                 if "carrier_id" in d and not carrier_ok(d["carrier_id"]):
                     raise ValueError("carrier login")
+                if "hy2_login" in d and not hy2_ok(d["hy2_login"]):
+                    raise ValueError("hysteria login")
                 if d["address"] not in ADDRESSES or not key_ok(d["public_key"]) or not name_ok(d["name"]):
                     raise ValueError("value")
                 if d["public_key"] in seen_keys or d["address"] in seen_addresses or d["name"] in seen_names:
                     raise ValueError("duplicate")
-                if "carrier_id" in d:
-                    if d["carrier_id"] in seen_logins:
-                        raise ValueError("duplicate")
-                    seen_logins.add(d["carrier_id"])
+                for field in ("carrier_id", "hy2_login"):
+                    if field in d:
+                        if d[field] in seen_logins:
+                            raise ValueError("duplicate")
+                        seen_logins.add(d[field])
                 seen_keys.add(d["public_key"])
                 seen_addresses.add(d["address"])
                 seen_names.add(d["name"])
@@ -447,11 +491,14 @@ def registry_text(devices):
 PEERS_START = '"peers": [\n'
 PEERS_END = "\n      ]"
 
-# The REALITY carrier's users: one line for the shared login that only the session may use (kept so a device that has
-# not been given its own can still reach the session), and one for each device that has its own login, which may carry
-# ordinary connections (T213). A server set up before has the users on one line, and is left as it is.
+# The carriers' users, each carrier's on lines of its own: one line for the shared login that only the session may use
+# (kept so a device that has not been given its own can still reach the session), and one for each device that has its
+# own login, which may carry ordinary connections (T213 for REALITY, T216 for Hysteria 2). A server set up before has the
+# users on one line, and is left as it is.
 USERS_START = '"users": [\n'
 USERS_END = "\n      ],"
+REALITY_TAG = '"tag": "reality-in"'
+HY2_TAG = '"tag": "hy2-in"'
 
 
 def user_name(device):
@@ -466,20 +513,53 @@ def users_text(devices):
     )
 
 
+def hy2_users_text(devices):
+    return ",\n".join(
+        '        { "name": "%s", "password": "%s" }' % (user_name(d), d["hy2_login"])
+        for d in devices
+        if "hy2_login" in d
+    )
+
+
+def block_bounds(text, tag):
+    """Where the users of the inbound with this tag are, when they are on lines of their own: (start, end) or None."""
+    if text.count(tag) != 1:
+        return None
+    t = text.find(tag)
+    start = text.find(USERS_START, t)
+    nxt = text.find('"tag":', t + len(tag))
+    if start < 0 or (nxt >= 0 and start > nxt):
+        return None
+    start += len(USERS_START)
+    end = text.find(USERS_END, start)
+    return (start, end) if end >= 0 else None
+
+
 def users_supported(text):
-    return text.count(USERS_START) == 1
+    return block_bounds(text, REALITY_TAG) is not None
+
+
+def hy2_supported(text):
+    return block_bounds(text, HY2_TAG) is not None
 
 
 def with_logins(config_path, devices):
-    """Each device given a login of its own, when this server's configuration can hold them; otherwise as they were."""
+    """Each device given the logins of the carriers this server's configuration can hold them for; otherwise as they were."""
     try:
         with open(config_path, "r", newline="") as f:
-            supported = users_supported(f.read())
+            text = f.read()
     except OSError:
-        supported = False
-    if not supported:
         return devices
-    return [d if "carrier_id" in d else dict(d, carrier_id=str(uuid.uuid4())) for d in devices]
+    reality, hy2 = users_supported(text), hy2_supported(text)
+    out = []
+    for d in devices:
+        d = dict(d)
+        if reality and "carrier_id" not in d:
+            d["carrier_id"] = str(uuid.uuid4())
+        if hy2 and "hy2_login" not in d:
+            d["hy2_login"] = new_hy2_login()
+        out.append(d)
+    return out
 
 
 def config_with(config_path, devices):
@@ -494,17 +574,20 @@ def config_with(config_path, devices):
     if end < 0:
         fail(7, "the server's configuration is not in the form this program changes; it was not changed")
     out = text[:start] + peers_text(devices) + text[end:]
-    if users_supported(out):
-        ustart = out.find(USERS_START) + len(USERS_START)
-        uend = out.find(USERS_END, ustart)
-        if uend < 0:
-            fail(7, "the server's configuration is not in the form this program changes; it was not changed")
+    for tag, make_line, field_lines in (
+        (REALITY_TAG, lambda u: '        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' % u["uuid"], users_text),
+        (HY2_TAG, lambda u: '        { "name": "dnet", "password": "%s" }' % u["password"], hy2_users_text),
+    ):
+        bounds = block_bounds(out, tag)
+        if bounds is None:
+            continue
+        ustart, uend = bounds
         try:
             kept = [u for u in json.loads("[" + out[ustart:uend] + "]") if u.get("name") == "dnet"]
         except Exception:
             fail(7, "the server's configuration is not in the form this program changes; it was not changed")
-        lines = ['        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' % u["uuid"] for u in kept]
-        extra = users_text(devices)
+        lines = [make_line(u) for u in kept]
+        extra = field_lines(devices)
         if extra:
             lines.append(extra)
         out = out[:ustart] + ",\n".join(lines) + out[uend:]
@@ -567,7 +650,7 @@ def main(argv):
             config_path, keys = rest[0], rest[1:]
             devices = r.load() if r.exists() else import_from_config(config_path)
             before = json.dumps(devices)
-            devices = [d if "carrier_id" in d else dict(d, carrier_id=str(uuid.uuid4())) for d in devices]
+            devices = [dict(d, **({} if "carrier_id" in d else {"carrier_id": str(uuid.uuid4())}), **({} if "hy2_login" in d else {"hy2_login": new_hy2_login()})) for d in devices]
             for key in keys:
                 if not key_ok(key):
                     fail(2, "a device key is not valid")
@@ -575,7 +658,7 @@ def main(argv):
                     free = first_free(devices)
                     if free is None:
                         fail(6, "this server already has the most devices it can have")
-                    devices.append({"address": free, "public_key": key, "carrier_id": str(uuid.uuid4()),
+                    devices.append({"address": free, "public_key": key, "carrier_id": str(uuid.uuid4()), "hy2_login": new_hy2_login(),
                                     "name": "first device" if not devices else "device %d" % (len(devices) + 1)})
             if not r.exists() or json.dumps(devices) != before:
                 write_new(path, registry_text(devices))
@@ -587,10 +670,13 @@ def main(argv):
         if command == "json":
             # Only the first device's login goes in the report: that is the device the client makes credentials for, and
             # the others belong to other people.
-            print(json.dumps([dict({"address": d["address"], "public_key": d["public_key"]}, **({"carrier_id": d["carrier_id"]} if i == 0 and "carrier_id" in d else {})) for i, d in enumerate(r.load())], separators=(",", ":")))
+            print(json.dumps([dict({"address": d["address"], "public_key": d["public_key"]}, **({k: d[k] for k in ("carrier_id", "hy2_login") if i == 0 and k in d})) for i, d in enumerate(r.load())], separators=(",", ":")))
             return
         if command == "users":
             print(users_text(r.load()))
+            return
+        if command == "hy2-users":
+            print(hy2_users_text(r.load()))
             return
         if command == "list":
             print(json.dumps([{"address": d["address"], "public_key": d["public_key"], "name": d["name"]} for d in r.load()], separators=(",", ":")))
@@ -618,8 +704,9 @@ def main(argv):
             device = [d for d in devices if d["public_key"] == key][0]
             stage(r, config_path, devices)
             result = {"address": device["address"], "name": device["name"], "devices": len(devices), "added": added}
-            if "carrier_id" in device:
-                result["carrier_id"] = device["carrier_id"]
+            for k in ("carrier_id", "hy2_login"):
+                if k in device:
+                    result[k] = device[k]
             print(json.dumps(result))
             return
         if command == "remove":
@@ -739,7 +826,7 @@ r = json.loads(e["RESULT"])
 print("DNET-DEVICE-REPORT " + json.dumps({{
     "version": 1, "action": "add", "public_key": e["KEY"], "name": e["NAME"], "address": r["address"],
     "added": r["added"], "server_public_key": e["SESSION_PUBLIC"], "port": {session_port}, "devices": r["devices"],
-    **({{"carrier_id": r["carrier_id"]}} if "carrier_id" in r else {{}}),
+    **({{k: r[k] for k in ("carrier_id", "hy2_login") if k in r}}),
 }}, separators=(",", ":")))
 REPORT_EOF
 "##,

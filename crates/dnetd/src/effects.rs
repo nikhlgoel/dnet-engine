@@ -216,7 +216,7 @@ impl TunnelHost for WindowsHost {
                 Some(_) => None,
                 None => Some("started".into()),
             },
-            ready_port: plan.session.as_ref().map(|s| s.control.port),
+            ready_port: plan.control_port(),
             ready_timeout: PRIMARY_READY_TIMEOUT,
         };
         let amneziawg = CoreCommand {
@@ -892,7 +892,7 @@ impl Effects for RealEffects {
             Some(wiring) => crate::guard_control::coverage(
                 wiring.switch.enabled(),
                 plan.awg.is_some(),
-                plan.session.as_ref().map(|s| s.control.port),
+                plan.control_port(),
             ),
             None => crate::guard_control::Coverage::NotWanted,
         };

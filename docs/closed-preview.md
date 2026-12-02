@@ -31,6 +31,10 @@ Mbit/s, which is what that phone's line could carry to the server in that hour (
 gave the same). Without one it was unreliable and gave 0 to 11 Mbit/s. Where UDP works (Hysteria 2) it can use more of your
 line. The speed also depends on how far you are from the server. Tell the owner which network you were on.
 
+On the same Wi-Fi, Hysteria 2 (UDP) also carries connections directly when you have a login of your own on the server: 49 to
+59 Mbit/s in a test where your Wi-Fi alone gave 35 to 44 and the older way gave 3 to 9. **Ask for a fresh invite** if you were added
+before December 2026, or you will get the older, slower way.
+
 **To stop using it completely** (for example if you think it slows your network and you do not need it): click the tray icon
 and choose **Quit and use my normal network**, or open the Start menu and click **Quit DNet Engine (use my normal network)**.
 Nothing of DNet Engine is left running afterwards (the background service and its programs stop too), and your network is

@@ -448,6 +448,11 @@ async fn the_session_composed_from_the_products_own_generators_carries_a_transfe
     let filled = template
         .replace("$STATE", &to(dir.path()))
         .replace("$HY2_OBFS", HY2_OBFS)
+        // Hysteria 2's users: the shared password only (this test's device is on the session, with the shared password).
+        .replace(
+            "$HY2_USERS",
+            &format!("        {{ \"name\": \"dnet\", \"password\": \"{HY2_AUTH}\" }}"),
+        )
         .replace("$HY2_AUTH", HY2_AUTH)
         .replace("$REALITY_UUID", REALITY_UUID)
         // The REALITY carrier's users: the shared login only (this test's device is on the session, with the shared login).

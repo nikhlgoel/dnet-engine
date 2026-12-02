@@ -1722,6 +1722,17 @@ fn session_peers_as_the_server_has_them(keys: &[String]) -> String {
 
 /// The REALITY carrier's users the script puts in the configuration: the shared login, then one for each device, the
 /// way the script joins them.
+fn hy2_users_as_the_server_has_them(keys: &[String]) -> String {
+    let devices = server_lists(keys).2;
+    let legacy = "        { \"name\": \"dnet\", \"password\": \"auth-secret-0123456789abcdef\" }";
+    if devices.is_empty() {
+        legacy.to_owned()
+    } else {
+        format!("{legacy},\n{devices}")
+    }
+}
+
+/// The REALITY carrier's users the script puts in the configuration.
 fn reality_users_as_the_server_has_them(keys: &[String]) -> String {
     let devices = server_lists(keys).1;
     let legacy =
@@ -1734,7 +1745,7 @@ fn reality_users_as_the_server_has_them(keys: &[String]) -> String {
 }
 
 /// `(peers, users)` as the server's device program prints them for these setup keys.
-fn server_lists(keys: &[String]) -> (String, String) {
+fn server_lists(keys: &[String]) -> (String, String, String) {
     let python = ["python3", "python"]
         .into_iter()
         .find(|p| {
@@ -1776,7 +1787,10 @@ fn server_lists(keys: &[String]) -> (String, String) {
     let users = run(&["users", &registry.to_string_lossy()])
         .trim_end()
         .to_owned();
-    (peers, users)
+    let hy2 = run(&["hy2-users", &registry.to_string_lossy()])
+        .trim_end()
+        .to_owned();
+    (peers, users, hy2)
 }
 
 #[test]
@@ -1842,17 +1856,14 @@ fn the_carriers_may_reach_only_the_session_unless_the_login_is_a_devices_own_and
     let allow = config
         .find("\"ip_cidr\": [ \"127.0.0.1/32\" ], \"port\": [ 25182 ], \"network\": [ \"udp\" ]")
         .expect("the session port is allowed");
-    // Hysteria 2 has no login that may carry anything else: everything else is refused.
-    let hy2_refuse = config
-        .find("{ \"inbound\": [ \"hy2-in\" ], \"action\": \"reject\" }")
-        .expect("Hysteria 2 is refused everything else");
-    // And so does the shared REALITY login (the one every device of an older server holds): the session and nothing else.
+    // The shared logins (the one every device of an older server holds, for each carrier) may reach the session and
+    // nothing else: everything else is refused.
     let shared_refuse = config
-        .find("{ \"inbound\": [ \"reality-in\" ], \"auth_user\": [ \"dnet\" ], \"action\": \"reject\" }")
-        .expect("the shared REALITY login is refused everything else");
+        .find("{ \"inbound\": [ \"hy2-in\", \"reality-in\" ], \"auth_user\": [ \"dnet\" ], \"action\": \"reject\" }")
+        .expect("the shared logins are refused everything else");
     assert!(
-        allow < hy2_refuse && allow < shared_refuse,
-        "the refusals come before the allowance"
+        allow < shared_refuse,
+        "the refusal comes before the allowance"
     );
     // A device's own REALITY login is treated like the session: the origin's address maps to the loopback origin, names
     // are resolved, and anything private (loopback, link-local such as a cloud metadata address, 10/8 and the
@@ -1871,14 +1882,14 @@ fn the_carriers_may_reach_only_the_session_unless_the_login_is_a_devices_own_and
         let line_end = rule + config[rule..].find('\n').unwrap();
         let line = &config[line_start..line_end];
         assert!(
-            line.contains("\"inbound\": [ \"session-in\", \"reality-in\" ]"),
-            "a rule for a device's own login must name exactly the session and REALITY: {line}"
+            line.contains("\"inbound\": [ \"session-in\", \"reality-in\", \"hy2-in\" ]"),
+            "a rule for a device's own login must name exactly the session and the two carriers: {line}"
         );
     }
     // No other rule names a carrier: nothing opens a way the three above do not.
     assert_eq!(
-        config.matches("\"reality-in\" ]").count() + config.matches("\"reality-in\",").count(),
-        6, // five rules, and the inbound's own tag
+        config.matches("\"reality-in\"").count(),
+        6, // the inbound's tag and the five rules that name it // five rules, and the inbound's own tag
         "{config}"
     );
     // The route's last word stays "direct" for the users that get past the rules above, so the rules above
@@ -2261,6 +2272,10 @@ fn written_configuration_text(
         .replace("$SESSION_PRIVATE", &session_private)
         // What the server's own device program makes of the setup keys, so the core checks the true result.
         .replace(
+            "$HY2_USERS",
+            &hy2_users_as_the_server_has_them(&[device_key(1), device_key(2)]),
+        )
+        .replace(
             "$REALITY_USERS",
             &reality_users_as_the_server_has_them(&[device_key(1), device_key(2)]),
         )
@@ -2444,9 +2459,35 @@ fn a_device_added_to_the_real_configuration_is_accepted_by_the_real_core_and_not
         users[3]["uuid"], reported["carrier_id"],
         "the friend's login is the one that was reported"
     );
+    // The friend has a Hysteria 2 password of their own too (T216), and the shared one and the others are kept.
+    let hy2_index = |v: &serde_json::Value| -> usize {
+        v["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i["tag"] == "hy2-in")
+            .unwrap()
+    };
+    let (hi_old, hi_new) = (hy2_index(&old), hy2_index(&new));
+    let hy2_users = new["inbounds"][hi_new]["users"].as_array().unwrap().clone();
+    let hy2_names: Vec<&str> = hy2_users
+        .iter()
+        .map(|u| u["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(hy2_names, ["dnet", "device-2", "device-3", "device-4"]);
+    assert_eq!(
+        hy2_users[0]["password"], "auth-secret-0123456789abcdef",
+        "the shared password is unchanged"
+    );
+    assert_eq!(
+        hy2_users[3]["password"], reported["hy2_login"],
+        "the friend's password is the one that was reported"
+    );
     new["inbounds"][ri_new]["users"] = serde_json::Value::Null;
+    new["inbounds"][hi_new]["users"] = serde_json::Value::Null;
     let mut old = old;
     old["inbounds"][ri_old]["users"] = serde_json::Value::Null;
+    old["inbounds"][hi_old]["users"] = serde_json::Value::Null;
     assert_eq!(
         new, old,
         "something other than the peers and the carrier's users changed"

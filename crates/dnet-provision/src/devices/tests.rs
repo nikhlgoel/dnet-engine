@@ -1085,3 +1085,51 @@ fn the_report_of_an_add_carries_the_login_and_a_login_that_is_not_a_uuid_is_refu
         None
     );
 }
+
+#[test]
+fn a_device_gets_a_password_of_its_own_on_the_hysteria_carrier_too_and_loses_it_with_the_device() {
+    let s = server!(&[]);
+    // A configuration with both carriers' users on lines of their own.
+    let kind = ["wire", "guard"].concat();
+    let config = format!(
+        "{{\n  \"inbounds\": [\n    {{\n      \"type\": \"hysteria2\",\n      \"tag\": \"hy2-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"password\": \"shared-secret-0123456789abcd\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"vless\",\n      \"tag\": \"reality-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"uuid\": \"bf000d23-0752-40b4-affe-68f7707a9661\", \"flow\": \"xtls-rprx-vision\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }}\n  ],\n  \"endpoints\": [\n    {{\n      \"type\": \"{kind}\",\n      \"tag\": \"session-in\",\n      \"listen_port\": 1,\n      \"peers\": [\n        {{ \"public_key\": \"{}\", \"allowed_ips\": [ \"10.9.0.2/32\" ] }}\n      ]\n    }}\n  ]\n}}\n",
+        key(1)
+    );
+    std::fs::write(s.config(), config).unwrap();
+    assert_eq!(s.sync(&[key(1)]).0, 0);
+    let (code, out, err) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 0, "{err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let login = result["hy2_login"]
+        .as_str()
+        .expect("a Hysteria 2 login")
+        .to_owned();
+    assert!(dnet_config::credentials::is_hy2_login(&login), "{login}");
+    let staged: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap(),
+    )
+    .unwrap();
+    let users = staged["inbounds"][0]["users"].as_array().unwrap();
+    assert!(
+        users
+            .iter()
+            .any(|u| u["password"] == login.as_str() && u["name"] == "device-3"),
+        "{users:?}"
+    );
+    assert_eq!(
+        users[0]["password"], "shared-secret-0123456789abcd",
+        "the shared one stays, first"
+    );
+    s.commit();
+    let (code, _, err) = s.remove(&key(2));
+    assert_eq!(code, 0, "{err}");
+    let staged: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap(),
+    )
+    .unwrap();
+    let users = staged["inbounds"][0]["users"].as_array().unwrap();
+    assert!(
+        users.iter().all(|u| u["password"] != login.as_str()),
+        "the removed device's password still works"
+    );
+}

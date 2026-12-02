@@ -104,3 +104,17 @@ A review of the change found no critical or high issue. It found, and this chang
 Left as it is, and said so: **the exit's connection cap is shared by all devices** (60 new connections a second for the
 account, burst 300), so one device can use it up and slow the others: this assumes the people on a server trust each other,
 which is the project's use (the owner and friends).
+
+## 7. Hysteria 2 too (2026-12-03, T216)
+
+Section 3 left Hysteria 2 on the session "because its packets ride QUIC datagrams and there is no stream in a stream". That
+reasoning was wrong in the way that matters. Carrying ordinary connections *directly* as QUIC streams puts nothing inside
+anything (there is no inner connection at all), and it is what the protocol was made for. The session is the thing with the
+second stack: on the owner's upstairs Wi-Fi it gave 2.8 / 8.9 / 9.0 Mbit/s for 1 / 4 / 8 downloads while the Wi-Fi itself gives
+35 to 44; as direct QUIC streams, with a password of the device's own, **49 / 59 / 53**. So both carriers now do the same:
+a device with its own login on a carrier uses that carrier directly; one without keeps the session. The cost named in
+section 3 is paid again for this carrier and is the same one: moving between carriers without ending connections
+(ADR-0008's headline) is gone for a device that has both logins, and a move is a restart.
+Per-device passwords, the shared password confined to the session, and the session's safety rules for a device login (names
+resolved, private ranges refused, the origin mapped) are exactly as for REALITY; the same layer below (the account's firewall
+rules) backs them up.

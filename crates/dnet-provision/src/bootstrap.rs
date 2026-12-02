@@ -540,6 +540,11 @@ DEVICE_USERS=$(python3 "$BIN/dnet-devices" users "$DEVICES")
 REALITY_USERS=$(printf '        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' "$REALITY_UUID")
 if [ -n "$DEVICE_USERS" ]; then REALITY_USERS="$REALITY_USERS,
 $DEVICE_USERS"; fi
+# The same for Hysteria 2 (T216): the shared password only the session may use, and one password for each device.
+DEVICE_HY2=$(python3 "$BIN/dnet-devices" hy2-users "$DEVICES")
+HY2_USERS=$(printf '        { "name": "dnet", "password": "%s" }' "$HY2_AUTH")
+if [ -n "$DEVICE_HY2" ]; then HY2_USERS="$HY2_USERS,
+$DEVICE_HY2"; fi
 
 # ---- the primary core's server configuration: checked by the core itself before anything starts.
 # It is derived from the keys above and the devices in this script, so it is rewritten every time and
@@ -555,7 +560,9 @@ cat > "$STATE/primary/server.json.new" <<CONFIG_EOF
       "listen": "::",
       "listen_port": @@HY2_PORT@@,
       "obfs": { "type": "salamander", "password": "$HY2_OBFS" },
-      "users": [ { "name": "dnet", "password": "$HY2_AUTH" } ],
+      "users": [
+$HY2_USERS
+      ],
       "tls": {
         "enabled": true,
         "server_name": "@@HY2_SNI@@",
@@ -603,11 +610,10 @@ $SESSION_PEERS
     "final": "direct",
     "rules": [
       { "inbound": [ "hy2-in", "reality-in" ], "ip_cidr": [ "127.0.0.1/32" ], "port": [ @@SESSION_PORT@@ ], "network": [ "udp" ], "action": "route", "outbound": "direct" },
-      { "inbound": [ "hy2-in" ], "action": "reject" },
-      { "inbound": [ "reality-in" ], "auth_user": [ "dnet" ], "action": "reject" },
-      { "inbound": [ "session-in", "reality-in" ], "ip_cidr": [ "@@SESSION_ORIGIN@@/32" ], "port": [ @@ORIGIN_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@ORIGIN_PORT@@ },
-      { "inbound": [ "session-in", "reality-in" ], "action": "resolve", "strategy": "prefer_ipv4" },
-      { "inbound": [ "session-in", "reality-in" ], "ip_is_private": true, "action": "reject" }
+      { "inbound": [ "hy2-in", "reality-in" ], "auth_user": [ "dnet" ], "action": "reject" },
+      { "inbound": [ "session-in", "reality-in", "hy2-in" ], "ip_cidr": [ "@@SESSION_ORIGIN@@/32" ], "port": [ @@ORIGIN_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@ORIGIN_PORT@@ },
+      { "inbound": [ "session-in", "reality-in", "hy2-in" ], "action": "resolve", "strategy": "prefer_ipv4" },
+      { "inbound": [ "session-in", "reality-in", "hy2-in" ], "ip_is_private": true, "action": "reject" }
     ]
   }
 }
@@ -1264,6 +1270,9 @@ struct DeviceWire {
     /// The device's own login on the REALITY carrier, from a server that makes them (T213).
     #[serde(default)]
     carrier_id: Option<String>,
+    /// The device's own login on the Hysteria 2 carrier (T216).
+    #[serde(default)]
+    hy2_login: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1360,7 +1369,9 @@ pub struct BootstrapReport {
     session_server_address: Ipv4Addr,
     session_devices: Vec<(Ipv4Addr, String)>,
     /// The first device's own carrier login: the device the client is making credentials for.
-    first_carrier_id: Option<String>,
+    first_carrier_id: Option<Secret>,
+    /// The first device's own Hysteria 2 login (T216).
+    first_hy2_login: Option<Secret>,
     primary_sha256: String,
     primary_version: String,
     awg_sha256: String,
@@ -1483,6 +1494,7 @@ impl BootstrapReport {
         }
         let mut session_devices = Vec::with_capacity(s.devices.len());
         let mut first_carrier_id = None;
+        let mut first_hy2_login = None;
         for (i, device) in s.devices.into_iter().enumerate() {
             if !is_base64_key(&device.public_key) {
                 return Err(ReportError::Invalid("session device key"));
@@ -1492,8 +1504,14 @@ impl BootstrapReport {
                     return Err(ReportError::Invalid("a device's carrier login"));
                 }
             }
+            if let Some(login) = &device.hy2_login {
+                if !crate::devices::is_hy2_login(login) {
+                    return Err(ReportError::Invalid("a device's Hysteria 2 login"));
+                }
+            }
             if i == 0 {
-                first_carrier_id = device.carrier_id.clone();
+                first_carrier_id = device.carrier_id.clone().map(Secret::new);
+                first_hy2_login = device.hy2_login.clone().map(Secret::new);
             }
             session_devices.push((device.address, device.public_key));
         }
@@ -1519,6 +1537,7 @@ impl BootstrapReport {
             session_server_address: s.server_address,
             session_devices,
             first_carrier_id,
+            first_hy2_login,
             primary_sha256: wire.cores.primary_core.sha256,
             primary_version: wire.cores.primary_core.version,
             awg_sha256: wire.cores.amneziawg.sha256,
@@ -1601,7 +1620,8 @@ impl BootstrapReport {
                     server_public_key: self.session_server_public_key.clone(),
                     device_address: *address,
                     session_port: self.session_port,
-                    carrier_id: self.first_carrier_id.clone().map(Secret::new),
+                    carrier_id: self.first_carrier_id.clone(),
+                    hy2_login: self.first_hy2_login.clone(),
                 }),
             amneziawg: Some(AmneziaWgCredentials {
                 client_private_key: PrivateKey::new(keys.private_hex()),

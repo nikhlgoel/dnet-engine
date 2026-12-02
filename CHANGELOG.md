@@ -15,6 +15,15 @@ hostile network, a Windows lab and, where it says so, a clean Windows machine. N
 network yet; the checks that need one are listed in [`docs/owner-gates.md`](docs/owner-gates.md), and a first
 release waits for them.
 
+### Faster downloads on Hysteria 2
+
+- **Hysteria 2 now carries your connections directly**, like the TCP method does since the last change, instead of
+  through a tunnel inside its tunnel. On an upstairs Wi-Fi that gives 35 to 44 Mbit/s by itself, the old way gave 3 to 9
+  through the tunnel and the new way gave 49 to 59 (measured the same hour). It needs a login of your own on the server,
+  which the server now makes for each device: a server and devices set up earlier keep working the old way until the
+  server is updated and the device is given its own login (ask the owner for a fresh invite).
+- **The kill switch now works with the new direct connections.** It had refused them ("it has no control port").
+
 ### Added
 
 - **Quit completely.** The tray menu has *Quit and use my normal network*: it turns the connection off, takes the

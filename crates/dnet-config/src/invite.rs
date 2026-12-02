@@ -155,6 +155,16 @@ fn address_could_be_a_server(ip: std::net::IpAddr) -> bool {
     }
 }
 
+/// The friend's own logins on the two carriers, which the server made when it added the device (T213, T216). `Default` is
+/// none: a server that makes none, whose device then uses the session.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct DeviceLogins<'a> {
+    /// The device's own login on the REALITY carrier.
+    pub carrier_id: Option<&'a str>,
+    /// The device's own password on the Hysteria 2 carrier.
+    pub hy2_login: Option<&'a str>,
+}
+
 impl Invite {
     /// An invite to `host`, for the device with public key `device_public_key` that the server gave
     /// `device_address`, from the owner's own `credentials` for that server. The owner's device key, AmneziaWG key and
@@ -166,8 +176,12 @@ impl Invite {
         owner: &EndpointCredentials,
         device_address: Ipv4Addr,
         device_public_key: &str,
-        carrier_id: Option<&str>,
+        logins: DeviceLogins<'_>,
     ) -> Result<Self, InviteError> {
+        let DeviceLogins {
+            carrier_id,
+            hy2_login,
+        } = logins;
         if !valid_name(label) {
             return Err(InviteError::Name);
         }
@@ -191,6 +205,7 @@ impl Invite {
                 device_address,
                 session_port: session.session_port,
                 carrier_id: carrier_id.map(|id| Secret::new(id.to_owned())),
+                hy2_login: hy2_login.map(|login| Secret::new(login.to_owned())),
             }),
         };
         // Whatever the stored form would refuse, an invite is not made from.
@@ -400,7 +415,7 @@ mod tests {
             &owner(),
             address(1),
             &device_key(),
-            None,
+            DeviceLogins::default(),
         )
         .unwrap()
     }
@@ -498,7 +513,14 @@ mod tests {
         let mut creds = owner();
         creds.session = None;
         assert_eq!(
-            Invite::new("A", "203.0.113.9", &creds, address(1), &device_key(), None),
+            Invite::new(
+                "A",
+                "203.0.113.9",
+                &creds,
+                address(1),
+                &device_key(),
+                DeviceLogins::default()
+            ),
             Err(InviteError::NoSession)
         );
     }
@@ -523,7 +545,7 @@ mod tests {
                     &owner(),
                     address(1),
                     &device_key(),
-                    None
+                    DeviceLogins::default()
                 ),
                 Err(InviteError::Name),
                 "{bad:?}"
@@ -549,7 +571,14 @@ mod tests {
             "::ffff:0.0.0.0",
         ] {
             assert_eq!(
-                Invite::new("A", bad, &owner(), address(1), &device_key(), None),
+                Invite::new(
+                    "A",
+                    bad,
+                    &owner(),
+                    address(1),
+                    &device_key(),
+                    DeviceLogins::default()
+                ),
                 Err(InviteError::Host),
                 "{bad:?}"
             );
@@ -569,7 +598,14 @@ mod tests {
             &STANDARD.encode([1u8; 31]),
         ] {
             assert_eq!(
-                Invite::new("A", "203.0.113.9", &owner(), address(1), bad, None),
+                Invite::new(
+                    "A",
+                    "203.0.113.9",
+                    &owner(),
+                    address(1),
+                    bad,
+                    DeviceLogins::default()
+                ),
                 Err(InviteError::Key),
                 "{bad:?}"
             );
@@ -772,8 +808,15 @@ thanks",
         let friends = "3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21";
         let own_key = || Secret::new(STANDARD.encode([7u8; 32]));
         // Not given one: the invite has none, whatever the owner holds.
-        let without =
-            Invite::new("A", "203.0.113.9", &mine, address(1), &device_key(), None).unwrap();
+        let without = Invite::new(
+            "A",
+            "203.0.113.9",
+            &mine,
+            address(1),
+            &device_key(),
+            DeviceLogins::default(),
+        )
+        .unwrap();
         let read = Invite::decode(&without.encode().unwrap()).unwrap();
         let credentials = read.accept(own_key()).unwrap();
         assert!(credentials.session.unwrap().carrier_id.is_none());
@@ -784,7 +827,10 @@ thanks",
             &mine,
             address(1),
             &device_key(),
-            Some(friends),
+            DeviceLogins {
+                carrier_id: Some(friends),
+                hy2_login: None,
+            },
         )
         .unwrap();
         let text = with.encode().unwrap();
