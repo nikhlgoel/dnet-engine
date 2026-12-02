@@ -61,6 +61,49 @@ pub fn admin_command(args: &[String]) -> Option<Result<Admin, String>> {
     })
 }
 
+/// The service's security descriptor with one ACE added: the person signed in at this computer may START the service
+/// (`RP`, SERVICE_START), and nothing else beyond what they already could (look at it). Starting is all a person needs to
+/// bring DNet Engine back after quitting it completely (T214); stopping goes through the service's own control request, and
+/// changing or deleting the service stays with administrators. A service that only starts what it was installed to start
+/// gives no one anything by being started.
+///
+/// `None` when `sddl` is not a descriptor with a DACL this can add to (it is left alone, and the caller says so). The ACE
+/// is added once: a descriptor that already holds it comes back unchanged.
+#[cfg_attr(not(windows), allow(dead_code))] // Windows reads it at install; the tests run everywhere.
+pub fn grant_start_to_interactive_users(sddl: &str) -> Option<String> {
+    const ACE: &str = "(A;;RP;;;IU)";
+    let sddl = sddl.trim();
+    let dacl = sddl.find("D:")?;
+    // The DACL ends where the SACL begins, or at the end. Only well-formed parenthesised ACEs may follow `D:`.
+    let end = sddl[dacl..].find("S:").map_or(sddl.len(), |i| dacl + i);
+    // Present in the DACL itself (an ACE of the same text in the audit list grants nothing).
+    if sddl[dacl..end].contains(ACE) {
+        return Some(sddl.to_owned());
+    }
+    let acl = &sddl[dacl + 2..end];
+    let flags_end = acl.find('(').unwrap_or(acl.len());
+    let (flags, aces) = acl.split_at(flags_end);
+    if !flags.chars().all(|c| c.is_ascii_uppercase()) || !well_formed_aces(aces) {
+        return None;
+    }
+    Some(format!("{}{}{}", &sddl[..end], ACE, &sddl[end..]))
+}
+
+/// `(...)(...)` and nothing else, with balanced, unnested parentheses.
+fn well_formed_aces(text: &str) -> bool {
+    let mut open = false;
+    for c in text.chars() {
+        match (c, open) {
+            ('(', false) => open = true,
+            (')', true) => open = false,
+            ('(' | ')', _) => return false,
+            (_, true) => {}
+            (_, false) => return false,
+        }
+    }
+    !open
+}
+
 #[cfg(windows)]
 pub use windows_impl::run;
 
@@ -221,6 +264,11 @@ mod windows_impl {
         })?;
         service.set_failure_actions_on_non_crash_failures(true)?;
         println!("service: restarts on failure (5 s, 30 s, 60 s)");
+        match allow_the_signed_in_person_to_start_it() {
+            Ok(()) => println!("service: the signed-in person may start it (and only start it)"),
+            // Not fatal: without it the tray asks for administrator rights to start the service again.
+            Err(error) => println!("service: the signed-in person may not start it ({error}); the tray will ask for administrator rights instead"),
+        }
 
         if service.query_status()?.current_state != ServiceState::Running {
             service
@@ -229,6 +277,33 @@ mod windows_impl {
         }
         wait_for(&service, ServiceState::Running, START_WAIT)?;
         println!("service: running");
+        Ok(())
+    }
+
+    /// `sc sdshow`, add the one ACE, `sc sdset`: through the system's own tool, so nothing here has to build a security
+    /// descriptor by hand.
+    fn allow_the_signed_in_person_to_start_it() -> anyhow::Result<()> {
+        let shown = std::process::Command::new("sc.exe")
+            .args(["sdshow", SERVICE_NAME])
+            .output()
+            .context("sc.exe could not be run")?;
+        if !shown.status.success() {
+            bail!("sc.exe sdshow failed");
+        }
+        let current = String::from_utf8_lossy(&shown.stdout).to_string();
+        let updated = super::grant_start_to_interactive_users(&current).ok_or_else(|| {
+            anyhow!("the service's security descriptor is not in a form that can be added to")
+        })?;
+        if updated == current.trim() {
+            return Ok(());
+        }
+        let set = std::process::Command::new("sc.exe")
+            .args(["sdset", SERVICE_NAME, &updated])
+            .output()
+            .context("sc.exe could not be run")?;
+        if !set.status.success() {
+            bail!("sc.exe sdset refused");
+        }
         Ok(())
     }
 
@@ -254,10 +329,41 @@ mod windows_impl {
                 println!("service: removed");
             }
         }
+        remove_firewall_rules();
         if remove_settings {
             remove_data_folder()?;
         }
         Ok(())
+    }
+
+    /// The transport program's own Windows Firewall rule (the tunnel library adds one named for the program's path the first
+    /// time it runs) goes with the program. Said, not fatal: a rule that stays is harmless clutter, and this is the one thing
+    /// an uninstall does that nothing depends on.
+    fn remove_firewall_rules() {
+        let layout = match Layout::installed() {
+            Ok(layout) => layout,
+            Err(_) => return,
+        };
+        let program = layout.primary_core.to_string_lossy().into_owned();
+        match std::process::Command::new("netsh.exe")
+            .args([
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=all",
+                &format!("program={program}"),
+            ])
+            .output()
+        {
+            Ok(out) if out.status.success() => {
+                println!("firewall rules of the transport program: removed")
+            }
+            Ok(_) => println!("firewall rules of the transport program: none to remove"),
+            Err(error) => {
+                println!("firewall rules of the transport program: could not be removed ({error})")
+            }
+        }
     }
 
     fn open(access: ServiceAccess) -> anyhow::Result<Option<Service>> {
@@ -417,6 +523,59 @@ mod tests {
             &["uninstall", "--remove-settings", "--remove-settings"],
         ] {
             assert!(matches!(parse(words), Some(Err(_))), "{words:?}");
+        }
+    }
+
+    #[test]
+    fn interactive_users_may_start_the_service_and_nothing_else_is_added() {
+        let default = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)";
+        let updated = grant_start_to_interactive_users(default).unwrap();
+        // The new ACE sits at the end of the DACL, before the SACL, and everything else is as it was.
+        assert_eq!(
+            updated,
+            "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;CCLCSWLOCRRC;;;IU)(A;;CCLCSWLOCRRC;;;SU)(A;;RP;;;IU)S:(AU;FA;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;WD)"
+        );
+        // Once: a second run does not add a second ACE.
+        assert_eq!(grant_start_to_interactive_users(&updated).unwrap(), updated);
+        // A descriptor with no SACL, and the system tool's trailing newline.
+        assert_eq!(
+            grant_start_to_interactive_users("D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)\r\n").unwrap(),
+            "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;RP;;;IU)"
+        );
+    }
+
+    #[test]
+    fn an_owner_and_group_prefix_and_acl_flags_are_kept() {
+        let with_owner = "O:SYG:SYD:PAI(A;;CCLCSWRPWPDTLOCRRC;;;SY)S:(AU;FA;CC;;;WD)";
+        assert_eq!(
+            grant_start_to_interactive_users(with_owner).unwrap(),
+            "O:SYG:SYD:PAI(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;RP;;;IU)S:(AU;FA;CC;;;WD)"
+        );
+    }
+
+    #[test]
+    fn an_ace_of_the_same_text_in_the_audit_list_is_not_taken_for_the_grant() {
+        let audit_only = "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)S:(A;;RP;;;IU)";
+        let updated = grant_start_to_interactive_users(audit_only).unwrap();
+        assert_eq!(
+            updated,
+            "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;RP;;;IU)S:(A;;RP;;;IU)"
+        );
+    }
+
+    #[test]
+    fn a_descriptor_this_cannot_add_to_is_left_alone() {
+        for bad in [
+            "",
+            "garbage",
+            "O:BAG:SYS:(AU;FA;CC;;;WD)",
+            "D:(A;;CC;;;SY",
+            "D:(A;;CC;;;SY))(",
+            "D:(A;;CC;;;(SY))",
+            "D:xx(A;;CC;;;SY)",
+            "D:(A;;CC;;;SY)junk",
+        ] {
+            assert_eq!(grant_start_to_interactive_users(bad), None, "{bad:?}");
         }
     }
 }

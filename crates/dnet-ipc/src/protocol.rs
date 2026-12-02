@@ -131,6 +131,12 @@ pub enum Request {
     /// for a person whose connection is down and who needs the network back. It removes only the guard's own
     /// rules; removing what is not there is not an error.
     ReleaseGuard,
+    /// Quit completely (T214): the person says they want their ordinary network back and nothing of this program
+    /// running. The service turns the connection off, takes the firewall guard out, forgets that it was left on (so
+    /// it does not connect again at the next start), and stops itself. The reply says it was accepted; the service is
+    /// gone a moment later, so a client that wants to know waits for the control pipe to go away. It can never leave
+    /// traffic blocked, and the person who may send it is the person who may already `Disconnect`.
+    Shutdown,
     /// Hand the service signed profile-feed documents it did not fetch itself (an offline import,
     /// ADR-0002 §7). The service runs exactly the checks a fetched document gets; this grants no
     /// privilege, because an import can only install what the signing keys already authorised.
@@ -391,6 +397,7 @@ impl Request {
             | SetEncryptedDnsHandling { .. }
             | SetKillSwitch { .. }
             | ReleaseGuard
+            | Shutdown
             | ImportFeed(_)
             | FetchFeed
             | PrepareServer { .. }
@@ -1228,6 +1235,10 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
             only_fields(&value, &["request"])?;
             Request::ReleaseGuard
         }
+        "Shutdown" => {
+            only_fields(&value, &["request"])?;
+            Request::Shutdown
+        }
         "ImportFeed" => {
             only_fields(&value, &["request", "keys", "feed"])?;
             Request::ImportFeed(FeedImport::new(
@@ -1347,6 +1358,7 @@ pub fn encode_request(request: &Request) -> String {
         Request::SetEncryptedDnsHandling { .. } => "SetEncryptedDnsHandling",
         Request::SetKillSwitch { .. } => "SetKillSwitch",
         Request::ReleaseGuard => "ReleaseGuard",
+        Request::Shutdown => "Shutdown",
         Request::ImportFeed(_) => "ImportFeed",
         Request::FetchFeed => "FetchFeed",
         Request::PrepareServer { .. } => "PrepareServer",

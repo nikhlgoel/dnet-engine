@@ -23,6 +23,7 @@
 pub mod approver;
 pub mod bridge;
 pub mod events;
+pub mod lifecycle;
 pub mod link;
 pub mod lists;
 pub mod outcome;

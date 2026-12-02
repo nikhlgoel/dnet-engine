@@ -203,6 +203,7 @@ fn ipc10_every_request_round_trips() {
         Request::SetKillSwitch { enabled: true },
         Request::SetKillSwitch { enabled: false },
         Request::ReleaseGuard,
+        Request::Shutdown,
         Request::StartProvisioning,
         Request::CancelProvisioning,
         Request::Subscribe,

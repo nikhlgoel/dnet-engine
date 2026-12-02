@@ -31,6 +31,12 @@ Mbit/s, which is what that phone's line could carry to the server in that hour (
 gave the same). Without one it was unreliable and gave 0 to 11 Mbit/s. Where UDP works (Hysteria 2) it can use more of your
 line. The speed also depends on how far you are from the server. Tell the owner which network you were on.
 
+**To stop using it completely** (for example if you think it slows your network and you do not need it): click the tray icon
+and choose **Quit and use my normal network**, or open the Start menu and click **Quit DNet Engine (use my normal network)**.
+Nothing of DNet Engine is left running afterwards (the background service and its programs stop too), and your network is
+exactly what it is without it. Opening DNet Engine again starts it again. **Close the tray (the connection stays on)** only
+closes the icon and the window: the connection keeps running.
+
 **Do not rely on it for:**
 - **Exams and other supervised software.** Proctoring and lockdown programs commonly refuse to run next to a VPN, or
   react to one. Turn DNet Engine off (the switch on Status) before you start one. This program does not hide itself from

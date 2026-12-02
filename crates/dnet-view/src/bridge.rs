@@ -504,6 +504,19 @@ impl<L: Link> Bridge<L> {
         )
     }
 
+    /// Quit completely (T214): ask the service to turn the connection off, take the guard out and stop. Said to be
+    /// accepted only when the service says so; whether it has stopped is for the caller to watch, because the control
+    /// pipe goes away with it.
+    pub async fn quit_everything(&self) -> Value {
+        from_reply(self.link.call(Request::Shutdown).await, |reply| {
+            if reply.get("accepted").and_then(Value::as_bool) == Some(true) {
+                Ok(json!({}))
+            } else {
+                Err("The service did not say that it is quitting.".to_owned())
+            }
+        })
+    }
+
     /// Take the firewall guard out now. Said to be out only when the service says nothing is in.
     pub async fn release_guard(&self) -> Value {
         from_reply(self.link.call(Request::ReleaseGuard).await, |reply| {

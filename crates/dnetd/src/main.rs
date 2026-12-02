@@ -170,6 +170,7 @@ fn run_console() -> anyhow::Result<()> {
     // The orchestrator spawns its tasks when the service is built, so a runtime must be current.
     let _entered = runtime.enter();
     let service = build_service();
+    let quit = service.stop_signal();
     runtime.block_on(async {
         tokio::select! {
             result = dnet_ipc::server::run_control_listener(listening(&service)) => {
@@ -180,10 +181,14 @@ fn run_console() -> anyhow::Result<()> {
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("shutdown requested (Ctrl-C)");
             }
+            _ = quit.notified() => {
+                tracing::info!("stop requested by the person (quit completely)");
+            }
         }
         // The orchestrator in use now, not the one the service started with: a configuration change
         // replaces it, and stopping the retired one would leave the live tunnel up.
         shutdown_orchestrator(service.orchestrator_handle()).await;
+        service.finish_quit();
     });
     Ok(())
 }

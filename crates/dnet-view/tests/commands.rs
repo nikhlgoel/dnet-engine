@@ -1203,6 +1203,27 @@ async fn releasing_the_guard_says_it_is_out_only_when_the_service_says_so() {
 }
 
 #[tokio::test]
+async fn quitting_everything_is_accepted_only_when_the_service_says_so_and_asks_for_nothing_else() {
+    let link = echo_ok(json!({ "accepted": true }));
+    let seen = link.seen.clone();
+    let out = Bridge::new(link).quit_everything().await;
+    assert_eq!(out["ok"], json!(true), "{out}");
+    assert_eq!(*seen.lock().unwrap(), vec![Request::Shutdown]);
+    // A reply that is not an acceptance is not taken as one, and a refusal shows the service's words whole.
+    assert_eq!(
+        Bridge::new(echo_ok(json!({}))).quit_everything().await["ok"],
+        json!(false)
+    );
+    let words = "the connection could not be stopped";
+    let link = FakeLink::new(move |_| refusal("InternalError", words));
+    let out = Bridge::new(link).quit_everything().await;
+    assert_eq!(
+        (out["ok"].clone(), out["reason"].clone()),
+        (json!(false), json!(words))
+    );
+}
+
+#[tokio::test]
 async fn a_guard_that_will_not_come_out_shows_the_services_words_whole() {
     let words = "the guard could not be taken out: access denied. Run `dnetctl guard-release` from an elevated prompt, or restart the DNet Engine service";
     let link = FakeLink::new(move |_| refusal("InternalError", words));

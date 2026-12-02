@@ -15,6 +15,14 @@ hostile network, a Windows lab and, where it says so, a clean Windows machine. N
 network yet; the checks that need one are listed in [`docs/owner-gates.md`](docs/owner-gates.md), and a first
 release waits for them.
 
+### Added
+
+- **Quit completely.** The tray menu has *Quit and use my normal network*: it turns the connection off, takes the
+  firewall guard out, stops the background service and checks that none of its programs is still running, in about two
+  seconds, so the network is exactly what it is without DNet Engine. *Close the tray (the connection stays on)* is the old
+  behaviour, now named for what it does. The same is `dnet-tray.exe --quit`, a Start-menu shortcut, and `dnetctl quit`.
+  Opening DNet Engine again starts the service again, with no administrator prompt.
+
 ### Fixed
 
 - **A tunnel over the TCP method no longer collapses under normal use.** On a phone tether the tunnel used to die

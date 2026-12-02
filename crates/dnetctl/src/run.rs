@@ -307,6 +307,7 @@ pub async fn run<C: Connector>(
         }
         Command::KillSwitch { on: None } => Some(Request::GetGuard),
         Command::GuardRelease => Some(Request::ReleaseGuard),
+        Command::Quit => Some(Request::Shutdown),
         Command::AddRule {
             kind,
             value,
@@ -572,6 +573,16 @@ pub async fn run<C: Connector>(
                     if enabled { "on" } else { "off" },
                     render::plain(effect)
                 ))
+            })
+            .await
+        }
+        Command::Quit => {
+            let request = request.expect("built above for quitting");
+            change(&mut connection, &request, &invocation, sink, |reply| {
+                (reply.get("accepted").and_then(Value::as_bool) == Some(true)).then(|| {
+                    "DNet Engine is quitting: the connection is off, the guard is out, and the service is stopping."
+                        .to_owned()
+                })
             })
             .await
         }

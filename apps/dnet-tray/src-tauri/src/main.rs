@@ -25,6 +25,8 @@
 compile_error!("the DNet Engine window is Windows-only until ADR-0005 (Linux) is approved");
 
 #[cfg(windows)]
+mod lifecycle;
+#[cfg(windows)]
 mod shell;
 #[cfg(windows)]
 mod single;
@@ -33,5 +35,9 @@ mod tray_icon;
 
 #[cfg(windows)]
 fn main() {
+    // `--quit`: quit completely with no tray and no window (the Start menu's "Quit DNet Engine", or a script).
+    if std::env::args().any(|a| a == "--quit") {
+        std::process::exit(lifecycle::quit_cli());
+    }
     shell::run();
 }

@@ -62,6 +62,7 @@ fn ipc_17_each_configuration_request_round_trips() {
         Request::SetKillSwitch { enabled: true },
         Request::SetKillSwitch { enabled: false },
         Request::ReleaseGuard,
+        Request::Shutdown,
     ] {
         assert_eq!(request.class(), RequestClass::Mutating, "{request:?}");
         assert_eq!(

@@ -73,6 +73,8 @@ pub enum Command {
     },
     /// Take the firewall guard out now. The way out when the connection is down and the network is needed.
     GuardRelease,
+    /// Quit completely: turn the connection off, take the guard out, and stop the service (T214).
+    Quit,
     /// List the routing rules, the built-in ones and the person's.
     Rules,
     /// Add a rule: what it matches (`kind`, `value`) and what it does (`action`).
@@ -178,6 +180,9 @@ commands:
   guard-release          take the firewall guard out now: the way out if the connection is down and
                          you need the network. If the service is not answering, run 'dnetd
                          release-guard' from an elevated prompt: it needs no running service.
+  quit                   turn the connection off, take the guard out and stop the service: your
+                         ordinary network, with nothing of DNet Engine running. Start it again by
+                         opening DNet Engine, or 'sc start DNetEngine'.
   rules                  list the routing rules, built-in and your own, in the order they apply
   add-rule               add a rule: one of --domain <name>, --suffix <name> (the name and every
                          name under it) or --cidr <range>, and --tunnel or --bypass
@@ -266,6 +271,7 @@ fn command_named(name: &str) -> Option<Command> {
         "encrypted-dns" => Command::EncryptedDns { block: true },
         "kill-switch" => Command::KillSwitch { on: None },
         "guard-release" => Command::GuardRelease,
+        "quit" => Command::Quit,
         "rules" => Command::Rules,
         "add-rule" => Command::AddRule {
             kind: String::new(),
@@ -328,7 +334,7 @@ fn move_global_options_after_the_command(args: &[String]) -> Vec<String> {
 
 /// Every command the program knows, spelled as it is typed. A test keeps this and `command_named` in step, so a
 /// suggestion can only ever name a command that works.
-const COMMAND_NAMES: [&str; 27] = [
+const COMMAND_NAMES: [&str; 28] = [
     "status",
     "connect",
     "disconnect",
@@ -346,6 +352,7 @@ const COMMAND_NAMES: [&str; 27] = [
     "encrypted-dns",
     "kill-switch",
     "guard-release",
+    "quit",
     "rules",
     "add-rule",
     "remove-rule",
@@ -1141,6 +1148,12 @@ mod tests {
             assert!(parsed(bad).is_err(), "{bad:?}");
         }
         assert_eq!(command(&["guard-release"]), Command::GuardRelease);
+    }
+
+    #[test]
+    fn quit_takes_nothing_after_it() {
+        assert_eq!(command(&["quit"]), Command::Quit);
+        assert!(parsed(&["quit", "now"]).is_err());
     }
 
     #[test]

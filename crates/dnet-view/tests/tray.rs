@@ -73,19 +73,33 @@ fn no_answer_and_an_unreadable_answer_are_not_called_not_connected() {
         text(Some(&json!({}))),
     ] {
         assert_eq!(t.state, "The background service did not answer.");
-        assert_eq!(t.action, Control::None);
+    }
+}
+
+/// T214: when the service does not answer, the one control is to start it; an answer that cannot be read is not
+/// "the service is down", so nothing is offered for it.
+#[test]
+fn no_answer_offers_to_start_the_service_and_an_unreadable_one_offers_nothing() {
+    let t = text(None);
+    assert_eq!(
+        (t.control.as_str(), t.action),
+        ("Start DNet Engine", Control::StartService)
+    );
+    for odd in [json!({ "status": "Wobbling" }), json!({})] {
+        assert_eq!(text(Some(&odd)).action, Control::None);
     }
 }
 
 #[test]
-fn the_menu_always_offers_open_and_quit_and_quitting_says_the_connection_stays() {
+fn the_menu_always_offers_open_close_and_quitting_completely_and_each_says_what_it_does() {
     for t in [
         text(None),
         text(Some(&fixture("snapshot-connected"))),
         text(Some(&json!({ "status": "Probing" }))),
     ] {
         assert_eq!(t.open, "Open");
-        assert_eq!(t.quit, "Quit this app (the connection stays up)");
+        assert_eq!(t.quit, "Close the tray (the connection stays on)");
+        assert_eq!(t.quit_all, "Quit and use my normal network");
     }
 }
 

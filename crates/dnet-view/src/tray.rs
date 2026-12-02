@@ -37,6 +37,8 @@ pub enum Control {
     Connect,
     /// Ask the service to disconnect.
     Disconnect,
+    /// The service is not answering: start it (T214). It is safe to press when the service is in fact running.
+    StartService,
     /// Nothing to press: the service is not answering, or is already working on it.
     None,
 }
@@ -71,7 +73,10 @@ pub struct TrayText {
     pub control: String,
     pub action: Control,
     pub open: String,
+    /// Close the tray and the window; the service and the connection go on.
     pub quit: String,
+    /// Quit completely: off, the guard out and the service stopped, so the ordinary network is all there is.
+    pub quit_all: String,
 }
 
 fn fixed(lamp: Lamp, state: String, control: String, action: Control) -> TrayText {
@@ -82,6 +87,7 @@ fn fixed(lamp: Lamp, state: String, control: String, action: Control) -> TrayTex
         action,
         open: word("open"),
         quit: word("quit"),
+        quit_all: word("quitAll"),
     }
 }
 
@@ -92,8 +98,8 @@ pub fn text(view: Option<&Value>) -> TrayText {
         return fixed(
             Lamp::Down,
             word("serviceDown"),
-            word("stabilize"),
-            Control::None,
+            word("start"),
+            Control::StartService,
         );
     };
     match view.get("status").and_then(Value::as_str) {

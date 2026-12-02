@@ -32,6 +32,8 @@ struct TrayParts {
     icon: TrayIcon<Wry>,
     state: MenuItem<Wry>,
     control: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+    quit_all: MenuItem<Wry>,
 }
 
 /// Everything the tray, the window and the commands share.
@@ -55,6 +57,8 @@ struct Shell {
     text: Mutex<Option<TrayText>>,
     /// Whether the tray's breath (the probing pictures) is running: one at a time, and only while probing.
     breathing: AtomicBool,
+    /// A complete quit or a start of the service is under way: the menu does not offer another meanwhile (T214).
+    lifecycle_busy: AtomicBool,
 }
 
 impl Shell {
@@ -70,6 +74,7 @@ impl Shell {
             tray: Mutex::new(None),
             text: Mutex::new(None),
             breathing: AtomicBool::new(false),
+            lifecycle_busy: AtomicBool::new(false),
         }
     }
 
@@ -151,8 +156,21 @@ fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
     let control = MenuItem::with_id(app, "control", &initial.control, false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", &initial.open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", &initial.quit, true, None::<&str>)?;
+    let quit_all = MenuItem::with_id(app, "quit_all", &initial.quit_all, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&state, &control, &separator, &open, &quit])?;
+    let separator_two = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &state,
+            &control,
+            &separator,
+            &open,
+            &separator_two,
+            &quit,
+            &quit_all,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
@@ -161,8 +179,13 @@ fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
         .tooltip(&initial.state)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => open_window(app),
-            // Quitting this app does not touch the service: the connection stays exactly as it was.
+            // Closing this app does not touch the service: the connection stays exactly as it was.
             "quit" => app.exit(0),
+            // Quitting completely: off, the guard out, the service stopped, and a look that nothing is left (T214).
+            "quit_all" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { quit_everything(&app).await });
+            }
             "control" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move { press_control(&app).await });
@@ -180,6 +203,8 @@ fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
         icon,
         state,
         control,
+        quit,
+        quit_all,
     });
     Ok(())
 }
@@ -193,11 +218,70 @@ async fn press_control(app: &AppHandle) {
     let outcome = match action {
         Some(Control::Connect) => shell.bridge.stabilize(true, false).await,
         Some(Control::Disconnect) => shell.bridge.stabilize(false, false).await,
+        Some(Control::StartService) => {
+            start_service_from_menu(&shell).await;
+            return;
+        }
         Some(Control::None) | None => return,
     };
     if outcome["ok"] != Value::Bool(true) {
         open_window(app);
     }
+    shell.wake.notify_one();
+}
+
+/// Change the tray's tooltip and which of its items can be pressed, for the length of a start or a quit.
+fn tray_busy(shell: &Shell, tooltip: &str, busy: bool) {
+    if let Some(parts) = shell.tray.lock().unwrap().as_ref() {
+        let _ = parts.icon.set_tooltip(Some(tooltip));
+        let _ = parts.quit.set_enabled(!busy);
+        let _ = parts.quit_all.set_enabled(!busy);
+        if busy {
+            let _ = parts.control.set_enabled(false);
+        }
+    }
+}
+
+/// "Start DNet Engine": the service was stopped (a complete quit) or is not answering. Asking Windows to start it needs no
+/// administrator when the installer granted that to the signed-in person, and asks for one when it did not.
+async fn start_service_from_menu(shell: &Arc<Shell>) {
+    if shell.lifecycle_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tray_busy(shell, "Starting DNet Engine…", true);
+    let _ = crate::lifecycle::start_service(true).await;
+    shell.lifecycle_busy.store(false, Ordering::SeqCst);
+    // The state loop draws what is true now (running, or still not answering).
+    *shell.text.lock().unwrap() = None;
+    shell.wake.notify_one();
+}
+
+/// "Quit and use my normal network" (T214). The service is asked to turn the connection off, take the guard out and stop;
+/// then this *looks*: the service must be stopped and none of its programs running. A service that would not take the
+/// request is stopped with administrator rights (Windows asks). Only when it is really gone does this program end too, so
+/// a quit that did not work is shown as one that did not work, and the person can try again.
+async fn quit_everything(app: &AppHandle) {
+    let shell = app.state::<Arc<Shell>>().inner().clone();
+    if shell.lifecycle_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tray_busy(&shell, "Quitting DNet Engine…", true);
+
+    match crate::lifecycle::quit_service(&shell.bridge).await {
+        crate::lifecycle::QuitOutcome::Done => app.exit(0),
+        crate::lifecycle::QuitOutcome::StillRunning(left) => tray_busy(
+            &shell,
+            &format!("The service stopped, but a program of it is still running. {left}"),
+            false,
+        ),
+        crate::lifecycle::QuitOutcome::NotStopped => tray_busy(
+            &shell,
+            "DNet Engine could not be stopped. Try again, or run `dnetctl quit` in a terminal.",
+            false,
+        ),
+    }
+    shell.lifecycle_busy.store(false, Ordering::SeqCst);
+    *shell.text.lock().unwrap() = None;
     shell.wake.notify_one();
 }
 
@@ -285,6 +369,9 @@ fn close_window(app: &AppHandle) {
 /// Ask the service for the state: often while the window is on screen, rarely while only the tray is there,
 /// and at once when the service says something happened. The tray always follows; the window only when shown.
 async fn watch_state(app: AppHandle, shell: Arc<Shell>) {
+    // Opening the program after a complete quit is a wish for it to work: the stopped service is started once, quietly
+    // (no administrator prompt is raised by the program opening by itself).
+    let mut tried_to_start = false;
     loop {
         let because = shell.last_because();
         match shell.bridge.snapshot(because.as_deref(), now_ms()).await {
@@ -294,7 +381,21 @@ async fn watch_state(app: AppHandle, shell: Arc<Shell>) {
                     let _ = app.emit_to(WINDOW, "dnet:snapshot", &view);
                 }
             }
-            Err(_) => apply_tray(&shell, tray::text(None)),
+            Err(_) => {
+                apply_tray(&shell, tray::text(None));
+                if !tried_to_start && !shell.lifecycle_busy.load(Ordering::SeqCst) {
+                    tried_to_start = true;
+                    let stopped = tauri::async_runtime::spawn_blocking(|| {
+                        crate::lifecycle::service_state()
+                            == dnet_view::lifecycle::ServiceState::Stopped
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if stopped {
+                        let _ = crate::lifecycle::start_service(false).await;
+                    }
+                }
+            }
         }
         let wait = poll_interval(shell.visible.load(Ordering::Relaxed));
         tokio::select! {

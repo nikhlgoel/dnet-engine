@@ -8,5 +8,7 @@
   "working": "Working…",
   "turnOff": "Turn off",
   "open": "Open",
-  "quit": "Quit this app (the connection stays up)"
+  "start": "Start DNet Engine",
+  "quit": "Close the tray (the connection stays on)",
+  "quitAll": "Quit and use my normal network"
 }

@@ -33,7 +33,7 @@ The privilege boundary lives here. `dnet-tray` is unprivileged; `dnetd` is Local
 | Class | Requests | Authorization |
 |---|---|---|
 | **Read-only** | `GetVersion`, `GetState`, `GetSession`, `GetPaths`, `GetStats`, `GetComponents`, `GetGuard`, `ListEndpoints`, `ListProfiles`, `ListRules`, `GetDiagnostics`, `ListPending` | Authenticated caller |
-| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
+| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `Shutdown`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
 | **Approval** | `ApproveChange` | An **elevated** client in the console session (any account: a standard user who types an administrator's credentials into the Windows prompt runs the approver as that administrator) |
 | **Stream** | `Subscribe` | Authenticated caller |
 
@@ -220,6 +220,16 @@ that predates it answers `InvalidRequest` "unknown request", which a client show
 - **Age is counted from the moment the service first saw the state.** The service looks at its facts once a second for as long
   as it runs (and again when asked), so `changed_ago_ms` is the real age to within a second, whether or not anyone asked.
   A state that flips and flips back inside one second is not seen.
+
+### Quit completely: `Shutdown` (T214)
+
+`Shutdown` -> `{ "accepted": true }`. Class **Mutating** (the signed-in person, like `Disconnect`). The service turns the
+connection off, forgets that it was left on (so it does not connect again at the next start), and, a moment after answering,
+stops itself by the path the system's own stop takes: the tunnel comes down, the firewall guard comes out, and the
+transport programs end. It never leaves traffic blocked. The answer means *accepted*: the control pipe goes away with the
+service, so a client that wants to know it has stopped watches the service (`sc query`) and the programs, as the tray does.
+It cannot be refused for a connection that is up or being made (it is what ends them). The person who may send it may already
+`Disconnect`, so it gives no one more than they had.
 
 ### The kill switch: `GetGuard`, `SetKillSwitch`, `ReleaseGuard` (T161, IPC-30; ADR-0006 §5a)
 

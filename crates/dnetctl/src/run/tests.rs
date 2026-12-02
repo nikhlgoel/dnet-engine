@@ -1508,6 +1508,27 @@ async fn the_kill_switch_reports_a_guard_the_firewall_could_not_be_asked_about()
 }
 
 #[tokio::test(start_paused = true)]
+async fn quit_says_what_it_does_and_a_reply_that_is_not_an_acceptance_is_not_reported_as_one() {
+    let (code, shown) = go_with(
+        &["quit"],
+        &Scripted(frame::encode(r#"{"accepted":true}"#).unwrap()),
+        pending(),
+    )
+    .await;
+    assert_eq!(code, exit::OK, "{}", shown.err());
+    assert!(shown.out().contains("is quitting"), "{}", shown.out());
+    assert!(shown.out().contains("guard is out"), "{}", shown.out());
+    let (code, shown) = go_with(
+        &["quit"],
+        &Scripted(frame::encode("{}").unwrap()),
+        pending(),
+    )
+    .await;
+    assert_eq!(code, exit::UNEXPECTED, "{}", shown.out());
+    assert!(shown.out().is_empty(), "{}", shown.out());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_kill_switch_reply_that_is_not_what_was_promised_is_not_reported_as_success() {
     for (args, reply) in [
         (vec!["kill-switch", "status"], "{}"),

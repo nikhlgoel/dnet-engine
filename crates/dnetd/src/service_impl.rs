@@ -103,6 +103,12 @@ pub struct DnetService {
     hold_changes: bool,
     /// What each part of the connection last reported and when its state changed (T170).
     components: Mutex<crate::components::Tracker>,
+    /// Woken when a person asks to quit completely (`Shutdown`, T214): whatever runs the service waits on it beside
+    /// the control listener and stops the service when it fires.
+    stop: Arc<tokio::sync::Notify>,
+    /// A person has asked to quit completely: nothing may connect from now on, or the connection would be remembered as on
+    /// again and come back at the next start.
+    quitting: std::sync::atomic::AtomicBool,
 }
 
 /// Starts a requested check and says which network it will use, or that one is under way.
@@ -284,6 +290,8 @@ impl DnetService {
             server_setup: None,
             joining: crate::devices::Joining::new(),
             inviting: crate::devices::Inviting::new(),
+            stop: Arc::new(tokio::sync::Notify::new()),
+            quitting: std::sync::atomic::AtomicBool::new(false),
             pending: Mutex::new(crate::approval::PendingChanges::new()),
             approving: Mutex::new(()),
             hold_changes: true,
@@ -495,6 +503,26 @@ impl DnetService {
         if let Some(note) = note {
             self.publish_feed_notes(&[note]);
         }
+    }
+
+    /// Called after the tunnel has been taken down, when a person asked to quit: whatever the unwind did, the firewall guard
+    /// is taken out now, by the one door to it, so a quit can never end with traffic blocked. Not called for a stop the system
+    /// asks for, which keeps its own rules about the guard. Best effort, and said when it fails.
+    pub fn finish_quit(&self) {
+        if !self.quitting.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if let Some((_, guard)) = &self.kill_switch {
+            if let Err(error) = guard.release() {
+                tracing::error!(%error, "the guard could not be taken out at the end of a quit; `dnetd release-guard` takes it out");
+            }
+        }
+    }
+
+    /// Fires when a person has asked the service to quit (`Shutdown`). Whoever runs the service waits on it beside the
+    /// control listener. A permit is kept, so a request that arrives before the wait begins is not lost.
+    pub fn stop_signal(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.stop)
     }
 
     /// The orchestrator, for whoever must shut it down when the service stops.
@@ -1247,6 +1275,9 @@ impl DnetService {
                 ))
             }
 
+            Request::Connect { .. } if self.quitting.load(std::sync::atomic::Ordering::SeqCst) => {
+                Err(IpcError::ServiceBusy)
+            }
             Request::Connect {
                 profile, endpoint, ..
             } => match &orchestrator {
@@ -1277,6 +1308,32 @@ impl DnetService {
                     }
                     None => Self::not_available("disconnecting"),
                 }
+            }
+
+            // Quit completely (T214): off, and not left on for the next start, and then the service stops. The tunnel is
+            // taken down, and the firewall guard comes out with it, by the path every stop takes (the orchestrator's
+            // shutdown), which the service runs after this answer: the answer does not wait for it.
+            Request::Shutdown => {
+                self.quitting
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                self.forget();
+                if let Some(orchestrator) = &orchestrator {
+                    // An idle connection is not an error here: the person only wants it stopped.
+                    let _ = orchestrator.disconnect();
+                }
+                tracing::info!("a person asked the service to quit completely");
+                // A moment later, so this answer reaches the client before the control pipe closes with the service.
+                let stop = Arc::clone(&self.stop);
+                match tokio::runtime::Handle::try_current() {
+                    Ok(runtime) => {
+                        runtime.spawn(async move {
+                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                            stop.notify_one();
+                        });
+                    }
+                    Err(_) => stop.notify_one(),
+                }
+                Ok(ACCEPTED.to_string())
             }
 
             // Configuration changes (Phase 9a). Each is refused while a connection is up or being
@@ -2112,6 +2169,38 @@ mod tests {
             json_of(svc.dispatch(&Request::GetGuard))["kill_switch"],
             false
         );
+    }
+
+    /// T214: the end of a quit takes the guard out whatever the unwind did, keeps the person's setting, and is not done for
+    /// a stop nobody asked a quit of.
+    #[test]
+    fn t214_the_end_of_a_quit_takes_the_guard_out_and_a_plain_stop_does_not() {
+        let (svc, guard, _) = service_with_kill_switch(Some(r#"{"version":1,"enabled":true}"#));
+        *guard.is_in.lock().unwrap() = true;
+        // No quit was asked for: nothing is done.
+        svc.finish_quit();
+        assert!(guard.calls().is_empty(), "{:?}", guard.calls());
+        svc.dispatch(&Request::Shutdown).unwrap();
+        svc.finish_quit();
+        assert_eq!(guard.calls(), ["release"]);
+        assert_eq!(
+            json_of(svc.dispatch(&Request::GetGuard))["kill_switch"],
+            true,
+            "the person's setting stays as it was"
+        );
+    }
+
+    /// T214: once a quit is asked for, nothing may connect, or the connection would be remembered as on again.
+    #[test]
+    fn t214_a_connect_after_a_quit_was_asked_for_is_refused() {
+        let (svc, _, _) = service_with_kill_switch(None);
+        svc.dispatch(&Request::Shutdown).unwrap();
+        let refused = svc.dispatch(&Request::Connect {
+            acknowledge_tier2: false,
+            profile: None,
+            endpoint: None,
+        });
+        assert!(matches!(refused, Err(IpcError::ServiceBusy)), "{refused:?}");
     }
 
     #[test]
@@ -3237,6 +3326,58 @@ mod tests {
             let svc = remembering(orchestrated_service(), &file);
             assert!(svc.dispatch(&Request::Disconnect).is_err());
             assert_eq!(remembered(&file), Remembered::Off);
+        }
+
+        /// T214: quitting completely turns the connection off, makes sure it is not remembered as on (so it does not
+        /// come back at the next start), answers first, and then wakes whatever runs the service so that it stops.
+        #[tokio::test(start_paused = true)]
+        async fn t214_quitting_turns_it_off_forgets_it_answers_and_then_asks_the_service_to_stop() {
+            let file = Arc::new(MemoryStateFile::default());
+            let svc = remembering(orchestrated_service(), &file);
+            let stop = svc.stop_signal();
+            svc.dispatch(&Request::Connect {
+                acknowledge_tier2: false,
+                profile: Some(ProfileId::new("hy2-default")),
+                endpoint: None,
+            })
+            .unwrap();
+            until_status(&svc, ConnectionStatus::Connected).await;
+            assert!(matches!(remembered(&file), Remembered::On { .. }));
+
+            let reply = svc.dispatch(&Request::Shutdown).unwrap();
+            assert_eq!(reply, ACCEPTED);
+            // Off and not left on, whatever happens next.
+            assert_eq!(remembered(&file), Remembered::Off);
+            until_status(&svc, ConnectionStatus::Disconnected).await;
+            // The stop is asked for a moment after the answer, not before it.
+            tokio::time::timeout(Duration::from_secs(5), stop.notified())
+                .await
+                .expect("the service was never asked to stop");
+        }
+
+        /// Quitting when nothing is connected is not an error, and still stops the service and forgets "on".
+        #[tokio::test(start_paused = true)]
+        async fn t214_quitting_when_nothing_is_connected_still_stops_the_service() {
+            let file = Arc::new(MemoryStateFile::default());
+            Intent::new(Box::new(Arc::clone(&file)))
+                .remember_on(None)
+                .unwrap();
+            let svc = remembering(orchestrated_service(), &file);
+            let stop = svc.stop_signal();
+            assert_eq!(svc.dispatch(&Request::Shutdown).unwrap(), ACCEPTED);
+            assert_eq!(remembered(&file), Remembered::Off);
+            tokio::time::timeout(Duration::from_secs(5), stop.notified())
+                .await
+                .expect("the service was never asked to stop");
+        }
+
+        /// The request is for the signed-in person only, like every request that changes something.
+        #[test]
+        fn t214_quitting_is_a_request_only_the_signed_in_person_may_make() {
+            assert_eq!(
+                Request::Shutdown.class(),
+                dnet_ipc::protocol::RequestClass::Mutating
+            );
         }
 
         #[tokio::test(start_paused = true)]
