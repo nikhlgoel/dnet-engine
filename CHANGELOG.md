@@ -15,6 +15,85 @@ hostile network, a Windows lab and, where it says so, a clean Windows machine. N
 network yet; the checks that need one are listed in [`docs/owner-gates.md`](docs/owner-gates.md), and a first
 release waits for them.
 
+### Notices about attacks on the network: someone answering for your router
+
+- **A Notices page** with a bell in the top bar, and `dnetctl signals`, for what DNet Engine notices that looks like someone on
+  the network trying something with your computer: what it was, how serious, when, how many times, and the details (an address,
+  say) to keep or to hand to someone. It says plainly that nothing is ever sent to the other device (see
+  `docs/adr/0011-public-wifi-active-defense.md`, which also records that DNet Engine will never answer or act against another
+  device).
+- **The first thing it notices: another device answering for your router.** The usual public Wi-Fi attack. DNet Engine reads
+  your computer's own table of which hardware address answers for the router (it sends nothing) and, if that changes, says so
+  with both addresses: a Warning for one change, Critical when two devices keep taking turns. A replaced router also looks like
+  a change, which is why one change is only a Warning. It cannot see an attacker who copies the router's address exactly, or a
+  fake access point with the same name. Seen working in the lab with a simulated change; not yet on a real network.
+
+### A steadier connection, and numbers you can read
+
+- **A slow moment is no longer taken for a block.** When the line slowed down or was busy with a download, the check could
+  decide the method had been blocked and switch to a slower one. A connection that still moves data, only slowly, now stays.
+- **The fastest method wins the start.** The methods are tried together, and after the first one answers the others get
+  a moment (1.5 s) before the one that carried the most is chosen. The rate is that of a small transfer, so it ranks the methods
+  and does not predict a download.
+- **Latency, jitter and loss are filled in.** The Networks list said "not measured" for most connections; it now shows
+  the time a check takes through the connection, how much it varies and how many checks got no answer, from the checks that were
+  already being made. Seen in the lab on one connection (70 ms, 17 ms, 0 % loss); not yet on a real network.
+
+### Read the log yourself, and check Parsec before you try it
+
+- **`dnetctl logs`** shows the end of the service's own log (what it decided and why) to you, the signed-in person, without
+  administrator rights. `--lines N` for how many. It is the lasting answer to a log nobody could open.
+- **`Check-RemoteTools.ps1`** tests, on one computer, what Parsec needs (its names resolving quickly, its website and STUN
+  server reachable, the same public port for every server, IPv6 switched on in Windows) and names the Parsec error each
+  failure would show. Run it on both computers before a session. It is a check of the network path, not a guarantee that the
+  two computers will connect.
+
+### A clearer window, tray and upgrades
+
+- **The version is shown, and an upgrade tells you what it changed.** The window's header shows the version, About lists what
+  each version changed, and the first time you open a new version a notice says so and links to the notes.
+- **The tray icon is now a colour orb you can read at a glance:** green when connected, amber and slower, red when it
+  failed, a hollow ring when off, a slashed grey orb when the background service is not running, and a swelling orb while it
+  connects. Its menu now shows the version, the state and its details (how it is carried, which server, for how long), with
+  clearer exits: *Close (stay connected)* and *Quit completely (back to my normal network)*. The Start-menu shortcut is
+  now *Quit DNet Engine completely*.
+- **The status pill at the top right** said "Live · updated 0 s ago", a counter that could only read 0 or 1. It now says
+  "Service running", and shows seconds only when updates have actually stopped.
+
+### Peer-to-peer programs and remote desktop
+
+- **Programs that connect two computers directly (remote desktop such as Parsec, AnyDesk, TeamViewer, RustDesk,
+  Tailscale; video calls; games) were told an address nobody could reach**, so they reported that they could not make a
+  peer-to-peer connection. The names they use to find out their own address (any `stun` or `turn` server, and the
+  domains of those programs) are now looked up through the tunnel and answered with their real address. Measured in the
+  lab on both methods: one local port shows one public port to every server; a computer using DNet Engine and an ordinary
+  one reach each other directly, and so do two computers using the same server, with the kill switch on or off, with no
+  packet lost at the low rate tried. **Not yet shown with the programs themselves or at high speed**, a program that uses
+  a name outside that rule is not helped, and Windows' own Remote Desktop still cannot cross two networks (use Tailscale
+  or ZeroTier alongside).
+- **Steadier delay on the TCP method while something downloads.** A new server asks for BBR congestion control (an
+  existing server can be given it by hand): the delay of a small packet during a download dropped from about 250 ms to
+  about 150 ms in the lab, the same as Hysteria 2. Idle, the connection adds about 30 ms over your own line and stayed
+  steady for a 150-second test without a pause longer than 0.4 s. A download that fills your line still adds delay on
+  both methods.
+- **Fixed: some programs froze ("not responding") for 11 to 12 seconds whenever they asked for an address type or name
+  DNet Engine does not serve** (an IPv6 address, a text record, a name it blocks on purpose, and so on): the program was
+  being told "refused", and Windows waits and retries. Those questions are now answered "there is none" at once, and
+  the lookups for Parsec-style names are asked of a plain resolver through the tunnel, which also made the first one
+  after connecting fast. Measured in the lab on both methods: every lookup 2 to 340 ms (it was 11 to 12 s). **Both
+  computers need the new build.** Whether two people on the same server now get a Parsec connection was not yet retried.
+- **New check for you and a friend:** `testing\real-network\Test-PeerLink.ps1`, run on both computers at once with each
+  other's address, says whether a direct connection works between you.
+
+### Speed check and a cleaner exit
+
+- **New check: is DNet Engine slowing my connection?** `testing\real-network\Compare-Speed.ps1` runs the same downloads
+  direct and through each method, one after the other in the same minute, spends a capped amount of data, leaves DNet
+  Engine disconnected, and says plainly when your own connection is the limit. In the lab, and on a connection that gave
+  about 3.5 Mbit/s with or without it, DNet Engine matched the line. A faster line has not been measured yet.
+- **A full quit now also removes the tunnel library's Windows Firewall rule** (it stayed behind before). The program
+  makes it again the next time it runs, and connecting after a quit was checked to still work.
+
 ### Faster downloads on Hysteria 2
 
 - **Hysteria 2 now carries your connections directly**, like the TCP method does since the last change, instead of

@@ -344,24 +344,15 @@ mod windows_impl {
             Ok(layout) => layout,
             Err(_) => return,
         };
-        let program = layout.primary_core.to_string_lossy().into_owned();
-        match std::process::Command::new("netsh.exe")
-            .args([
-                "advfirewall",
-                "firewall",
-                "delete",
-                "rule",
-                "name=all",
-                &format!("program={program}"),
-            ])
-            .output()
-        {
-            Ok(out) if out.status.success() => {
+        match crate::effects::remove_transport_firewall_rule(&layout.primary_core) {
+            crate::effects::TransportRule::Removed => {
                 println!("firewall rules of the transport program: removed")
             }
-            Ok(_) => println!("firewall rules of the transport program: none to remove"),
-            Err(error) => {
-                println!("firewall rules of the transport program: could not be removed ({error})")
+            crate::effects::TransportRule::NoneThere => {
+                println!("firewall rules of the transport program: none to remove")
+            }
+            crate::effects::TransportRule::Failed(kind) => {
+                println!("firewall rules of the transport program: could not be removed ({kind})")
             }
         }
     }

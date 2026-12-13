@@ -108,6 +108,7 @@ describe('every view', () => {
     ['Servers', /servers/i],
     ['Rules', /rules/i],
     ['Activity', /activity/i],
+    ['Notices', /notices/i],
     ['Settings', /settings/i],
   ];
 
@@ -128,7 +129,7 @@ describe('every view', () => {
     mount();
     await screen.findByRole('switch');
     for (const words of document.querySelectorAll<HTMLElement>('.manage a span')) words.style.display = 'none';
-    for (const name of ['Status', 'Servers', 'Rules', 'Activity', 'Settings']) {
+    for (const name of ['Status', 'Servers', 'Rules', 'Notices', 'Activity', 'Settings']) {
       expect(screen.getByRole('link', { name })).toBeTruthy();
     }
     expect(await violations()).toEqual([]);

@@ -328,6 +328,45 @@ pub fn components(reply: &dnet_ipc::componentview::ComponentsReply, now_unix_ms:
     lines.join("\n")
 }
 
+/// The `GetSignals` answer: what was noticed about an attack on the network, newest first, each with the details a person
+/// would want later. Words come from the network, so each is printed through [`whole`].
+pub fn signals(list: &[dnet_core::security_signal::SecuritySignal], now_unix_ms: u64) -> String {
+    use dnet_core::security_signal::SignalLevel;
+    if list.is_empty() {
+        return "Nothing suspicious has been noticed on this network.".to_string();
+    }
+    let mut lines = vec![format!(
+        "{} noticed, newest first. These are only what was seen on this computer; nothing was sent to anyone.",
+        list.len()
+    )];
+    for s in list {
+        let level = match s.level {
+            SignalLevel::Info => "Info",
+            SignalLevel::Notice => "Notice",
+            SignalLevel::Warning => "Warning",
+            SignalLevel::Critical => "Critical",
+        };
+        let seconds = now_unix_ms.saturating_sub(s.last_at_unix_ms) / 1000;
+        let times = if s.count > 1 {
+            format!(" (seen {} times)", s.count)
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            "[{level}] {}  {}{times}",
+            age(seconds),
+            whole(&s.title)
+        ));
+        for (label, value) in &s.facts {
+            lines.push(format!("    {}: {}", whole(label), whole(value)));
+        }
+    }
+    lines.join(
+        "
+",
+    )
+}
+
 /// `text` with whatever could drive the terminal or disguise other text replaced by `?`, and nothing cut.
 fn whole(text: &str) -> String {
     text.chars()

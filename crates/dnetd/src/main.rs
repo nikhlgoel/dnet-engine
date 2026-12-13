@@ -86,11 +86,13 @@ mod portal_probe;
 mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod resume;
+mod router_watch;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod service_impl;
 #[cfg(test)]
 mod session_e2e;
 mod session_switch;
+mod signal_hub;
 // Brings one tunnel up and down; used by the real effects (T126).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod tunnel;
@@ -231,6 +233,8 @@ pub(crate) fn build_service() -> std::sync::Arc<service_impl::DnetService> {
     let service = std::sync::Arc::new(service);
     // Record what each part of the connection is doing, once a second, so the parts' ages are true (T170).
     service.keep_components_current();
+    // And watch for something else answering for the router: a notice for the person, never a change to the connection (T224).
+    service.keep_watching_the_router();
     // And keep trying while it is left on and down (T148): on a timer, and sooner when the network
     // changes. The change registration lives as long as the retries do.
     match dnet_netstate::notify::ChangeSource::start() {

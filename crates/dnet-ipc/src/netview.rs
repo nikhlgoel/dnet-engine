@@ -38,19 +38,9 @@ fn invalid(detail: impl Into<String>) -> IpcError {
 }
 
 /// Characters that must never reach a screen from a peer: controls, and the characters that reorder
-/// or hide text.
-pub(crate) fn is_hostile(c: char) -> bool {
-    c.is_control()
-        || ('\u{202a}'..='\u{202e}').contains(&c)
-        || ('\u{2066}'..='\u{2069}').contains(&c)
-        || matches!(
-            c,
-            '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{200b}'..='\u{200d}' | '\u{feff}'
-            // Line and paragraph separators (not controls to Unicode, but they break a line), the soft hyphen,
-            // the invisible operators, and the tag characters: all hide or reshape text.
-            | '\u{2028}' | '\u{2029}' | '\u{00ad}' | '\u{2060}'..='\u{2064}' | '\u{e0000}'..='\u{e007f}'
-        )
-}
+/// or hide text. Public so that every place that shows text from outside (a network's name, a line of the service's own log)
+/// asks the same question.
+pub use dnet_core::security_signal::is_hostile;
 
 /// A network name made safe to show: hostile characters removed, trimmed, capped; `None` if empty.
 pub fn clean_name(raw: &str) -> Option<String> {

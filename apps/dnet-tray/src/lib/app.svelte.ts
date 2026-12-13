@@ -11,13 +11,14 @@ import { look as describe } from './describe';
 import { en } from './messages';
 import type { Bridge, Outcome } from './bridge';
 import { plain } from './sanitize';
-import type { ActivityItem, Snapshot } from './model';
+import type { ActivityItem, SignalsView, Snapshot } from './model';
 
 export type ViewId =
   | 'status'
   | 'endpoints'
   | 'rules'
   | 'activity'
+  | 'notices'
   | 'settings'
   | 'about'
   | 'firstrun'
@@ -31,6 +32,12 @@ const ACTIVITY_LIMIT = 200;
 
 const PREFS_KEY = 'dnet.prefs.v1';
 const ACKNOWLEDGED_KEY = 'dnet.acceptable-use.v1';
+/** When the newest notice the person has looked at was last seen (ms), so only a later sighting counts as new. Time, not the id: ids start again at 1 when the service restarts, and a repeat keeps its id. */
+const SEEN_SIGNAL_KEY = 'dnet.seen-notice.v1';
+/** How often the notices are read while the window is visible, in seconds. */
+const SIGNALS_EVERY_S = 10;
+/** The version whose "what's new" the person has seen. */
+const SEEN_VERSION_KEY = 'dnet.seen-version.v1';
 
 interface Prefs {
   theme: ThemePref;
@@ -99,6 +106,23 @@ export class AppState {
   solid = $state(false);
   /** The acceptable-use acknowledgement has been given (FR-032). */
   acknowledged = $state(false);
+  /** What was noticed about an attack on the network, as last read; null until the first read (T222). */
+  signals = $state<SignalsView | null>(null);
+  /** Why the notices could not be read, in words; null when they could. A failed read is never an empty list. */
+  signalsError = $state<string | null>(null);
+  /** The latest sighting the person has looked at (ms since 1970); 0 when none. */
+  private seenSignal = $state(Number(read(SEEN_SIGNAL_KEY)) || 0);
+  /** How many notices were last seen after that: new ones, and old ones that happened again. */
+  readonly unseenSignals: number = $derived(this.signals ? this.signals.signals.filter((s) => s.lastAtUnixMs > this.seenSignal).length : 0);
+  /** The version of this build, once asked of the program; null until then. */
+  version = $state<string | null>(null);
+  /** The version whose notes were last shown, read from storage; null if none ever was. */
+  private seenVersion = $state<string | null>(read(SEEN_VERSION_KEY));
+  /**
+   * The notes of a version that is new to this person are showing: this build is not the one they last saw. A first run
+   * (the acknowledgement not yet given) is not an upgrade, so it is marked as seen and shows nothing.
+   */
+  readonly whatsNew: boolean = $derived(this.version !== null && this.acknowledged && this.seenVersion !== this.version);
 
   readonly look: Look | null = $derived(this.snapshot ? describe(this.snapshot) : null);
 
@@ -114,11 +138,26 @@ export class AppState {
     this.acknowledged = read(ACKNOWLEDGED_KEY) !== null;
   }
 
+  /** The notice has been seen (dismissed, or the notes were opened): it does not show again for this version. */
+  dismissWhatsNew(): void {
+    if (this.version === null) return;
+    this.seenVersion = this.version;
+    write(SEEN_VERSION_KEY, this.version);
+  }
+
   // ------------------------------------------------------------------ lifecycle
 
   /** Begin listening. Safe to call again; it does nothing while already listening. */
   start(): void {
     if (this.unsubscribe !== null) return;
+    void this.bridge.version().then((v) => {
+      this.version = v;
+      // Someone who has not yet given the acknowledgement is new, not upgrading: nothing to tell them about.
+      if (!this.acknowledged) {
+        this.seenVersion = v;
+        write(SEEN_VERSION_KEY, v);
+      }
+    });
     this.unsubscribe = this.bridge.subscribe(
       (s) => {
         this.snapshot = s;
@@ -127,10 +166,14 @@ export class AppState {
         this.activity = [a, ...this.activity].slice(0, ACTIVITY_LIMIT);
       },
     );
+    let seconds = 0;
     this.ticker = setInterval(() => {
       this.now = Date.now();
+      seconds += 1;
+      if (seconds % SIGNALS_EVERY_S === 0) void this.refreshSignals();
     }, 1000);
     this.now = Date.now();
+    void this.refreshSignals();
   }
 
   stop(): void {
@@ -145,6 +188,31 @@ export class AppState {
     this.visible = visible;
     if (visible) this.start();
     else this.stop();
+  }
+
+  // ------------------------------------------------------------------ notices (T222)
+
+  /** Read the notices again. A failure is kept as words and the last good list is left as it was. */
+  async refreshSignals(): Promise<void> {
+    try {
+      this.signals = await this.bridge.signals();
+      this.signalsError = null;
+    } catch (e) {
+      this.signalsError = this.reason(e);
+    }
+  }
+
+  /** The person is looking at the notices: everything up to the newest is no longer new. */
+  markSignalsSeen(): void {
+    const newest = Math.max(0, ...(this.signals?.signals ?? []).map((s) => s.lastAtUnixMs));
+    if (newest <= this.seenSignal) return;
+    this.seenSignal = newest;
+    write(SEEN_SIGNAL_KEY, String(newest));
+  }
+
+  /** Whether a notice was last seen after the latest one the person looked at. */
+  isUnseen(lastAtUnixMs: number): boolean {
+    return lastAtUnixMs > this.seenSignal;
   }
 
   // ------------------------------------------------------------------ preferences

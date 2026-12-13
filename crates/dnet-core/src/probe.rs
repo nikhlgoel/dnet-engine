@@ -26,6 +26,9 @@ pub const USABLE_MIN_BYTES: u64 = 64 * 1024;
 pub const USABLE_MIN_BITS_PER_SEC: u64 = 256_000;
 /// How long a usable Tier 2 profile waits for a pending Tier 1 profile.
 pub const TIER_GRACE: Duration = Duration::from_secs(3);
+/// After the first usable profile reports, how long the others have to report too before the fastest of
+/// them is chosen. Short: it is added to every connection.
+pub const SPEED_GRACE: Duration = Duration::from_millis(1500);
 /// A profile that has not reported usable traffic by now has failed (SC-003: 15 s when the
 /// first profile tried works).
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(15);
@@ -168,18 +171,21 @@ impl ProbeRace {
 
     /// What to do `now` (time since the race started).
     pub fn decide(&self, now: Duration) -> RaceDecision {
-        // The best usable profile: lowest tier number (Tier 1 first), then earliest report.
-        let best = self
+        // The best tier that has a usable profile, and when its first one reported.
+        let best_tier = self
             .entries
             .iter()
-            .filter_map(|e| match e.state {
-                State::Done {
-                    verdict: Verdict::Usable { bits_per_sec },
-                    at,
-                } => Some((e, bits_per_sec, at)),
-                _ => None,
+            .filter(|e| {
+                matches!(
+                    e.state,
+                    State::Done {
+                        verdict: Verdict::Usable { .. },
+                        ..
+                    }
+                )
             })
-            .min_by_key(|(e, _, at)| (e.tier, *at));
+            .map(|e| e.tier)
+            .min();
 
         let any_pending = self
             .entries
@@ -187,12 +193,39 @@ impl ProbeRace {
             .any(|e| matches!(e.state, State::Pending));
         let timed_out = now >= PROBE_DEADLINE;
 
-        let Some((entry, bits_per_sec, at)) = best else {
+        let Some(best_tier) = best_tier else {
             return if any_pending && !timed_out {
                 RaceDecision::Pending
             } else {
                 RaceDecision::NoneUsable
             };
+        };
+
+        // Of the usable profiles in that tier the fastest wins, not the first to report: a method whose
+        // handshake is quick is not always the one that carries the most, and the choice is kept for the
+        // whole connection. The first to report starts a short window for the others to catch up; it
+        // never runs past the deadline.
+        let usable_in_tier = || {
+            self.entries.iter().filter_map(move |e| match e.state {
+                State::Done {
+                    verdict: Verdict::Usable { bits_per_sec },
+                    at,
+                } if e.tier == best_tier => Some((e, bits_per_sec, at)),
+                _ => None,
+            })
+        };
+        let first_at = usable_in_tier()
+            .map(|(_, _, at)| at)
+            .min()
+            .unwrap_or_default();
+        if any_pending && !timed_out && now < first_at.saturating_add(SPEED_GRACE) {
+            return RaceDecision::Pending;
+        }
+        // Fastest rate; equal rates go to the earlier report.
+        let Some((entry, bits_per_sec, at)) =
+            usable_in_tier().max_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
+        else {
+            return RaceDecision::NoneUsable;
         };
 
         // A Tier 2 winner waits for a Tier 1 profile that has not reported yet, but only for
@@ -341,7 +374,8 @@ mod tests {
     // ------------------------------------------------------------------- race
 
     #[test]
-    fn with_no_tier1_profile_the_first_usable_profile_wins_at_once() {
+    fn with_no_tier1_profile_a_lone_usable_profile_wins_when_the_others_have_reported_or_the_window_ends(
+    ) {
         let profiles = [
             t2("awg", ProfileKind::AmneziaWg),
             t2("reality", ProfileKind::VlessReality),
@@ -349,14 +383,63 @@ mod tests {
         let mut race = ProbeRace::start(&profiles);
         assert_eq!(race.decide(Duration::ZERO), RaceDecision::Pending);
         race.record(&id("reality"), good(), secs(2));
+        // The other has not reported: it gets the short window to do so.
+        assert_eq!(race.decide(secs(2)), RaceDecision::Pending);
         assert_eq!(
-            race.decide(secs(2)),
+            race.decide(secs(2) + SPEED_GRACE),
             RaceDecision::Selected {
                 profile: id("reality"),
                 tier: FailoverTier::Tier2,
                 bits_per_sec: 8_000_000
             }
         );
+        // Once every profile has reported there is nothing left to wait for.
+        race.record(&id("awg"), ProfileProbe::HandshakeFailed, secs(2));
+        assert!(matches!(
+            race.decide(secs(2)),
+            RaceDecision::Selected { ref profile, .. } if *profile == id("reality")
+        ));
+    }
+
+    /// The method that carries the most wins, not the one that reported first.
+    #[test]
+    fn a_faster_profile_that_reports_inside_the_window_beats_the_first() {
+        let profiles = [
+            t2("hy2", ProfileKind::Hysteria2),
+            t2("reality", ProfileKind::VlessReality),
+        ];
+        let slow = ProfileProbe::Transferred {
+            bytes: 200_000,
+            elapsed: SEC,
+        };
+        let fast = ProfileProbe::Transferred {
+            bytes: 800_000,
+            elapsed: SEC,
+        };
+        let mut race = ProbeRace::start(&profiles);
+        race.record(&id("reality"), slow, secs(2));
+        race.record(&id("hy2"), fast, secs(2) + Duration::from_millis(900));
+        assert!(matches!(
+            race.decide(secs(3)),
+            RaceDecision::Selected { ref profile, bits_per_sec, .. }
+                if *profile == id("hy2") && bits_per_sec == 6_400_000
+        ));
+    }
+
+    /// A profile that has not answered by the end of the window does not hold the race up further.
+    #[test]
+    fn a_profile_that_is_still_silent_after_the_window_is_not_waited_for() {
+        let profiles = [
+            t2("hy2", ProfileKind::Hysteria2),
+            t2("reality", ProfileKind::VlessReality),
+        ];
+        let mut race = ProbeRace::start(&profiles);
+        race.record(&id("reality"), good(), secs(2));
+        assert_eq!(race.decide(secs(3)), RaceDecision::Pending);
+        assert!(matches!(
+            race.decide(secs(4)),
+            RaceDecision::Selected { ref profile, .. } if *profile == id("reality")
+        ));
     }
 
     /// FR-016b: a usable Tier 2 profile waits briefly for a pending Tier 1.

@@ -15,10 +15,11 @@ import type {
   PendingView,
   ProfileView,
   RulesView,
+  SignalsView,
   Snapshot,
 } from './model';
 
-export type { ComponentsView, EncryptedDnsSetting, GuardView, PendingView, ProfileView, RulesView };
+export type { ComponentsView, EncryptedDnsSetting, GuardView, PendingView, ProfileView, RulesView, SignalsView };
 
 export type Unsubscribe = () => void;
 
@@ -101,6 +102,9 @@ export interface NewRuleInput {
 export interface Bridge {
   readonly capabilities: Capabilities;
 
+  /** The version of this build of the program (one number for the service, the command line and this window). */
+  version(): Promise<string>;
+
   /** The latest state, then every change. The first call returns what the service says right now. */
   subscribe(onSnapshot: (s: Snapshot) => void, onActivity: (a: ActivityItem) => void): Unsubscribe;
 
@@ -128,6 +132,9 @@ export interface Bridge {
 
   /** The live map of parts. A service too old to know the request answers `supported: false`. */
   components(): Promise<ComponentsView>;
+
+  /** What was noticed about an attack on the network (T222). A service too old to know the request answers `supported: false`. */
+  signals(): Promise<SignalsView>;
 
   profiles(): Promise<ProfileView[]>;
   /**

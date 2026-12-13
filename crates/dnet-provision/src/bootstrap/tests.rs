@@ -267,6 +267,30 @@ fn the_script_lets_the_core_send_the_echo_a_ping_through_the_tunnel_needs() {
     assert!(line.contains("|| true"), "{line}");
 }
 
+/// T218: the TCP method carries real-time packets inside the same stream as downloads, and BBR keeps the server's queue for
+/// that stream short (measured: the delay of a small packet during a download, 250 to 152 ms). It is asked for only when the
+/// kernel offers it, and a failure of any part of it must not stop the unit the tunnel's services depend on.
+#[test]
+fn t218_the_script_asks_for_bbr_only_where_the_kernel_has_it_and_never_fails_the_unit_over_it() {
+    let text = script(&plan()).unwrap();
+    let net = net_up(&text);
+    assert!(
+        net.contains("sysctl -qw net.ipv4.tcp_congestion_control=bbr"),
+        "{net}"
+    );
+    // It is switched on only when the kernel lists it as available.
+    assert!(
+        net.contains("tcp_available_congestion_control") && net.contains("grep -qw bbr"),
+        "{net}"
+    );
+    for needle in ["modprobe tcp_bbr", "tcp_congestion_control=bbr"] {
+        let line = net.lines().find(|l| l.contains(needle)).unwrap();
+        assert!(line.contains("|| true"), "{line}");
+    }
+    // The unit runs with `set -eu`: the pipeline above is inside an `if`, where a failure is a "no", not an exit.
+    assert!(net.contains("set -eu"));
+}
+
 fn denied_ranges() -> Vec<dnet_core::rule::IpCidr> {
     EXIT_DENIED_V4
         .iter()

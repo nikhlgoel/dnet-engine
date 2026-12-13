@@ -7,7 +7,15 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ACTION_FOR_CAUSE, ACTION_LABEL, chips, look, strip } from '../src/lib/describe';
-import { FAILURE_CAUSES, parseComponents, parseEndpoints, parsePending, parseRulesReply, parseSnapshot } from '../src/lib/model';
+import {
+  FAILURE_CAUSES,
+  parseComponents,
+  parseEndpoints,
+  parsePending,
+  parseRulesReply,
+  parseSignals,
+  parseSnapshot,
+} from '../src/lib/model';
 
 const DIR = join(__dirname, '..', '..', '..', 'crates', 'dnet-view', 'tests', 'fixtures');
 const read = (name: string): unknown => JSON.parse(readFileSync(join(DIR, `${name}.json`), 'utf8'));
@@ -20,6 +28,8 @@ describe('what the Rust side sends', () => {
     expect(NAMES).toContain('endpoints');
     expect(NAMES).toContain('rules');
     expect(NAMES).toContain('components');
+    expect(NAMES).toContain('signals');
+    expect(NAMES).toContain('signals-unsupported');
   });
 
   for (const name of SNAPSHOTS) {
@@ -131,6 +141,56 @@ describe('the waiting changes', () => {
     const portal = view.parts[3]!;
     expect([portal.latencyMs, portal.lossPermille, portal.restarts]).toEqual([null, null, null]);
     expect(wifi.reason).toBe('Lossy: 8% of probes were lost.');
+  });
+
+  it('what was noticed parses, newest first, with every detail kept as text', () => {
+    const view = parseSignals(read('signals'));
+    expect(view.supported).toBe(true);
+    expect(view.signals.map((s) => [s.id, s.kind, s.level, s.count])).toEqual([
+      [4, 'GatewayImpersonation', 'Critical', 3],
+      [2, 'InboundProbe', 'Notice', 1],
+    ]);
+    expect(view.signals[0]!.facts).toEqual([
+      { label: 'Router’s address'.replace('’', "'"), value: '192.168.1.1' },
+      { label: 'Now claimed by', value: 'aa:bb:cc:00:00:99' },
+    ]);
+  });
+
+  it('a service too old to report notices is never shown as having noticed nothing', () => {
+    const view = parseSignals(read('signals-unsupported'));
+    expect(view).toEqual({ supported: false, signals: [] });
+  });
+
+  it('notices that are not believable are refused, and what they said is not repeated', () => {
+    const good = read('signals') as { signals: Array<Record<string, unknown>> };
+    const first = good.signals[0]!;
+    const second = good.signals[1]!;
+    const broken: unknown[] = [
+      null,
+      {},
+      { supported: true, signals: 'SENTINEL' },
+      { supported: true, signals: [{ ...first, kind: 'SENTINEL' }] },
+      { supported: true, signals: [{ ...first, level: 'SENTINEL' }] },
+      { supported: true, signals: [second, first] },
+      { supported: true, signals: [{ ...first, id: 0 }] },
+      { supported: true, signals: [{ ...first, count: 0 }] },
+      { supported: true, signals: [{ ...first, firstAtUnixMs: first.lastAtUnixMs as number + 1 }] },
+      { supported: true, signals: [{ ...first, title: '  ' }] },
+      { supported: true, signals: [{ ...first, facts: [{ label: '', value: 'SENTINEL' }] }] },
+      { supported: true, signals: [{ ...first, facts: Array.from({ length: 13 }, () => ({ label: 'a', value: 'b' })) }] },
+      { supported: false, signals: [first] },
+      { supported: true, signals: Array.from({ length: 201 }, (_, i) => ({ ...first, id: 300 - i })) },
+    ];
+    for (const value of broken) {
+      let message = '';
+      try {
+        parseSignals(value);
+      } catch (e) {
+        message = String((e as Error).message);
+      }
+      expect(message, JSON.stringify(value)?.slice(0, 80)).not.toBe('');
+      expect(message).not.toContain('SENTINEL');
+    }
   });
 
   it('a map that is not believable is refused, and what it said is not repeated', () => {

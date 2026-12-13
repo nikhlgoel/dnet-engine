@@ -36,10 +36,26 @@ On the same Wi-Fi, Hysteria 2 (UDP) also carries connections directly when you h
 before December 2026, or you will get the older, slower way.
 
 **To stop using it completely** (for example if you think it slows your network and you do not need it): click the tray icon
-and choose **Quit and use my normal network**, or open the Start menu and click **Quit DNet Engine (use my normal network)**.
+and choose **Quit completely (back to my normal network)**, or open the Start menu and click **Quit DNet Engine completely**.
 Nothing of DNet Engine is left running afterwards (the background service and its programs stop too), and your network is
-exactly what it is without it. Opening DNet Engine again starts it again. **Close the tray (the connection stays on)** only
+exactly what it is without it. Opening DNet Engine again starts it again. **Close (stay connected)** only
 closes the icon and the window: the connection keeps running.
+
+**Remote desktop and other programs that connect two computers directly (Parsec, AnyDesk, TeamViewer, RustDesk, Tailscale,
+games and calls).** These need each side to learn an address the other can reach. Through DNet Engine that address is the
+server's, and the names these programs use to find it are answered with their real address (so it stays the same for every
+peer). Measured in the lab: a computer using DNet Engine and an ordinary one reached each other directly, and so did two
+computers both using the same server, on both methods, with nothing lost at the low rate tried. **Two things to know:**
+a program that finds its helper server by a name that is not recognised will still say it cannot connect (tell the owner
+which program, so its name can be added); and Windows' own Remote Desktop needs the other computer's own address, which
+no VPN-style tool gives you across two different networks (use Tailscale or ZeroTier alongside, they work through it).
+**Before a Parsec session, run `Check-RemoteTools.ps1` on both computers: it checks what Parsec needs and names the Parsec error a
+failure would show (6101: its servers, 6024 and 6034: UDP and its STUN server, 6112: IPv6, 6023: reaching each other).** **To check whether a direct connection works between you and the other person, run `Test-PeerLink.ps1`
+(`testing\real-network`) on both computers at the same time and type each other's address.** It takes a minute and says
+plainly "direct connection works" or does not.
+The names these programs use to find each other (any `stun` or `turn` server, and the programs' own domains) are asked of Cloudflare's
+resolver through the tunnel, so Cloudflare sees those names, and the network you are on does not. A rule you add for a name
+still wins.
 
 **Do not rely on it for:**
 - **Exams and other supervised software.** Proctoring and lockdown programs commonly refuse to run next to a VPN, or

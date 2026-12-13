@@ -1231,3 +1231,88 @@ async fn a_guard_that_will_not_come_out_shows_the_services_words_whole() {
     assert_eq!(out["ok"], json!(false));
     assert_eq!(out["reason"], json!(words));
 }
+
+// ------------------------------------------------------------------ T222: what was noticed
+
+fn two_signals() -> Value {
+    use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel};
+    let signals = vec![
+        SecuritySignal {
+            id: 4,
+            kind: SignalKind::GatewayImpersonation,
+            level: SignalLevel::Critical,
+            first_at_unix_ms: 1_730_000_000_000,
+            last_at_unix_ms: 1_730_000_030_000,
+            count: 3,
+            title: "Another device is answering for your router".into(),
+            facts: vec![
+                ("Router's address".into(), "192.168.1.1".into()),
+                (
+                    "Remembered hardware address".into(),
+                    "aa:bb:cc:00:00:01".into(),
+                ),
+                ("Now claimed by".into(), "aa:bb:cc:00:00:99".into()),
+            ],
+        },
+        SecuritySignal {
+            id: 2,
+            kind: SignalKind::InboundProbe,
+            level: SignalLevel::Notice,
+            first_at_unix_ms: 1_729_999_000_000,
+            last_at_unix_ms: 1_729_999_000_000,
+            count: 1,
+            title: "A device on this network tried several ports on this computer".into(),
+            facts: vec![("From".into(), "192.168.1.77".into())],
+        },
+    ];
+    serde_json::from_str(&dnet_ipc::signals::encode_signals(&signals)).unwrap()
+}
+
+#[tokio::test]
+async fn what_was_noticed_reaches_the_window_in_its_own_words_and_in_order() {
+    let wire = two_signals();
+    let link = FakeLink::new(move |_| done(wire.clone()));
+    let out = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(out["supported"], json!(true));
+    let list = out["signals"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(
+        list[0]["id"],
+        json!(4),
+        "newest first, as the service sent it"
+    );
+    assert_eq!(list[0]["level"], json!("Critical"));
+    assert_eq!(list[0]["count"], json!(3));
+    assert_eq!(list[0]["facts"][2]["label"], json!("Now claimed by"));
+    assert_eq!(list[1]["kind"], json!("InboundProbe"));
+}
+
+/// An older service has no such request: that is "not supported", and never "nothing was noticed".
+#[tokio::test]
+async fn an_older_service_is_not_shown_as_having_noticed_nothing() {
+    let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
+    let old = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(old["supported"], json!(false));
+    assert_eq!(old["signals"], json!([]));
+
+    let link = FakeLink::new(|_| done(json!({ "signals": [] })));
+    let empty = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(empty["supported"], json!(true));
+    assert_eq!(empty["signals"], json!([]));
+}
+
+#[tokio::test]
+async fn an_unreadable_notice_list_is_an_error_that_repeats_nothing() {
+    let link = FakeLink::new(|_| refusal("InternalError", "the pipe broke; SENTINEL"));
+    assert!(Bridge::new(link).signals().await.is_err());
+    for broken in [
+        json!({}),
+        json!({ "signals": "SENTINEL" }),
+        json!({ "signals": [{ "id": 1, "kind": "SENTINEL", "level": "Info", "first_at_unix_ms": 1,
+                 "last_at_unix_ms": 1, "count": 1, "title": "t", "facts": [] }] }),
+    ] {
+        let link = FakeLink::new(move |_| done(broken.clone()));
+        let err = Bridge::new(link).signals().await.unwrap_err();
+        assert!(!err.contains("SENTINEL"), "{err}");
+    }
+}

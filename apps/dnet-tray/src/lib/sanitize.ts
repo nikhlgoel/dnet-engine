@@ -16,10 +16,13 @@ function unsafe(codePoint: number): boolean {
     // line and paragraph separators, which some renderers break on
     codePoint === 0x2028 ||
     codePoint === 0x2029 ||
-    // zero-width space, non-joiner, joiner, word joiner, and the byte-order mark
+    // zero-width space, non-joiner, joiner, word joiner, the invisible operators, and the byte-order mark
     (codePoint >= 0x200b && codePoint <= 0x200d) ||
-    codePoint === 0x2060 ||
+    (codePoint >= 0x2060 && codePoint <= 0x2064) ||
     codePoint === 0xfeff ||
+    // the soft hyphen, and the tag characters that can spell out hidden text
+    codePoint === 0x00ad ||
+    (codePoint >= 0xe0000 && codePoint <= 0xe007f) ||
     // bidirectional marks, embeddings, overrides and isolates
     codePoint === 0x061c ||
     codePoint === 0x200e ||

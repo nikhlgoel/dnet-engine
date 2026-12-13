@@ -72,7 +72,9 @@ export const en = {
     Unusable: 'Unavailable',
   },
   metrics: { measured: '{rtt} ms · {loss} % loss', notMeasured: 'not measured', unavailable: 'not available' },
-  heartbeat: { live: 'Live · updated {seconds} s ago', stale: 'Last update {seconds} s ago', none: 'Waiting for the service' },
+  // A number appears only when updates have stopped: while they arrive it would only ever read 0 or 1, which says nothing.
+  heartbeat: { live: 'Service running', stale: 'No update for {seconds} s', none: 'Waiting for the service' },
+  whatsNew: { updated: 'Updated to {version}', see: 'See what’s new', dismiss: 'Dismiss' },
   notices: {
     Tier2ProfileActive: 'This connection method drops established connections when your network changes.',
     BrutalEnabled: 'Faster-but-aggressive mode is on. It makes the Wi-Fi worse for everyone around you.',
@@ -107,7 +109,7 @@ export const en = {
     fine: 'Counted on this computer. Nothing here compares with not using DNet Engine; a comparison would be a measurement you start, labelled with its time and method.',
     notWatching: 'Networks are listed while a connection is up.',
   },
-  nav: { status: 'Status', endpoints: 'Servers', rules: 'Rules', activity: 'Activity', settings: 'Settings', sections: 'Sections', manage: 'Manage', about: 'About DNet Engine' },
+  nav: { status: 'Status', endpoints: 'Servers', rules: 'Rules', activity: 'Activity', notices: 'Notices', settings: 'Settings', sections: 'Sections', manage: 'Manage', about: 'About DNet Engine' },
   actions: {
     openLogin: 'Open login page',
     checkEndpoints: 'Check endpoints',
@@ -318,6 +320,22 @@ export const en = {
         encrypted_dns_port: 'Encrypted name lookups (port {value})',
       },
     },
+    notices: {
+      title: 'Notices',
+      note: 'What DNet Engine noticed that looks like someone on this network trying something with your computer. It is only what was seen here: nothing is ever sent to the other device, and DNet Engine never acts against it. Where it can, it blocks it on this computer.',
+      none: 'Nothing suspicious has been noticed on this network.',
+      unsupported: 'This service is too old to report notices. Nothing is being claimed about this network.',
+      unseen: '{count} new',
+      seenTimes: 'seen {count} times in a row',
+      first: 'First seen',
+      last: 'Last seen',
+      details: 'Details',
+      hideDetails: 'Hide details',
+      copy: 'Copy details',
+      copied: 'Copied.',
+      levels: { Info: 'For information', Notice: 'Unusual', Warning: 'Looks like an attempt', Critical: 'Serious' },
+      kinds: { GatewayImpersonation: 'Router impersonation', RogueDhcp: 'Second address server', InboundProbe: 'Probing this computer' },
+    },
     activity: {
       parts: {
         title: 'Parts of the system',
@@ -395,6 +413,9 @@ export const en = {
       limits: 'It disguises the content of your traffic and the kind of connection that carries it, so the connection does not look like a known tunnel. It does not hide that you are using a tunnel. Whoever runs the network you are on can still see how much you send and receive, and where the tunnel’s packets go.',
       attribution: 'It uses these components, under their own licences:',
       close: 'Close',
+      version: 'Version {version}',
+      whatsNewTitle: 'What’s new',
+      thisVersion: 'This version',
     },
   },
   firstRun: {

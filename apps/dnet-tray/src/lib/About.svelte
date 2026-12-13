@@ -5,9 +5,10 @@
    * THIRD-PARTY-NOTICES.md, which is the authority; nothing here endorses or promotes by the vendors' names.
    */
   import Mark from '../components/Mark.svelte';
-  import { en } from './messages';
+  import { en, fill } from './messages';
+  import { RELEASES } from './whatsnew';
 
-  let { onclose }: { onclose: () => void } = $props();
+  let { onclose, version = null }: { onclose: () => void; version?: string | null } = $props();
 
   const t = en.views.about;
 </script>
@@ -15,7 +16,28 @@
 <section class="view" aria-labelledby="about-title">
   <Mark lamp="off" size={56} draw />
   <h1 id="about-title">{t.title}</h1>
+  {#if version}<p class="version num">{fill(t.version, { version })}</p>{/if}
   <p class="lede">{t.body}</p>
+
+  <h2>{t.whatsNewTitle}</h2>
+  <ol class="releases">
+    {#each RELEASES as release (release.version)}
+      <li class="card release" class:current={release.version === version}>
+        <h3 class="disp">
+          <span class="num">{release.version}</span>
+          <small class="num">{release.date}</small>
+          {#if release.version === version}<em>{t.thisVersion}</em>{/if}
+        </h3>
+        <p class="headline">{release.headline}</p>
+        <ul>
+          {#each release.items as item (item.title)}
+            <li><strong>{item.title}.</strong> {item.body}</li>
+          {/each}
+        </ul>
+      </li>
+    {/each}
+  </ol>
+
   <h2>{t.limitsTitle}</h2>
   <p class="lede">{t.limits}</p>
   <p class="lede">{t.attribution}</p>
@@ -58,6 +80,58 @@
 </section>
 
 <style>
+  .version {
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+  }
+
+  .releases {
+    display: grid;
+    gap: var(--s-3);
+    max-width: 720px;
+  }
+
+  .release h3 {
+    display: flex;
+    align-items: baseline;
+    gap: var(--s-3);
+    font-size: var(--fs-md);
+    font-weight: 600;
+  }
+
+  .release h3 small {
+    color: var(--c-text-3);
+    font-weight: 400;
+  }
+
+  .release h3 em {
+    font-style: normal;
+    font-size: var(--fs-xs);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--c-accent);
+  }
+
+  .release.current {
+    border-left: 3px solid var(--c-accent);
+  }
+
+  .headline {
+    color: var(--c-text);
+    margin: var(--s-1) 0 var(--s-2);
+  }
+
+  .release ul {
+    display: grid;
+    gap: var(--s-2);
+    color: var(--c-text-2);
+    font-size: var(--fs-sm);
+  }
+
+  .release li strong {
+    color: var(--c-text);
+  }
+
   .parts {
     display: grid;
     gap: var(--s-3);

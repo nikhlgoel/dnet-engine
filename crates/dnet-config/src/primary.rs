@@ -104,6 +104,10 @@ pub(crate) const DIRECT_TAG: &str = "direct";
 pub(crate) const FAKEIP_DNS: &str = "fakeip";
 pub(crate) const LOCAL_DNS: &str = "local";
 const TUNNEL_DNS: &str = "tunnel-dns";
+/// The resolver for the names that need a real address (T218), asked through the carrier.
+pub(crate) const REAL_ADDRESS_DNS: &str = "real-address-dns";
+/// A public resolver reached by its address, so no name has to be looked up to reach it.
+const REAL_ADDRESS_RESOLVER: &str = "1.1.1.1";
 /// The resolver Profile A queries through the tunnel unless the profile overrides it
 /// with a `dns` parameter.
 const DEFAULT_TUNNEL_DNS_SERVER: &str = "1.1.1.1";
@@ -204,14 +208,23 @@ pub struct DnsRule {
     pub domain: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub domain_suffix: Vec<String>,
+    /// Patterns in the core's own syntax (RE2). Used only by the real-address rule (T218); a rule the person writes
+    /// never carries one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub domain_regex: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub query_type: Vec<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub invert: bool,
-    /// `route` or `reject`.
+    /// `route`, `reject` or `predefined` (an answer given at once, with no server asked).
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
+    /// For `predefined`: the answer's code. `NOERROR` with no records is "there is none", given **at once**. A `reject` is
+    /// answered "refused", which Windows retries until it gives up, 11 seconds later, and "no such name" (`NXDOMAIN`) sends
+    /// it to the other adapters' name servers, which the tunnel blocks (T218, measured: 11 to 12 s for each).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rcode: Option<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -369,6 +382,18 @@ pub fn generate_primary_core_config(
             },
         };
 
+    // The two methods that carry connections as streams send a UDP packet addressed to a name on a session of its
+    // own, so the names a peer-to-peer program asks for get their real address (T218). AmneziaWG carries addresses
+    // already and needs nothing.
+    let mut chain = dns_rules(
+        input.rules,
+        (profile.kind() == ProfileKind::AmneziaWg).then_some(TUNNEL_DNS),
+    );
+    if profile.kind() != ProfileKind::AmneziaWg {
+        servers.push(real_address_server());
+        insert_real_address_rules(&mut chain);
+    }
+
     Ok(PrimaryCoreConfig {
         log: Log {
             level: "info",
@@ -376,10 +401,7 @@ pub fn generate_primary_core_config(
         },
         dns: Dns {
             servers,
-            rules: dns_rules(
-                input.rules,
-                (profile.kind() == ProfileKind::AmneziaWg).then_some(TUNNEL_DNS),
-            ),
+            rules: chain,
             // Must be a real resolver (the core refuses FakeIP as default); the rule
             // chain decides every non-bypassed query before this is consulted.
             final_server: LOCAL_DNS.to_string(),
@@ -489,16 +511,19 @@ pub(crate) fn dns_rules(rules: &[RoutingRule], tunnel_resolver: Option<&str>) ->
             };
             // A refused name gets no answer at all, so the program falls back to the system
             // resolver (T070); a bypassed name is answered by the local resolver.
-            let (action, server) = if r.action() == RuleAction::Reject {
-                ("reject", None)
+            // "There is no such record", at once. A refusal makes Windows wait and retry, and so does "no such name": it then
+            // asks the other adapters' name servers, which the tunnel blocks (T218, measured: 12 s for each).
+            let (action, server, rcode) = if r.action() == RuleAction::Reject {
+                ("predefined", None, Some("NOERROR"))
             } else {
-                ("route", Some(LOCAL_DNS.to_string()))
+                ("route", Some(LOCAL_DNS.to_string()), None)
             };
             Some(DnsRule {
                 domain,
                 domain_suffix,
                 action,
                 server,
+                rcode,
                 ..DnsRule::default()
             })
         })
@@ -518,14 +543,66 @@ pub(crate) fn dns_rules(rules: &[RoutingRule], tunnel_resolver: Option<&str>) ->
             server: Some(server.to_string()),
             ..DnsRule::default()
         },
+        // Every other kind of record is answered "there is none", at once, and never asked of the local network.
         None => DnsRule {
             query_type: vec!["A", "AAAA"],
             invert: true,
-            action: "reject",
+            action: "predefined",
+            rcode: Some("NOERROR"),
             ..DnsRule::default()
         },
     });
     chain
+}
+
+/// The resolver for the names that need a real address: a public resolver asked **through the carrier**, so the network the
+/// person is on sees neither the question nor the answer. Plain UDP on port 53: the first version used DNS over HTTPS and its
+/// first lookup after connecting sometimes took 2 to 12 seconds or failed (T218, measured in the lab), where a plain query
+/// through the carrier needs no handshake.
+pub(crate) fn real_address_server() -> DnsServer {
+    DnsServer::Detoured {
+        tag: REAL_ADDRESS_DNS.to_string(),
+        server: REAL_ADDRESS_RESOLVER.to_string(),
+        server_port: 53,
+        detour: PROXY_TAG.to_string(),
+    }
+}
+
+/// Put the real-address rules into a DNS rule chain, ahead of the stand-in rule but behind every rule the person
+/// made or the product built in (a name the person bypassed or refused keeps that, and a bypassed name is answered
+/// locally, as before). `A` gets the real address; `AAAA` is refused, as the tunnel has no IPv6.
+pub(crate) fn insert_real_address_rules(chain: &mut Vec<DnsRule>) {
+    let suffixes: Vec<String> = dnet_core::real_address::REAL_ADDRESS_SUFFIXES
+        .iter()
+        .map(|n| (*n).to_owned())
+        .collect();
+    let regex = vec![dnet_core::real_address::STUN_TURN_LABEL_REGEX.to_owned()];
+    let at = chain
+        .iter()
+        .position(|r| r.server.as_deref() == Some(FAKEIP_DNS))
+        .unwrap_or(chain.len());
+    chain.insert(
+        at,
+        DnsRule {
+            domain_suffix: suffixes.clone(),
+            domain_regex: regex.clone(),
+            query_type: vec!["A"],
+            action: "route",
+            server: Some(REAL_ADDRESS_DNS.to_string()),
+            ..DnsRule::default()
+        },
+    );
+    chain.insert(
+        at + 1,
+        DnsRule {
+            domain_suffix: suffixes,
+            domain_regex: regex,
+            query_type: vec!["AAAA"],
+            action: "predefined",
+            rcode: Some("NOERROR"),
+            ..DnsRule::default()
+        },
+    );
 }
 
 /// Serialize a generated config to pretty JSON. Deterministic for identical input.
@@ -567,7 +644,7 @@ mod dns_chain_tests {
     }
 
     fn refused_others() -> Value {
-        json!({ "query_type": ["A", "AAAA"], "invert": true, "action": "reject" })
+        json!({ "query_type": ["A", "AAAA"], "invert": true, "action": "predefined", "rcode": "NOERROR" })
     }
 
     #[test]
@@ -634,7 +711,7 @@ mod dns_chain_tests {
             "the built-in set refuses only the encrypted-name port"
         );
         let got = chain(&builtin, None);
-        let refusals: Vec<_> = got.iter().filter(|e| e["action"] == "reject").collect();
+        let refusals: Vec<_> = got.iter().filter(|e| e["action"] == "predefined").collect();
         assert_eq!(
             refusals.len(),
             1,
@@ -709,7 +786,7 @@ mod dns_chain_tests {
         for resolver in [None, Some("1.1.1.1")] {
             for entry in chain(&rules, resolver) {
                 let action = entry["action"].as_str().expect("an action");
-                assert!(["route", "reject"].contains(&action), "{entry}");
+                assert!(["route", "predefined"].contains(&action), "{entry}");
             }
         }
     }

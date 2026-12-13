@@ -8,6 +8,7 @@ import type { Bridge, Capabilities, NewEndpointInput, Outcome } from './bridge';
 import type {
   ActivityItem,
   ComponentsView,
+  SignalsView,
   EncryptedDnsSetting,
   EndpointView,
   FailureCause,
@@ -19,7 +20,8 @@ import type {
   RulesView,
   Snapshot,
 } from './model';
-import { parseComponents, parseGuard, parseSnapshot } from './model';
+import { parseComponents, parseGuard, parseSignals, parseSnapshot } from './model';
+import { RELEASES } from './whatsnew';
 
 /** The service's rule for a device's name (`dnet_config::invite::valid_name`). */
 const DEVICE_NAME = /^(?! )[A-Za-z0-9 ._-]{1,32}(?<! )$/;
@@ -164,10 +166,16 @@ export interface MockOptions {
   endpoints?: EndpointView[];
   /** Pretend the person has already been through first run. */
   disclosed?: boolean;
+  /** The version the mock reports; the newest release by default. */
+  version?: string;
   /** Start with aggressive speed mode (Brutal) on for the Hysteria 2 method. */
   brutalOn?: boolean;
   /** Pretend the service is too old to list its parts (it does not know `GetComponents`). */
   noComponents?: boolean;
+  /** Pretend the service is too old to report notices (it does not know `GetSignals`). */
+  noSignals?: boolean;
+  /** Start with a couple of notices, as a design preview of what an attack on the network looks like. */
+  withNotices?: boolean;
   /** The kill switch's starting point (T161). `supported: false` pretends the service is too old to know it. */
   guard?: Partial<GuardView>;
   /** Pretend this build has no list of server downloads, so setting a server up is unavailable. */
@@ -268,6 +276,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
 
   return {
     capabilities,
+    version: async () => options.version ?? RELEASES[0]?.version ?? '0.0.0',
     scenario,
 
     set(next) {
@@ -444,6 +453,40 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       if (enabled && !target.enabled) return applyOrHold(`Turning on the server "${target.label}"`, apply);
       apply();
       return { ok: true };
+    },
+
+    async signals(): Promise<SignalsView> {
+      if (options.noSignals === true) return parseSignals({ supported: false, signals: [] });
+      if (options.withNotices !== true) return parseSignals({ supported: true, signals: [] });
+      return parseSignals({
+        supported: true,
+        signals: [
+          {
+            id: 2,
+            kind: 'GatewayImpersonation',
+            level: 'Critical',
+            firstAtUnixMs: now() - 90_000,
+            lastAtUnixMs: now() - 20_000,
+            count: 3,
+            title: 'Another device is answering for your router',
+            facts: [
+              { label: 'Router address', value: '192.168.1.1' },
+              { label: 'Remembered hardware address', value: 'aa:bb:cc:00:00:01' },
+              { label: 'Now claimed by', value: 'aa:bb:cc:00:00:99' },
+            ],
+          },
+          {
+            id: 1,
+            kind: 'InboundProbe',
+            level: 'Notice',
+            firstAtUnixMs: now() - 600_000,
+            lastAtUnixMs: now() - 600_000,
+            count: 1,
+            title: 'A device on this network tried several ports on this computer',
+            facts: [{ label: 'From', value: '192.168.1.77' }],
+          },
+        ],
+      });
     },
 
     async components(): Promise<ComponentsView> {

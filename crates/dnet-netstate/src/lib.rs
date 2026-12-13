@@ -12,6 +12,7 @@ pub mod flow_end;
 pub mod guard_engine;
 pub mod guard_wfp;
 pub mod host_route;
+pub mod neighbor;
 pub mod notify;
 pub mod paths;
 pub mod probe;

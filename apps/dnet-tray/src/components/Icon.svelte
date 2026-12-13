@@ -1,6 +1,6 @@
 <script lang="ts" module>
   /** The few icons the window uses, as SVG elements (never as markup built from a string: no `{@html}`). */
-  export type IconName = 'wifi' | 'cell' | 'eth' | 'chevron' | 'status' | 'endpoints' | 'rules' | 'activity' | 'settings' | 'info';
+  export type IconName = 'wifi' | 'cell' | 'eth' | 'chevron' | 'status' | 'endpoints' | 'rules' | 'activity' | 'settings' | 'info' | 'bell';
 </script>
 
 <script lang="ts">
@@ -33,6 +33,9 @@
     <circle cx="12" cy="12" r="9" />
     <path d="M12 11v6" />
     <circle cx="12" cy="7.6" r="1.1" fill="currentColor" stroke="none" />
+  {:else if name === 'bell'}
+    <path d="M6 17h12l-1.6-2.4V10a4.4 4.4 0 0 0-8.8 0v4.6L6 17z" />
+    <path d="M10 20a2 2 0 0 0 4 0" />
   {:else if name === 'settings'}
     <circle cx="12" cy="12" r="3" />
     <path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1" />

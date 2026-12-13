@@ -65,6 +65,9 @@ pub struct DnetService {
     /// mutating request is refused, exactly as after a failed recovery: the service keeps answering
     /// read-only queries so the user can see why, and it never saves over a file it could not read.
     config_refusal: Option<String>,
+    /// What was noticed about an attack on the network (T222). For the life of the service, not of a connection: a detector
+    /// raises into it with no tunnel up, and it is still there when the person looks.
+    signals: crate::signal_hub::SignalHub,
     /// The connection orchestrator (T126), once one is attached. Without it, connecting is not
     /// available and `GetState` reports the idle state. Replaced, while idle, when a configuration
     /// change is saved (see `rebuild`).
@@ -280,6 +283,7 @@ impl DnetService {
             events: EventBus::new(),
             config_refusal: None,
             orchestrator: Arc::new(Mutex::new(None)),
+            signals: crate::signal_hub::SignalHub::new(),
             rebuild: None,
             configurator: None,
             definitions: SharedDefinitions::default(),
@@ -426,6 +430,31 @@ impl DnetService {
         })
     }
 
+    /// Watch the hardware address that answers for each router, for as long as the service exists (T224). A change becomes a
+    /// notice for the person; it never touches the connection. It holds the service weakly, so it ends with it.
+    #[cfg(windows)]
+    pub fn keep_watching_the_router(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        let hub = self.signals.clone();
+        let watching = tokio::spawn(crate::router_watch::run(
+            Arc::new(crate::router_watch::WindowsRouterSource),
+            hub,
+            move || weak.strong_count() > 0,
+            crate::router_watch::EVERY,
+        ));
+        // If the watch ever stops by itself the person is told it did, not left believing the router is watched.
+        let supervised = Arc::downgrade(self);
+        tokio::spawn(async move {
+            let ended = watching.await;
+            if supervised.strong_count() > 0 {
+                tracing::error!(
+                    ?ended,
+                    "the router watch stopped while the service is still running"
+                );
+            }
+        })
+    }
+
     fn remember(&self, profile: Option<&dnet_core::ids::ProfileId>) {
         if let Some(Err(error)) = self.intent.as_ref().map(|i| i.remember_on(profile)) {
             tracing::warn!(%error, "the connection will not be resumed after a restart: it could not be remembered");
@@ -515,6 +544,20 @@ impl DnetService {
         if let Some((_, guard)) = &self.kill_switch {
             if let Err(error) = guard.release() {
                 tracing::error!(%error, "the guard could not be taken out at the end of a quit; `dnetd release-guard` takes it out");
+            }
+        }
+        // Nothing of the program is left in the firewall after a quit: the tunnel library's own allow rule for the
+        // transport program goes too (it makes it again the next time it runs). Best effort, and said when it fails.
+        #[cfg(windows)]
+        if let Ok(layout) = crate::effects::Layout::installed() {
+            match crate::effects::remove_transport_firewall_rule(&layout.primary_core) {
+                crate::effects::TransportRule::Failed(kind) => {
+                    tracing::warn!(%kind, "the transport program's firewall rule could not be removed at the end of a quit");
+                }
+                other => tracing::debug!(
+                    ?other,
+                    "the transport program's firewall rule at the end of a quit"
+                ),
             }
         }
     }
@@ -911,6 +954,14 @@ impl Service for DnetService {
                 return self.set_kill_switch(*enabled);
             }
             Request::ReleaseGuard => return self.release_guard(),
+            // T219: the tail of the service's own log. Like the guard, it never touches the domain store and never waits for
+            // it: it is needed most when something is wrong (recovery failed, the configuration was refused, the store is
+            // poisoned), which is exactly when the gate and the lock would answer with an error instead of the log. The
+            // caller is already known to be the console user (the class check runs before any request reaches here).
+            Request::GetLog { lines } => return self.get_log(*lines),
+            // T222: what was noticed about an attack on the network. The same standing as the log (the caller is the console
+            // user, the store is not taken or waited for): it is needed most when the network is hostile.
+            Request::GetSignals => return Ok(self.get_signals()),
             _ => {}
         }
         if self.hold_changes {
@@ -927,6 +978,23 @@ impl Service for DnetService {
 }
 
 impl DnetService {
+    /// What was noticed about an attack on the network (T222), newest first. Never touches the store, and does not need an orchestrator.
+    fn get_signals(&self) -> String {
+        dnet_ipc::signals::encode_signals(&self.signals.list())
+    }
+
+    /// The end of the service's log for the console user (T219): a bounded, cleaned tail (see `logfile::tail`). It reads as the
+    /// service, from the service's own fixed directory; the request names no path. A log that cannot be read is an error that
+    /// says so, never an empty list.
+    fn get_log(&self, lines: u32) -> Result<String, IpcError> {
+        match crate::logfile::tail(&crate::logfile::default_dir(), lines as usize) {
+            Ok(tail) => Ok(serde_json::json!({ "lines": tail }).to_string()),
+            Err(error) => Err(IpcError::InternalError {
+                detail: format!("the log could not be read ({:?})", error.kind()),
+            }),
+        }
+    }
+
     /// What an owner's computer knows about the server `endpoint`, read from the sealed store (T188).
     fn server_facts(
         configurator: &Configurator,
@@ -1504,11 +1572,13 @@ impl DnetService {
             }
 
             // Answered in `dispatch`, before this function takes the store; here only to keep the match complete.
-            Request::GetGuard | Request::SetKillSwitch { .. } | Request::ReleaseGuard => {
-                Err(IpcError::InternalError {
-                    detail: "this request is answered before the store, not through it".to_owned(),
-                })
-            }
+            Request::GetGuard
+            | Request::SetKillSwitch { .. }
+            | Request::ReleaseGuard
+            | Request::GetLog { .. }
+            | Request::GetSignals => Err(IpcError::InternalError {
+                detail: "this request is answered before the store, not through it".to_owned(),
+            }),
 
             Request::ImportFeed(import) => self.import_feed(import),
             Request::FetchFeed => match &self.check_requester {
@@ -1694,6 +1764,33 @@ mod tests {
     #[test]
     fn with_nothing_connected_the_networks_are_not_watched_and_nothing_is_counted() {
         let svc = service();
+
+        // T222: with nothing noticed the answer is an empty list a client can read, and the request is read-only.
+        assert_eq!(
+            dnet_ipc::signals::decode_signals(&svc.dispatch(&Request::GetSignals).unwrap())
+                .unwrap(),
+            vec![]
+        );
+        assert_eq!(
+            Request::GetSignals.class(),
+            dnet_ipc::protocol::RequestClass::Mutating
+        );
+        // What a detector raises is there to read with no tunnel and no orchestrator, newest first.
+        svc.signals.raise(
+            dnet_core::security_signal::SignalKind::RogueDhcp,
+            dnet_core::security_signal::SignalLevel::Warning,
+            1_000,
+            "a second device is handing out addresses",
+            &[("From", "192.168.1.200")],
+        );
+        let noticed =
+            dnet_ipc::signals::decode_signals(&svc.dispatch(&Request::GetSignals).unwrap())
+                .unwrap();
+        assert_eq!(noticed.len(), 1);
+        assert_eq!(
+            noticed[0].facts,
+            vec![("From".to_owned(), "192.168.1.200".to_owned())]
+        );
 
         let paths = dnet_ipc::netview::decode_paths(&svc.dispatch(&Request::GetPaths).unwrap())
             .expect("the daemon only serves what a client can read");

@@ -697,6 +697,14 @@ if command -v sysctl >/dev/null 2>&1; then sysctl -qw net.ipv4.ip_forward=1; fi
 # and then every ping through the tunnel timed out while everything else worked (found on the first real server, T208).
 # Opening it lets any account send an echo and nothing more; it gives no privilege and no other kind of packet.
 if command -v sysctl >/dev/null 2>&1; then sysctl -qw net.ipv4.ping_group_range="0 2147483647" 2>/dev/null || true; fi
+# The TCP method carries a person's real-time packets (a remote desktop, a call) inside the same stream as their downloads, so
+# whatever the server's TCP stack queues for a download delays them too. BBR keeps that queue short where the default (cubic)
+# fills it: measured on the first real server, T218, the median delay of a small packet during a download went from 250 ms
+# to 152 ms through the TCP method. Used only where the kernel has it, and never fails the unit if it does not.
+if command -v sysctl >/dev/null 2>&1; then
+  command -v modprobe >/dev/null 2>&1 && modprobe tcp_bbr 2>/dev/null || true
+  if sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null || true; fi
+fi
 if command -v iptables >/dev/null 2>&1; then
   # Another tool holding the firewall's lock (a package, another firewall manager) is waited for, for every rule below,
   # the three ports included: on the older kind of iptables it would otherwise fail this unit at boot, and the

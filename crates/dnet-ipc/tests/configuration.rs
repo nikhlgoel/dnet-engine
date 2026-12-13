@@ -63,6 +63,8 @@ fn ipc_17_each_configuration_request_round_trips() {
         Request::SetKillSwitch { enabled: false },
         Request::ReleaseGuard,
         Request::Shutdown,
+        Request::GetLog { lines: 1 },
+        Request::GetLog { lines: 2000 },
     ] {
         assert_eq!(request.class(), RequestClass::Mutating, "{request:?}");
         assert_eq!(
@@ -574,4 +576,33 @@ fn ipc_23_a_request_to_check_for_updates_takes_no_field() {
     ));
     assert!(message.contains("unknown field"), "{message}");
     assert!(!message.contains("SENTINEL"), "{message}");
+}
+
+/// T219: the log request takes a whole number of lines from 1 to the bound, and nothing else: no zero, no more than the
+/// bound, no text, no default, and no field it does not name.
+#[test]
+fn t219_get_log_takes_a_bounded_line_count_and_nothing_else() {
+    use dnet_ipc::protocol::LOG_LINES_MAX;
+    for ok in [1u32, 200, LOG_LINES_MAX] {
+        let wire = json!({ "request": "GetLog", "lines": ok }).to_string();
+        assert_eq!(decode_request(&wire), Ok(Request::GetLog { lines: ok }));
+    }
+    for bad in [
+        json!({ "request": "GetLog", "lines": 0 }),
+        json!({ "request": "GetLog", "lines": LOG_LINES_MAX + 1 }),
+        json!({ "request": "GetLog", "lines": -5 }),
+        json!({ "request": "GetLog", "lines": 2.5 }),
+        json!({ "request": "GetLog", "lines": "200" }),
+        json!({ "request": "GetLog", "lines": null }),
+        json!({ "request": "GetLog" }),
+        json!({ "request": "GetLog", "lines": 10, "path": "secret" }),
+    ] {
+        let wire = bad.to_string();
+        assert!(
+            matches!(decode_request(&wire), Err(IpcError::InvalidRequest { .. })),
+            "{wire}"
+        );
+    }
+    // It is held to the standard of a change: only the interactive console user may ask.
+    assert_eq!(Request::GetLog { lines: 1 }.class(), RequestClass::Mutating);
 }

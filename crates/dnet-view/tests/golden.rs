@@ -277,3 +277,48 @@ async fn the_map_of_parts() {
         &dnet_view::Bridge::new(link).components().await.unwrap(),
     );
 }
+
+#[tokio::test]
+async fn signals_two_noticed() {
+    use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel};
+    let wire: Value = serde_json::from_str(&dnet_ipc::signals::encode_signals(&[
+        SecuritySignal {
+            id: 4,
+            kind: SignalKind::GatewayImpersonation,
+            level: SignalLevel::Critical,
+            first_at_unix_ms: 1_730_000_000_000,
+            last_at_unix_ms: 1_730_000_030_000,
+            count: 3,
+            title: "Another device is answering for your router".into(),
+            facts: vec![
+                ("Router's address".into(), "192.168.1.1".into()),
+                ("Now claimed by".into(), "aa:bb:cc:00:00:99".into()),
+            ],
+        },
+        SecuritySignal {
+            id: 2,
+            kind: SignalKind::InboundProbe,
+            level: SignalLevel::Notice,
+            first_at_unix_ms: 1_729_999_000_000,
+            last_at_unix_ms: 1_729_999_000_000,
+            count: 1,
+            title: "A device on this network tried several ports on this computer".into(),
+            facts: vec![("From".into(), "192.168.1.77".into())],
+        },
+    ]))
+    .unwrap();
+    let link = FakeLink::new(move |_| done(wire.clone()));
+    golden(
+        "signals",
+        &dnet_view::Bridge::new(link).signals().await.unwrap(),
+    );
+}
+
+#[tokio::test]
+async fn signals_older_service() {
+    let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
+    golden(
+        "signals-unsupported",
+        &dnet_view::Bridge::new(link).signals().await.unwrap(),
+    );
+}

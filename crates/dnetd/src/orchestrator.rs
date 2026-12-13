@@ -125,6 +125,12 @@ pub trait Effects: Send + Sync + 'static {
     /// One check that the carrying profile still moves traffic.
     fn live_check(&self, profile: &ProfileId) -> impl Future<Output = LiveCheck> + Send;
 
+    /// What the live check just made of the tunnel's round trip, once: `Some(Some(time))` a sliver came back after that
+    /// long, `Some(None)` a check got no answer, `None` nothing to say (T221). The default says nothing.
+    fn take_tunnel_sample(&self) -> Option<Option<Duration>> {
+        None
+    }
+
     /// One health probe of `endpoint`.
     fn probe_endpoint(
         &self,
@@ -677,11 +683,12 @@ impl<E: Effects> Actor<E> {
     /// Watch a connection that has just come up: live checks, and health probes of its endpoint.
     /// It ends by itself when the attempt it belongs to is replaced.
     fn start_monitor(&self, profile: ProfileId, endpoint: EndpointId) {
-        let (effects, reports, current, timing) = (
+        let (effects, reports, current, timing, telemetry) = (
             Arc::clone(&self.effects),
             self.reports.clone(),
             Arc::clone(&self.current),
             self.timing,
+            self.telemetry.clone(),
         );
         let attempt = self.attempt;
         let probe_every = (timing.endpoint_probe_every.as_millis()
@@ -698,6 +705,9 @@ impl<E: Effects> Actor<E> {
                 // The check first: when it fails, the effects look at the network as part of it (is it
                 // a portal whose session ended?), and the environment must be read after that.
                 let check = effects.live_check(&profile).await;
+                if let Some(sample) = effects.take_tunnel_sample() {
+                    telemetry.record_tunnel(sample);
+                }
                 let mut inputs = vec![
                     Input::Environment(effects.environment()),
                     Input::LiveCheck(check),

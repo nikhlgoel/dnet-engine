@@ -1,0 +1,347 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! T224 — watching the hardware address that answers for the router, and raising a signal when it changes (ADR-0011 §3.1).
+//!
+//! Every few seconds, for as long as the service runs and whether or not a tunnel is up (a network is hostile before the
+//! tunnel exists), it reads the system's neighbour table for the router of each physical adapter and feeds
+//! `dnet_core::gateway_watch`. What that finds becomes a signal in the [`SignalHub`] for the person to read.
+//!
+//! **It only reads.** The neighbour table is read without any privilege and nothing is sent: no probe, no packet to the router
+//! or to the device that answered. The response to a finding is to record it and tell the person (ADR-0011 §2 forbids anything
+//! else, for good); the tunnel and the firewall guard already keep what has not entered the tunnel from carrying anything that
+//! matters.
+//! **It never ends a connection or changes a route.** A wrong guess (a router that was replaced) costs one notice the person
+//! can read the two addresses of and dismiss, not a dropped connection.
+
+#![cfg_attr(not(windows), allow(dead_code))] // started on Windows; the tests drive it everywhere
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use dnet_core::gateway_watch::{GatewayWatch, Reading};
+use dnet_core::security_signal::SignalKind;
+
+use crate::signal_hub::SignalHub;
+
+/// How often the neighbour table is read.
+pub const EVERY: Duration = Duration::from_secs(5);
+
+/// Where readings come from. Blocking: the table is read from the system.
+pub trait RouterSource: Send + Sync + 'static {
+    /// One reading per physical adapter that is up and has a router, so the adapters not listed can be forgotten. `None` when
+    /// the system could not be read at all this time: that is not "no adapters" and must change nothing, or an attacker who
+    /// makes a read fail would wipe what is remembered (silence is not a change).
+    fn readings(&self) -> Option<Vec<Reading>>;
+}
+
+/// Feeds readings to the watch and raises what it finds.
+pub struct RouterWatcher {
+    watch: GatewayWatch,
+    hub: SignalHub,
+}
+
+impl RouterWatcher {
+    pub fn new(hub: SignalHub) -> Self {
+        Self {
+            watch: GatewayWatch::new(),
+            hub,
+        }
+    }
+
+    /// Apply one round of readings taken at `now` (`now_ms` since 1970, for the signal's time). Returns how many signals were
+    /// raised or merged.
+    pub fn step(&mut self, readings: &[Reading], now: Instant, now_ms: u64) -> usize {
+        let present: Vec<_> = readings.iter().map(|r| r.interface).collect();
+        self.watch.keep_only(&present);
+        let mut raised = 0;
+        for reading in readings {
+            let Some(finding) = self.watch.observe(*reading, now) else {
+                continue;
+            };
+            let (level, title, facts) = finding.describe();
+            let facts: Vec<(&str, &str)> = facts.iter().map(|(l, v)| (*l, v.as_str())).collect();
+            self.hub.raise(
+                SignalKind::GatewayImpersonation,
+                level,
+                now_ms,
+                title,
+                &facts,
+            );
+            // What is logged is that it happened, not the addresses: the log is for what the service decided.
+            tracing::warn!(
+                ?level,
+                "the hardware address answering for the router changed"
+            );
+            raised += 1;
+        }
+        raised
+    }
+}
+
+/// How long one reading of the system may take before it counts as not read.
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Read and watch for as long as the service exists: it ends when `alive` says the service is gone.
+pub async fn run<S: RouterSource>(
+    source: Arc<S>,
+    hub: SignalHub,
+    alive: impl Fn() -> bool + Send + 'static,
+    every: Duration,
+) {
+    let mut watcher = RouterWatcher::new(hub);
+    let mut tick = tokio::time::interval(every);
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut failing = false;
+    loop {
+        tick.tick().await;
+        if !alive() {
+            return;
+        }
+        let reader = Arc::clone(&source);
+        // The system call blocks: it does not belong on the async threads, and it does not get to stop the watch if it hangs.
+        let read = tokio::time::timeout(
+            READ_TIMEOUT,
+            tokio::task::spawn_blocking(move || reader.readings()),
+        )
+        .await;
+        let Some(readings) = read.ok().and_then(Result::ok).flatten() else {
+            // Said once, not every five seconds, and without a word of what the network held.
+            if !failing {
+                tracing::warn!("the neighbour table could not be read; the router is not being watched until it can");
+                failing = true;
+            }
+            continue;
+        };
+        if failing {
+            tracing::info!("the neighbour table can be read again");
+            failing = false;
+        }
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        watcher.step(&readings, Instant::now(), now_ms);
+    }
+}
+
+/// A number that names a Wi-Fi network for as long as this runs (FNV-1a over its name): two readings agree on the network
+/// exactly when they agree on the name. 0 is "no name known" (a cable, or a name the system would not give), which reads as
+/// one network, so a router that changes there is noticed and a person who moves between networks that the system will not
+/// name may get a notice they can dismiss.
+pub fn network_of(name: Option<&str>) -> u128 {
+    let Some(name) = name else { return 0 };
+    let mut hash: u128 = 0x6c62272e07bb014262b821756295c58d;
+    for byte in name.as_bytes() {
+        hash ^= u128::from(*byte);
+        hash = hash.wrapping_mul(0x0000000001000000000000000000013b);
+    }
+    hash | 1
+}
+
+/// The system's own neighbour table and adapters.
+#[cfg(windows)]
+pub struct WindowsRouterSource;
+
+#[cfg(windows)]
+impl RouterSource for WindowsRouterSource {
+    fn readings(&self) -> Option<Vec<Reading>> {
+        use dnet_core::path::PathRole;
+        use std::net::IpAddr;
+
+        // A failure to read is no reading at all (`None`), never an empty list: an empty list would make the watch forget
+        // every router it remembers.
+        let paths = dnet_netstate::paths::current().ok()?;
+        let neighbors = dnet_netstate::neighbor::read().ok()?;
+        // The Wi-Fi name tells a network from another that happens to use the same router address. The system's own network
+        // identifier is not used: it is derived from the router's hardware address, so it would change with the very thing
+        // being watched. A refusal to give names is an empty map, not an error (`wifi`).
+        let names = dnet_netstate::wifi::connected_networks();
+        Some(
+            paths
+                .iter()
+                .filter(|p| p.role != PathRole::Unusable)
+                .filter_map(|p| match p.gateway {
+                    Some(IpAddr::V4(gateway)) => Some(Reading {
+                        interface: p.interface_id,
+                        gateway,
+                        network: network_of(names.get(&p.interface_id).map(String::as_str)),
+                        mac: dnet_netstate::neighbor::pick(
+                            &neighbors,
+                            p.interface_id.luid(),
+                            gateway,
+                        ),
+                    }),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::net::Ipv4Addr;
+
+    use dnet_core::ids::InterfaceId;
+    use dnet_core::security_signal::SignalLevel;
+
+    use super::*;
+
+    const ROUTER: [u8; 6] = [0, 1, 2, 3, 4, 5];
+    const ATTACKER: [u8; 6] = [0xde, 0xad, 0xbe, 0xef, 0, 1];
+
+    fn reading(mac: Option<[u8; 6]>) -> Reading {
+        Reading {
+            interface: InterfaceId::new(7),
+            gateway: Ipv4Addr::new(192, 168, 1, 1),
+            network: 1,
+            mac,
+        }
+    }
+
+    #[test]
+    fn a_router_whose_address_changes_becomes_a_warning_the_person_can_read_with_both_addresses() {
+        let hub = SignalHub::new();
+        let mut w = RouterWatcher::new(hub.clone());
+        let t0 = Instant::now();
+        assert_eq!(w.step(&[reading(Some(ROUTER))], t0, 1_000), 0);
+        assert_eq!(w.step(&[reading(Some(ROUTER))], t0 + EVERY, 6_000), 0);
+        assert!(
+            hub.list().is_empty(),
+            "nothing is noticed while nothing changes"
+        );
+        assert_eq!(
+            w.step(&[reading(Some(ATTACKER))], t0 + EVERY * 2, 11_000),
+            1
+        );
+        let all = hub.list();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind, SignalKind::GatewayImpersonation);
+        assert_eq!(all[0].level, SignalLevel::Warning);
+        assert!(all[0]
+            .facts
+            .iter()
+            .any(|(l, v)| l == "Remembered hardware address" && v == "00:01:02:03:04:05"));
+        assert!(all[0]
+            .facts
+            .iter()
+            .any(|(l, v)| l == "Now answering" && v == "de:ad:be:ef:00:01"));
+    }
+
+    #[test]
+    fn taking_turns_is_critical_and_one_title_per_level_so_the_log_does_not_fill() {
+        let hub = SignalHub::new();
+        let mut w = RouterWatcher::new(hub.clone());
+        let t0 = Instant::now();
+        w.step(&[reading(Some(ROUTER))], t0, 1_000);
+        // An attack that goes on for an hour flips the entry back and forth every few seconds.
+        for i in 1..=360u64 {
+            let mac = if i % 2 == 1 { ATTACKER } else { ROUTER };
+            w.step(
+                &[reading(Some(mac))],
+                t0 + EVERY * i as u32,
+                1_000 + i * 5_000,
+            );
+        }
+        let all = hub.list();
+        assert!(
+            all.len() <= 2,
+            "one row for each of the two titles, merged with a count: {}",
+            all.len()
+        );
+        assert!(all
+            .iter()
+            .any(|s| s.level == SignalLevel::Critical && s.count > 1));
+    }
+
+    #[test]
+    fn an_adapter_with_no_router_reading_raises_nothing_and_leaving_a_network_forgets_it() {
+        let hub = SignalHub::new();
+        let mut w = RouterWatcher::new(hub.clone());
+        let t0 = Instant::now();
+        w.step(&[reading(Some(ROUTER))], t0, 1_000);
+        assert_eq!(w.step(&[reading(None)], t0 + EVERY, 6_000), 0);
+        // The adapter went away (the person left the network) and came back to a router that has the same address.
+        assert_eq!(w.step(&[], t0 + EVERY * 2, 11_000), 0);
+        assert_eq!(
+            w.step(&[reading(Some(ATTACKER))], t0 + EVERY * 3, 16_000),
+            0
+        );
+        assert!(hub.list().is_empty());
+    }
+
+    struct Fixed(Vec<Reading>);
+    impl RouterSource for Fixed {
+        fn readings(&self) -> Option<Vec<Reading>> {
+            Some(self.0.clone())
+        }
+    }
+
+    /// Answers with a reading, then (while `broken` is set) with nothing readable, then a reading again.
+    struct Flaky {
+        broken: std::sync::atomic::AtomicBool,
+        mac: std::sync::Mutex<[u8; 6]>,
+    }
+    impl RouterSource for Flaky {
+        fn readings(&self) -> Option<Vec<Reading>> {
+            if self.broken.load(std::sync::atomic::Ordering::SeqCst) {
+                return None;
+            }
+            Some(vec![reading(Some(*self.mac.lock().unwrap()))])
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_loop_reads_on_a_timer_and_ends_when_the_service_is_gone() {
+        let hub = SignalHub::new();
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let flag = Arc::clone(&alive);
+        let task = tokio::spawn(run(
+            Arc::new(Fixed(vec![reading(Some(ROUTER))])),
+            hub,
+            move || flag.load(std::sync::atomic::Ordering::SeqCst),
+            EVERY,
+        ));
+        tokio::time::sleep(EVERY * 3).await;
+        assert!(!task.is_finished());
+        alive.store(false, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(EVERY * 2).await;
+        assert!(task.await.is_ok(), "it ended on its own");
+    }
+
+    /// An attacker who makes a read fail for a moment, then answers as the router, must not be adopted as the router.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_does_not_wipe_what_is_remembered() {
+        let hub = SignalHub::new();
+        let source = Arc::new(Flaky {
+            broken: std::sync::atomic::AtomicBool::new(false),
+            mac: std::sync::Mutex::new(ROUTER),
+        });
+        let task = tokio::spawn(run(Arc::clone(&source), hub.clone(), || true, EVERY));
+        tokio::time::sleep(EVERY * 2).await;
+        source
+            .broken
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(EVERY * 3).await;
+        *source.mac.lock().unwrap() = ATTACKER;
+        source
+            .broken
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(EVERY * 2).await;
+        task.abort();
+        let all = hub.list();
+        assert_eq!(all.len(), 1, "the change is still noticed after the gap");
+        assert_eq!(all[0].level, SignalLevel::Warning);
+    }
+
+    #[test]
+    fn a_network_is_told_from_another_by_its_name_and_no_name_is_one_network() {
+        assert_eq!(network_of(None), 0);
+        assert_ne!(network_of(Some("Hostel-5G")), 0);
+        assert_eq!(network_of(Some("Hostel-5G")), network_of(Some("Hostel-5G")));
+        assert_ne!(network_of(Some("Hostel-5G")), network_of(Some("Library")));
+        assert_ne!(
+            network_of(Some("")),
+            0,
+            "an empty name is still a name, distinct from none"
+        );
+    }
+}

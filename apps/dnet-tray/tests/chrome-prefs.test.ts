@@ -37,7 +37,7 @@ describe('the bottom bar', () => {
     mount();
     await screen.findByRole('switch');
     const group = screen.getByRole('group', { name: 'Manage' });
-    expect(within(group).getAllByRole('link').map((a) => a.getAttribute('aria-label'))).toEqual(['Servers', 'Rules']);
+    expect(within(group).getAllByRole('link').map((a) => a.getAttribute('aria-label'))).toEqual(['Servers', 'Rules', 'Notices']);
     await go('Rules');
     await screen.findByRole('heading', { level: 1, name: /rules/i });
     expect(within(group).getByRole('link', { name: 'Rules' }).getAttribute('aria-current')).toBe('page');

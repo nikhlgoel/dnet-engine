@@ -5,6 +5,7 @@
 
 const COMMANDS: &[&str] = &[
     "capabilities",
+    "app_version",
     "snapshot",
     "activity_backlog",
     "stabilize",
@@ -20,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "set_endpoint_enabled",
     "list_profiles",
     "list_components",
+    "list_signals",
     "set_brutal",
     "list_rules",
     "add_rule",

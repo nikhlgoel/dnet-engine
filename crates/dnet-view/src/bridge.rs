@@ -113,6 +113,25 @@ impl<L: Link> Bridge<L> {
         }
     }
 
+    /// What the product noticed about an attack on the network (T222). An older service that does not know the request
+    /// is `supported: false` (never shown as "nothing noticed"); any other refusal, and anything the strict decoder
+    /// refuses, is an error that repeats nothing.
+    pub async fn signals(&self) -> Result<Value, String> {
+        match self.link.call(Request::GetSignals).await {
+            Err(error) => Err(error.to_string()),
+            Ok(Reply::Refused(refusal))
+                if refusal.code == "InvalidRequest"
+                    && refusal.detail.contains("unknown request") =>
+            {
+                Ok(lists::signals_unsupported())
+            }
+            Ok(Reply::Refused(refusal)) => Err(refusal_text(&refusal.detail)),
+            Ok(Reply::Done(value)) => dnet_ipc::signals::decode_signals(&value.to_string())
+                .map(|list| lists::signals(&list))
+                .map_err(|_| "The service's list of notices was not what was expected.".to_owned()),
+        }
+    }
+
     pub async fn profiles(&self) -> Result<Value, String> {
         match self.link.call(Request::ListProfiles).await {
             Err(error) => Err(error.to_string()),

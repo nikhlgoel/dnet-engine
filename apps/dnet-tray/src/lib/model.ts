@@ -425,6 +425,71 @@ export function parseComponents(value: unknown): ComponentsView {
   return { supported, overall, parts };
 }
 
+// ------------------------------------------------------------------ what was noticed (T222, ADR-0011)
+
+export const SIGNAL_LEVELS = ['Info', 'Notice', 'Warning', 'Critical'] as const;
+export type SignalLevel = (typeof SIGNAL_LEVELS)[number];
+export const SIGNAL_KINDS = ['GatewayImpersonation', 'RogueDhcp', 'InboundProbe'] as const;
+export type SignalKind = (typeof SIGNAL_KINDS)[number];
+
+/** One thing the product noticed about an attack on the network. It was only seen on this computer; nothing was sent. */
+export interface SignalView {
+  id: number;
+  kind: SignalKind;
+  level: SignalLevel;
+  firstAtUnixMs: number;
+  lastAtUnixMs: number;
+  /** How many times it was seen in a row (1 for a single sighting). */
+  count: number;
+  title: string;
+  /** Label and value pairs for a details view: an address, a hardware address, a port. Shown as text, never as markup. */
+  facts: Array<{ label: string; value: string }>;
+}
+
+export interface SignalsView {
+  /** False for a service too old to know the request: the window says so, and never implies "nothing was noticed". */
+  supported: boolean;
+  /** Newest first. */
+  signals: SignalView[];
+}
+
+export function parseSignals(value: unknown): SignalsView {
+  const o = obj(value, 'the notices');
+  const supported = o.supported === true;
+  let lastId = Number.POSITIVE_INFINITY;
+  const signals = list(o.signals, 'the notices', 200).map((item) => {
+    const s = obj(item, 'a notice');
+    const id = num(s.id, 'a notice id');
+    if (!Number.isInteger(id) || id < 1 || id >= lastId) throw new ModelError('notices are not newest first');
+    lastId = id;
+    const first = num(s.firstAtUnixMs, 'a time');
+    const last = num(s.lastAtUnixMs, 'a time');
+    if (first > last) throw new ModelError('a notice was last seen before it was first seen');
+    const count = num(s.count, 'a count');
+    if (!Number.isInteger(count) || count < 1) throw new ModelError('a notice count is not a count');
+    const title = text(s.title, 'a notice title', 120);
+    if (title.trim().length === 0) throw new ModelError('a notice has no title');
+    const facts = list(s.facts, 'the details', 12).map((f) => {
+      const fact = obj(f, 'a detail');
+      const label = text(fact.label, 'a detail label', 40);
+      if (label.trim().length === 0) throw new ModelError('a detail has no label');
+      return { label, value: text(fact.value, 'a detail value', 200) };
+    });
+    return {
+      id,
+      kind: oneOf(s.kind, SIGNAL_KINDS, 'a notice kind'),
+      level: oneOf(s.level, SIGNAL_LEVELS, 'a notice level'),
+      firstAtUnixMs: first,
+      lastAtUnixMs: last,
+      count,
+      title,
+      facts,
+    };
+  });
+  if (!supported && signals.length > 0) throw new ModelError('a service that cannot report notices reported some');
+  return { supported, signals };
+}
+
 /** Whether the kill switch is on and whether a guard is in the firewall now (T161). */
 export interface GuardView {
   /** False for a service too old to know the question; then nothing else here is claimed. */

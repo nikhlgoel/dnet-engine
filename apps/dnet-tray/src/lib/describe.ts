@@ -232,9 +232,11 @@ export interface Freshness {
 export function freshness(s: Snapshot | null, nowMs: number): Freshness {
   if (s === null) return { live: false, text: en.heartbeat.none };
   const seconds = Math.max(0, Math.round((nowMs - s.receivedAtMs) / 1000));
+  // While readings arrive the pill only says the service is running: the age of a reading that refreshes every second
+  // reads 0 or 1 forever and tells no one anything. The number is shown when it is news, once readings have stopped.
   return seconds > STALE_AFTER_S
     ? { live: false, text: fill(en.heartbeat.stale, { seconds }) }
-    : { live: true, text: fill(en.heartbeat.live, { seconds }) };
+    : { live: true, text: en.heartbeat.live };
 }
 
 // ------------------------------------------------------------------ the strip

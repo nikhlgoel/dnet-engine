@@ -700,7 +700,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-config"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "dnet-core",
@@ -716,7 +716,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-core"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -730,7 +730,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-ipc"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -745,7 +745,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-tray"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-ipc",
  "dnet-view",
@@ -757,7 +757,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-view"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-config",
  "dnet-core",

@@ -33,7 +33,7 @@ The privilege boundary lives here. `dnet-tray` is unprivileged; `dnetd` is Local
 | Class | Requests | Authorization |
 |---|---|---|
 | **Read-only** | `GetVersion`, `GetState`, `GetSession`, `GetPaths`, `GetStats`, `GetComponents`, `GetGuard`, `ListEndpoints`, `ListProfiles`, `ListRules`, `GetDiagnostics`, `ListPending` | Authenticated caller |
-| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `Shutdown`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
+| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `Shutdown`, `GetLog`, `GetSignals`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
 | **Approval** | `ApproveChange` | An **elevated** client in the console session (any account: a standard user who types an administrator's credentials into the Windows prompt runs the approver as that administrator) |
 | **Stream** | `Subscribe` | Authenticated caller |
 
@@ -139,6 +139,35 @@ client shows as "this service cannot say", never as an empty list.
   more than 32 networks, a trace over 64 readings, a latency over a day, loss outside 0 to 1, more
   than one carrying network, or stats that contradict themselves).
 
+### `GetSignals → { signals }` (T222, ADR-0011)
+
+What the product noticed about an attack on the network the computer is on, newest first, for the person to read.
+**Additive** (an older service answers `InvalidRequest` "unknown request": a client says it cannot report, never "nothing
+was noticed"). **It carries addresses** (an IP, a hardware address: the owner's own record, the point of the feature), unlike
+the other reads, so like `GetLog` it is in the **Mutating** class: the interactive console user only (a different signed-in
+account, a remote session or another process of the same user is refused), answered before the store is taken so it works
+when the store does not. The product never sends it anywhere. Nothing answers or acts on the device a signal names
+(ADR-0011 §2). Found by the security review of T222 (2026-12-13); the first version had it read-only.
+
+```jsonc
+{ "signals": [
+  { "id": 7, "kind": "GatewayImpersonation", "level": "Warning",
+    "first_at_unix_ms": 1730000000000, "last_at_unix_ms": 1730000030000, "count": 3,
+    "title": "Another device is answering for your router",
+    "facts": [["Router's address", "192.168.1.1"], ["Now claimed by", "aa:bb:cc:00:00:99"]] } ] }
+```
+
+- `kind` is one of `GatewayImpersonation`, `RogueDhcp`, `InboundProbe`; `level` one of `Info`, `Notice`, `Warning`,
+  `Critical`. A closed list: a new kind is a task and a review, not a string.
+- **Bounds, enforced by the service when it records and again by every decoder:** at most 200 signals (and, whatever the
+  words, at most 512 KiB of reply: the oldest are left out, never the newest), 12 facts each, a
+  title of at most 120 characters, a label of 40 and a value of 200; hostile and control characters removed on both
+  ends by one shared rule (`dnet_core::security_signal::is_hostile`; the words can come from the network); ids strictly decreasing (newest first); `first_at_unix_ms` no later than
+  `last_at_unix_ms`; `count` at least 1; an empty title or label is refused.
+- **No flood.** The same kind with the same title inside one minute of the last sighting is that signal seen again
+  (`count` and `last_at_unix_ms` move, the level only ever rises), not a new row. When the log is full, room is made by
+  letting go of the least serious, then the oldest, so a flood of minor sightings cannot push out a serious one.
+
 ### `ListEndpoints → { endpoints }` and `ListRules → { rules, encrypted_dns }` (T146, T100)
 
 Read-only. The window draws exactly these fields, and `dnet-view` copies only these out of the reply.
@@ -230,6 +259,28 @@ transport programs end. It never leaves traffic blocked. The answer means *accep
 service, so a client that wants to know it has stopped watches the service (`sc query`) and the programs, as the tray does.
 It cannot be refused for a connection that is up or being made (it is what ends them). The person who may send it may already
 `Disconnect`, so it gives no one more than they had.
+
+### The service's log: `GetLog` (T219)
+
+`GetLog { "lines": N }` -> `{ "lines": [ "…", … ] }`, `N` a whole number from 1 to 2000 (anything else, a missing or extra field, is
+`InvalidRequest`). Class **Mutating**: it is a read, but the log lives in a folder only administrators can open, so the service
+reads it as itself and hands the tail to the interactive console user and no one else (a caller who is not that user is refused
+by the class check, as for any change). **It is answered before the domain store and its gate, like `GetGuard`**: it takes no
+lock and is not refused while recovery has failed or the configuration was refused, which is exactly when it is needed.
+
+The reply holds the last `N` lines, oldest first, from the current file and the one before it if the current one is short. Each
+file is opened **once**, as itself (a reparse point, link or junction is not followed and is refused; a directory or anything
+that is not an ordinary file is refused; hard links cannot be told apart and are not), and only its last megabyte is read, the
+first line of a cut read being dropped as a half line. Each line has every hostile character (`netview::is_hostile`: controls,
+bidirectional and zero-width characters, separators, tags) made into `?` and is cut to 300 characters with an ellipsis; the whole
+is held to 400 KB (the oldest lines go first), which is at most about 820 KB as JSON, inside a frame (1 MiB). A log that is not
+there is an empty list; one that cannot be read is an `InternalError`, never an empty list.
+
+What the log holds is what the service logs: decisions and reasons, errors, **the address of the person's server, the gateway
+and host-route addresses it sets, and requests it refused with the caller's session and account identifiers**; never a credential
+and never where the person goes on the network (see `logfile`). It also holds history from before the current console user
+signed in (the log is the machine's, not the user's). The person who may ask already sees the decisions through `GetState` and
+`Subscribe`; this adds the history across restarts, which `events` does not keep.
 
 ### The kill switch: `GetGuard`, `SetKillSwitch`, `ReleaseGuard` (T161, IPC-30; ADR-0006 §5a)
 

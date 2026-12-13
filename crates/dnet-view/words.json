@@ -7,8 +7,20 @@
   "stabilize": "Stabilize",
   "working": "Working…",
   "turnOff": "Turn off",
-  "open": "Open",
+  "open": "Open DNet Engine",
   "start": "Start DNet Engine",
-  "quit": "Close the tray (the connection stays on)",
-  "quitAll": "Quit and use my normal network"
+  "quit": "Close (stay connected)",
+  "quitAll": "Quit completely (back to my normal network)",
+  "trayConnect": "Connect",
+  "trayDisconnect": "Disconnect",
+  "trayConnecting": "Connecting…",
+  "title": "DNet Engine",
+  "detailOff": "Your normal network is in use",
+  "detailProbe": "Trying the best way through",
+  "detailFailed": "Choose Connect to try again",
+  "detailDown": "Choose Start to bring it back",
+  "detailUnreadable": "The service's answer could not be read",
+  "methodHysteria2": "Hysteria 2",
+  "methodVlessReality": "VLESS + REALITY",
+  "methodAmneziaWg": "AmneziaWG"
 }

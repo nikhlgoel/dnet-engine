@@ -30,7 +30,9 @@ const WINDOW: &str = "main";
 /// What the tray menu is made of, kept so its text can change as the state does.
 struct TrayParts {
     icon: TrayIcon<Wry>,
+    title: MenuItem<Wry>,
     state: MenuItem<Wry>,
+    detail: MenuItem<Wry>,
     control: MenuItem<Wry>,
     quit: MenuItem<Wry>,
     quit_all: MenuItem<Wry>,
@@ -102,10 +104,12 @@ fn apply_tray(shell: &Arc<Shell>, text: TrayText) {
         return;
     }
     if let Some(parts) = shell.tray.lock().unwrap().as_ref() {
+        let _ = parts.title.set_text(&text.title);
         let _ = parts.state.set_text(&text.state);
+        let _ = parts.detail.set_text(&text.detail);
         let _ = parts.control.set_text(&text.control);
         let _ = parts.control.set_enabled(text.action != Control::None);
-        let _ = parts.icon.set_tooltip(Some(&text.state));
+        let _ = parts.icon.set_tooltip(Some(&text.tooltip));
         if let Some(picture) = tray_icon::image(text.lamp, 0) {
             let _ = parts.icon.set_icon(Some(picture));
         }
@@ -152,19 +156,25 @@ async fn breathe(shell: Arc<Shell>) {
 
 fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
     let initial = tray::text(None);
+    let title = MenuItem::with_id(app, "title", &initial.title, false, None::<&str>)?;
     let state = MenuItem::with_id(app, "state", &initial.state, false, None::<&str>)?;
+    let detail = MenuItem::with_id(app, "detail", &initial.detail, false, None::<&str>)?;
     let control = MenuItem::with_id(app, "control", &initial.control, false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", &initial.open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", &initial.quit, true, None::<&str>)?;
     let quit_all = MenuItem::with_id(app, "quit_all", &initial.quit_all, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
     let separator_two = PredefinedMenuItem::separator(app)?;
+    // What this is and its version, how it stands and the facts of it, then what can be done: the order of a person's
+    // questions. The first three lines are information, not buttons (they cannot be pressed).
     let menu = Menu::with_items(
         app,
         &[
+            &title,
             &state,
-            &control,
+            &detail,
             &separator,
+            &control,
             &open,
             &separator_two,
             &quit,
@@ -176,7 +186,7 @@ fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
         .menu(&menu)
         // A left click opens the native menu (R1); nothing about it depends on the web view.
         .show_menu_on_left_click(true)
-        .tooltip(&initial.state)
+        .tooltip(&initial.tooltip)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => open_window(app),
             // Closing this app does not touch the service: the connection stays exactly as it was.
@@ -201,7 +211,9 @@ fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
     let icon = builder.build(app)?;
     *shell.tray.lock().unwrap() = Some(TrayParts {
         icon,
+        title,
         state,
+        detail,
         control,
         quit,
         quit_all,
@@ -256,7 +268,7 @@ async fn start_service_from_menu(shell: &Arc<Shell>) {
     shell.wake.notify_one();
 }
 
-/// "Quit and use my normal network" (T214). The service is asked to turn the connection off, take the guard out and stop;
+/// "Quit completely (back to my normal network)" (T214). The service is asked to turn the connection off, take the guard out and stop;
 /// then this *looks*: the service must be stopped and none of its programs running. A service that would not take the
 /// request is stopped with administrator rights (Windows asks). Only when it is really gone does this program end too, so
 /// a quit that did not work is shown as one that did not work, and the person can try again.
@@ -441,6 +453,13 @@ async fn follow_events(app: AppHandle, shell: Arc<Shell>) {
 
 type Shared<'a> = State<'a, Arc<Shell>>;
 
+/// The version of this build, for the window to show and to notice an upgrade by. It is the version the program was built
+/// with (one number for the whole product: the service, the command line and this window are built together).
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 #[tauri::command]
 fn capabilities(shell: Shared<'_>) -> Value {
     shell.bridge.capabilities()
@@ -609,6 +628,12 @@ async fn remove_rule(shell: Shared<'_>, id: String) -> Result<Value, String> {
 #[tauri::command]
 async fn list_components(shell: Shared<'_>) -> Result<Value, String> {
     shell.bridge.components().await
+}
+
+/// What the product noticed about an attack on the network, read-only (T222).
+#[tauri::command]
+async fn list_signals(shell: Shared<'_>) -> Result<Value, String> {
+    shell.bridge.signals().await
 }
 
 #[tauri::command]
@@ -790,6 +815,7 @@ pub fn run() {
         .manage(shell.clone())
         .invoke_handler(tauri::generate_handler![
             capabilities,
+            app_version,
             snapshot,
             activity_backlog,
             stabilize,
@@ -805,6 +831,7 @@ pub fn run() {
             set_endpoint_enabled,
             list_profiles,
             list_components,
+            list_signals,
             set_brutal,
             list_rules,
             add_rule,

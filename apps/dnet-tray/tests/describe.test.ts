@@ -131,17 +131,19 @@ describe('formatDuration', () => {
   });
 });
 
-describe('freshness: a figure is never shown as current without its age', () => {
+describe('freshness: the pill shows a number only when updates have stopped', () => {
   const s = snap('ok', 'two', FAILURE_CAUSES[0], 10_000);
 
-  it('is live shortly after an update, and says how long ago', () => {
-    expect(freshness(s, 13_000)).toEqual({ live: true, text: 'Live · updated 3 s ago' });
+  it('says the service is running while readings arrive, with no counter that only ever reads 0 or 1', () => {
+    for (const now of [10_000, 11_000, 13_000, 20_000]) {
+      expect(freshness(s, now)).toEqual({ live: true, text: 'Service running' });
+    }
   });
 
   it('goes stale and says so instead of pretending', () => {
     const f = freshness(s, 10_000 + 60_000);
     expect(f.live).toBe(false);
-    expect(f.text).toBe('Last update 60 s ago');
+    expect(f.text).toBe('No update for 60 s');
   });
 
   it('waits for the service when it has heard nothing', () => {

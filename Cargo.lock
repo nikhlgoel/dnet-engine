@@ -222,7 +222,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-config"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "base64",
  "dnet-core",
@@ -241,7 +241,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-core"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "base64",
  "ed25519-dalek",
@@ -256,7 +256,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-etw"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-core",
  "ferrisetw",
@@ -267,7 +267,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-ipc"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -283,7 +283,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-netstate"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "dnet-config",
@@ -302,7 +302,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-probe"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "dnet-config",
@@ -320,7 +320,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-provision"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "base64",
  "curve25519-dalek",
@@ -343,7 +343,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-supervisor"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -356,7 +356,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-view"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -367,7 +367,7 @@ dependencies = [
 
 [[package]]
 name = "dnetctl"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -381,7 +381,7 @@ dependencies = [
 
 [[package]]
 name = "dnetd"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64",
@@ -2231,7 +2231,7 @@ checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.2.2"
 dependencies = [
  "anyhow",
  "base64",

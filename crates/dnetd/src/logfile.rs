@@ -232,6 +232,118 @@ impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Sink {
     }
 }
 
+/// The longest line [`tail`] gives back, in characters: a longer one is cut (with an ellipsis), so one runaway line cannot fill
+/// a reply.
+pub const TAIL_MAX_LINE: usize = 300;
+
+/// The most bytes [`tail`] gives back in all, well inside one frame of the control channel (1 MiB) even after the lines
+/// are written as JSON text, in which a quote or a backslash takes two bytes (400 KiB of raw text is at most about 800 KiB).
+pub const TAIL_MAX_BYTES: usize = 400 * 1024;
+
+/// How much of the end of each file [`tail`] reads. The log rotates at [`DEFAULT_MAX_BYTES`], but a rotation that fails keeps
+/// the file growing (see `rotate`), so the reader does not trust the size: it looks at the last megabyte and no more.
+const TAIL_READ_BYTES: u64 = 1024 * 1024;
+
+/// The end of the log file at `path` as text, or `None` if there is no such file. The file is opened **once** and judged by
+/// what was opened, not by a look at its name beforehand: on Windows a reparse point (a link or junction) is opened as itself
+/// and refused, so the service never reads what a link points at, and there is no gap between a check and the read for a
+/// swap to slip into. A directory or anything that is not an ordinary file is refused. Hard links are not detectable here; the
+/// folder is writable by administrators only, who could read what a hard link names anyway.
+fn read_end(path: &Path) -> io::Result<Option<String>> {
+    use std::io::{Read, Seek, SeekFrom};
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let mut file = match options.open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let metadata = file.metadata()?;
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = metadata.file_type().is_symlink();
+    if reparse || !metadata.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the log is not an ordinary file",
+        ));
+    }
+    let len = metadata.len();
+    let cut_in_the_middle = len > TAIL_READ_BYTES;
+    if cut_in_the_middle {
+        file.seek(SeekFrom::Start(len - TAIL_READ_BYTES))?;
+    }
+    let mut bytes = Vec::new();
+    file.take(TAIL_READ_BYTES).read_to_end(&mut bytes)?;
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // Starting in the middle of the file, the first line is a piece of one: it is dropped.
+    Ok(Some(if cut_in_the_middle {
+        text.split_once('\n')
+            .map_or(String::new(), |(_, rest)| rest.to_owned())
+    } else {
+        text
+    }))
+}
+
+/// One log line made safe to hand over: every character that could drive a terminal or reorder or hide text (the product's one
+/// list, `dnet_ipc::netview::is_hostile`) becomes `?`, and a line over [`TAIL_MAX_LINE`] characters is cut and marked with an
+/// ellipsis.
+fn clean_line(line: &str) -> String {
+    let mut shown = String::new();
+    for (count, ch) in line.chars().enumerate() {
+        if count == TAIL_MAX_LINE {
+            shown.push('…');
+            break;
+        }
+        shown.push(if dnet_ipc::netview::is_hostile(ch) {
+            '?'
+        } else {
+            ch
+        });
+    }
+    shown
+}
+
+/// The last `lines` lines of the log in `dir`, oldest first: the current file, and the one before it if the current one is
+/// shorter than that. Each line is cleaned by [`clean_line`] (the writer already neutralises controls; this is the reader not trusting the file), and the whole is held to [`TAIL_MAX_BYTES`], keeping the newest. A log that is not
+/// there is an empty answer, not an error. See [`read_end`] for what is refused.
+pub fn tail(dir: &Path, lines: usize) -> io::Result<Vec<String>> {
+    let mut collected: Vec<String> = Vec::new();
+    for name in [FILE_NAME.to_owned(), format!("{FILE_NAME}.1")] {
+        let Some(text) = read_end(&dir.join(name))? else {
+            continue;
+        };
+        let mut older: Vec<String> = text.lines().map(clean_line).collect();
+        older.extend(collected);
+        collected = older;
+        if collected.len() >= lines {
+            break;
+        }
+    }
+    let skip = collected.len().saturating_sub(lines);
+    let mut out: Vec<String> = collected.split_off(skip);
+    // Over the byte cap, the oldest lines go first.
+    let mut total: usize = out.iter().map(|l| l.len() + 2).sum();
+    let mut drop = 0;
+    while total > TAIL_MAX_BYTES && drop < out.len() {
+        total -= out[drop].len() + 2;
+        drop += 1;
+    }
+    out.drain(..drop);
+    Ok(out)
+}
+
 /// The directory the log lives in: `%ProgramData%\DNet Engine\logs`.
 #[cfg_attr(not(windows), allow(dead_code))] // Windows builds the sink; the tests use a folder of their own.
 pub fn default_dir() -> PathBuf {
@@ -469,5 +581,129 @@ mod tests {
             dir.ends_with(Path::new("DNet Engine").join("logs")),
             "{dir:?}"
         );
+    }
+
+    #[test]
+    fn the_tail_is_the_last_lines_oldest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(FILE_NAME), "one\ntwo\nthree\nfour\n").unwrap();
+        assert_eq!(tail(dir.path(), 2).unwrap(), ["three", "four"]);
+        assert_eq!(
+            tail(dir.path(), 10).unwrap(),
+            ["one", "two", "three", "four"]
+        );
+    }
+
+    #[test]
+    fn the_tail_goes_back_into_the_file_before_when_the_current_one_is_short() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(format!("{FILE_NAME}.1")), "a\nb\nc\n").unwrap();
+        fs::write(dir.path().join(FILE_NAME), "d\ne\n").unwrap();
+        assert_eq!(tail(dir.path(), 4).unwrap(), ["b", "c", "d", "e"]);
+    }
+
+    #[test]
+    fn no_log_is_an_empty_answer_not_an_error() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(tail(dir.path(), 5).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn a_long_line_is_cut_and_a_control_character_is_cleaned() {
+        let dir = tempfile::tempdir().unwrap();
+        let long = "x".repeat(TAIL_MAX_LINE * 3);
+        fs::write(
+            dir.path().join(FILE_NAME),
+            format!("{long}\nbad\u{1b}[31mred\u{7}\n"),
+        )
+        .unwrap();
+        let got = tail(dir.path(), 5).unwrap();
+        // cut at the limit and marked as cut
+        assert_eq!(got[0].chars().count(), TAIL_MAX_LINE + 1);
+        assert!(got[0].ends_with('…'));
+        // controls become `?`, as everywhere else in the product
+        assert_eq!(got[1], "bad?[31mred?");
+        assert!(got.iter().all(|l| !l.chars().any(char::is_control)));
+    }
+
+    #[test]
+    fn the_whole_tail_stays_under_its_byte_cap_and_keeps_the_newest() {
+        let dir = tempfile::tempdir().unwrap();
+        let line = "y".repeat(TAIL_MAX_LINE);
+        let body: String = (0..5000).map(|i| format!("{i:05}{line}\n")).collect();
+        fs::write(dir.path().join(FILE_NAME), body).unwrap();
+        let got = tail(dir.path(), 2000).unwrap();
+        let total: usize = got.iter().map(|l| l.len() + 2).sum();
+        assert!(total <= TAIL_MAX_BYTES, "{total}");
+        assert!(
+            got.last().unwrap().starts_with("04999"),
+            "the newest line is kept"
+        );
+        assert!(got.len() < 2000);
+    }
+
+    #[test]
+    fn something_that_is_not_an_ordinary_file_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join(FILE_NAME)).unwrap();
+        assert!(tail(dir.path(), 5).is_err());
+    }
+
+    #[test]
+    fn bidirectional_and_zero_width_characters_are_cleaned_too() {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join(FILE_NAME), "a\u{202e}b\u{200b}c\u{2066}d\n").unwrap();
+        assert_eq!(tail(dir.path(), 1).unwrap(), ["a?b?c?d"]);
+    }
+
+    #[test]
+    fn the_byte_cap_holds_for_quotes_backslashes_and_multibyte_text_in_the_json_form() {
+        let dir = tempfile::tempdir().unwrap();
+        // The worst for size: every character a quote (two bytes in JSON) or a four-byte character.
+        let quotes = "\"".repeat(TAIL_MAX_LINE);
+        let wide = "\u{1F600}".repeat(TAIL_MAX_LINE);
+        let body: String = (0..4000)
+            .map(|i| format!("{}\n", if i % 2 == 0 { &quotes } else { &wide }))
+            .collect();
+        fs::write(dir.path().join(FILE_NAME), body).unwrap();
+        let got = tail(dir.path(), 2000).unwrap();
+        let json = serde_json::json!({ "lines": got }).to_string();
+        assert!(json.len() < 1024 * 1024, "{} bytes", json.len());
+        assert!(
+            json.len() < 900 * 1024,
+            "well inside the frame, with room for the rest: {} bytes",
+            json.len()
+        );
+    }
+
+    #[test]
+    fn only_the_end_of_a_huge_file_is_read_and_the_first_piece_line_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        // Five megabytes of numbered lines, as a log that failed to rotate would be.
+        let body: String = (0..120_000)
+            .map(|i| format!("line {i:06} {}\n", "z".repeat(30)))
+            .collect();
+        assert!(body.len() > 4 * 1024 * 1024);
+        fs::write(dir.path().join(FILE_NAME), &body).unwrap();
+        let got = tail(dir.path(), 3).unwrap();
+        assert_eq!(got.len(), 3);
+        assert!(got[2].starts_with("line 119999"), "{got:?}");
+        // The tail read from the middle: every line it gives back is a whole line.
+        let many = tail(dir.path(), 2000).unwrap();
+        assert!(
+            many.iter()
+                .all(|l| l.starts_with("line ") && l.len() == "line 000000 ".len() + 30),
+            "a half line got through"
+        );
+    }
+
+    #[cfg(not(windows))]
+    #[test]
+    fn a_symbolic_link_is_refused_and_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let secret = dir.path().join("secret.txt");
+        fs::write(&secret, "do not read me\n").unwrap();
+        std::os::unix::fs::symlink(&secret, dir.path().join(FILE_NAME)).unwrap();
+        assert!(tail(dir.path(), 5).is_err());
     }
 }

@@ -87,6 +87,8 @@ struct Stub {
     stats: Mutex<Result<String, IpcError>>,
     /// What `GetComponents` answers.
     components: Mutex<Result<String, IpcError>>,
+    /// What `GetSignals` answers.
+    signals: Mutex<Result<String, IpcError>>,
     /// What `ListPending` answers.
     pending: Mutex<String>,
     /// Whether the client of the in-memory connection holds an elevated token, as the server sees it.
@@ -115,6 +117,7 @@ impl Stub {
                 Duration::ZERO,
                 0,
             ))),
+            signals: Mutex::new(Ok(dnet_ipc::signals::encode_signals(&[]))),
             pending: Mutex::new(r#"{"pending":[]}"#.to_string()),
             client_elevated: Mutex::new(false),
             bus: EventBus::new(),
@@ -221,6 +224,7 @@ impl Service for Stub {
             Request::GetPaths => self.paths.lock().unwrap().clone(),
             Request::GetStats => self.stats.lock().unwrap().clone(),
             Request::GetComponents => self.components.lock().unwrap().clone(),
+            Request::GetSignals => self.signals.lock().unwrap().clone(),
             Request::GetGuard => Ok(r#"{"kill_switch":true,"guard_in":false}"#.to_string()),
             Request::SetKillSwitch { enabled } => self.change.lock().unwrap().clone().map(|()| {
                 if *enabled {
@@ -2281,4 +2285,56 @@ async fn a_change_the_service_holds_back_is_reported_with_how_to_approve_it() {
         "{}",
         shown.err()
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_noticed_is_listed_newest_first_with_its_details() {
+    use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel};
+    let stub = Stub::new(vec![]);
+    *stub.signals.lock().unwrap() = Ok(dnet_ipc::signals::encode_signals(&[SecuritySignal {
+        id: 2,
+        kind: SignalKind::GatewayImpersonation,
+        level: SignalLevel::Warning,
+        first_at_unix_ms: 1,
+        last_at_unix_ms: 1,
+        count: 3,
+        title: "Another device is answering for your router".into(),
+        facts: vec![("Claimed by".into(), "aa:bb:cc:dd:ee:ff".into())],
+    }]));
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_eq!(code, exit::OK, "{}", shown.err());
+    let out = shown.out();
+    assert!(out.contains("[Warning]"), "{out}");
+    assert!(out.contains("(seen 3 times)"), "{out}");
+    assert!(out.contains("Claimed by: aa:bb:cc:dd:ee:ff"), "{out}");
+    assert!(out.contains("nothing was sent to anyone"), "{out}");
+
+    let idle = Stub::new(vec![]);
+    let (code, shown) = go(&["signals"], &idle).await;
+    assert_eq!(code, exit::OK);
+    assert!(
+        shown.out().contains("Nothing suspicious"),
+        "{}",
+        shown.out()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_that_predates_signals_is_told_to_update_and_a_garbled_answer_is_not_shown() {
+    let stub = Stub::new(vec![]);
+    *stub.signals.lock().unwrap() = Err(IpcError::InvalidRequest {
+        detail: "unknown request \"GetSignals\"".into(),
+    });
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_eq!(code, exit::REFUSED);
+    assert!(
+        shown.err().contains("update the service"),
+        "{}",
+        shown.err()
+    );
+
+    *stub.signals.lock().unwrap() = Ok(r#"{"signals":"no"}"#.to_string());
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_ne!(code, exit::OK);
+    assert!(shown.out().is_empty(), "{}", shown.out());
 }

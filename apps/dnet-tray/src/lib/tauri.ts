@@ -20,9 +20,11 @@ import type {
   PreparedServer,
 } from './bridge';
 import { brutalWarning } from './messages';
+import { parseVersion } from './whatsnew';
 import {
   parseActivity,
   parseComponents,
+  parseSignals,
   parseEndpoints,
   parseGuard,
   parsePending,
@@ -130,6 +132,15 @@ export async function createTauriBridge(): Promise<Bridge> {
 
   return {
     capabilities,
+
+    async version() {
+      try {
+        const v = await invoke('app_version');
+        return typeof v === 'string' && parseVersion(v) !== null ? v : '0.0.0';
+      } catch {
+        return '0.0.0';
+      }
+    },
 
     subscribe(onSnapshot, onActivity) {
       let live = true;
@@ -248,6 +259,10 @@ export async function createTauriBridge(): Promise<Bridge> {
 
     async components() {
       return parseComponents(await invoke('list_components'));
+    },
+
+    async signals() {
+      return parseSignals(await invoke('list_signals'));
     },
 
     async profiles() {

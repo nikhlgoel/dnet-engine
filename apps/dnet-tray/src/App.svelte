@@ -4,7 +4,7 @@
   import type { Bridge } from './lib/bridge';
   import type { WindowChrome } from './lib/chrome';
   import { chips as chipsOf, freshness, liveFrom, strip as cellsOf } from './lib/describe';
-  import { en } from './lib/messages';
+  import { en, fill } from './lib/messages';
   import About from './lib/About.svelte';
   import Caption from './components/Caption.svelte';
   import Consent from './components/Consent.svelte';
@@ -18,7 +18,9 @@
   import Switcher from './components/Switcher.svelte';
   import TitleBar from './components/TitleBar.svelte';
   import Wordmark from './components/Wordmark.svelte';
+  import WhatsNew from './components/WhatsNew.svelte';
   import Activity from './views/Activity.svelte';
+  import Notices from './views/Notices.svelte';
   import Endpoints from './views/Endpoints.svelte';
   import FirstRun from './views/FirstRun.svelte';
   import Invite from './views/Invite.svelte';
@@ -54,6 +56,7 @@
   const manage = [
     { view: 'endpoints' as const, label: t.nav.endpoints, icon: 'endpoints' as const },
     { view: 'rules' as const, label: t.nav.rules, icon: 'rules' as const },
+    { view: 'notices' as const, label: t.nav.notices, icon: 'bell' as const },
   ];
   // The pages that belong to Servers keep it lit, so a person always knows where they are.
   const topCurrent = $derived(
@@ -128,6 +131,7 @@
     { id: 'endpoints', label: t.nav.endpoints, run: () => app.go('endpoints') },
     { id: 'rules', label: t.nav.rules, run: () => app.go('rules') },
     { id: 'activity', label: t.nav.activity, run: () => app.go('activity') },
+    { id: 'notices', label: t.nav.notices, run: () => app.go('notices') },
     { id: 'settings', label: t.nav.settings, run: () => app.go('settings') },
     { id: 'about', label: t.nav.about, run: () => app.go('about') },
     { id: 'toggle', label: app.look?.switch.on ? t.switch.turnOff : t.switch.off, run: () => void app.toggle() },
@@ -146,6 +150,7 @@
         <Mark lamp={lampKey} size={30} />
         <Wordmark />
         <span class="engine">engine</span>
+        {#if app.version}<span class="ver num">v{app.version}</span>{/if}
       </button>
       <div class="top-right">
         <!-- Servers and Rules: places to go and manage now and then, not stations of the bar below. -->
@@ -153,7 +158,7 @@
           {#each manage as m (m.view)}
             <a
               href={`#${m.view}`}
-              aria-label={m.label}
+              aria-label={m.view === 'notices' && app.unseenSignals > 0 ? `${m.label}, ${fill(t.views.notices.unseen, { count: app.unseenSignals })}` : m.label}
               aria-current={topCurrent === m.view ? 'page' : undefined}
               onclick={(event) => {
                 event.preventDefault();
@@ -162,6 +167,7 @@
             >
               <Icon name={m.icon} size={16} />
               <span>{m.label}</span>
+              {#if m.view === 'notices' && app.unseenSignals > 0}<b class="badge num" aria-hidden="true">{app.unseenSignals}</b>{/if}
             </a>
           {/each}
         </div>
@@ -173,6 +179,16 @@
     </header>
 
     <main class="stage">
+      {#if onStatus && app.whatsNew && app.version}
+        <WhatsNew
+          version={app.version}
+          onsee={() => {
+            app.dismissWhatsNew();
+            app.go('about');
+          }}
+          ondismiss={() => app.dismissWhatsNew()}
+        />
+      {/if}
       {#if onStatus && app.look && app.snapshot}
         <Scene
           look={app.look}
@@ -197,10 +213,12 @@
         <Rules {app} />
       {:else if app.view === 'activity'}
         <Activity {app} />
+      {:else if app.view === 'notices'}
+        <Notices {app} />
       {:else if app.view === 'settings'}
         <Settings {app} />
       {:else if app.view === 'about'}
-        <About onclose={() => app.go('status')} />
+        <About onclose={() => app.go('status')} version={app.version} />
       {:else if app.view === 'firstrun'}
         <FirstRun {app} />
       {:else if app.view === 'wizard'}
@@ -339,6 +357,16 @@
     text-transform: uppercase;
   }
 
+  .ver {
+    font: 500 var(--fs-xs) / 1 var(--font-display);
+    letter-spacing: 0.06em;
+    color: var(--c-text-3);
+    padding: 2px var(--s-2);
+    border: 1px solid var(--c-line);
+    border-radius: 999px;
+    align-self: center;
+  }
+
   .top-right {
     display: inline-flex;
     align-items: center;
@@ -365,6 +393,17 @@
     transition:
       background var(--dur-1) var(--ease),
       color var(--dur-1) var(--ease);
+  }
+
+  .manage .badge {
+    min-width: 1.4em;
+    padding: 0 var(--s-2);
+    border-radius: var(--r-pill);
+    background: var(--c-warn);
+    color: var(--c-on-paper);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    text-align: center;
   }
 
   .manage a:hover,
@@ -402,28 +441,22 @@
     text-transform: uppercase;
   }
 
+  /* A steady dot: it says the service is answering. It does not pulse, because nothing is being tried; it goes hollow
+     when updates stop, which is the only time it has news. */
   .heartbeat i {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--c-text-2);
-    animation: beat 2s ease-in-out infinite;
+    background: var(--c-ok);
   }
 
   .heartbeat i.stale {
-    animation: none;
     background: none;
-    border: 1px solid var(--c-text-3);
+    border: 1px solid var(--c-warn);
   }
 
-  :global([data-motion='reduce']) .heartbeat i {
-    animation: none;
-  }
-
-  @keyframes beat {
-    50% {
-      opacity: 0.25;
-    }
+  .heartbeat:has(i.stale) {
+    color: var(--c-warn);
   }
 
   .stage {

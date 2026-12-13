@@ -45,6 +45,8 @@ pub enum Command {
     Paths,
     /// Every part of the connection, its state, and why.
     Components,
+    /// What the product noticed about an attack on the network (T222).
+    Signals,
     /// What the product did during this connection.
     Stats,
     /// Which versions of the protocol this program and the service speak.
@@ -75,6 +77,10 @@ pub enum Command {
     GuardRelease,
     /// Quit completely: turn the connection off, take the guard out, and stop the service (T214).
     Quit,
+    /// The tail of the service's own log (T219): the last `lines` lines.
+    Logs {
+        lines: u32,
+    },
     /// List the routing rules, the built-in ones and the person's.
     Rules,
     /// Add a rule: what it matches (`kind`, `value`) and what it does (`action`).
@@ -165,6 +171,7 @@ commands:
   endpoints              list the configured endpoints
   paths                  show the networks, which one carries the connection, and how good each is
   components             show every part of the connection, its state, since when, and why
+  signals                show what was noticed about an attack on this network (newest first, with details)
   stats                  show what the product did during this connection (counts, never a comparison)
   version                show this program's version and the service's, and whether they match
   add-endpoint <label>   add a server: --host <address> and --credentials-file <path> (or
@@ -183,6 +190,8 @@ commands:
   quit                   turn the connection off, take the guard out and stop the service: your
                          ordinary network, with nothing of DNet Engine running. Start it again by
                          opening DNet Engine, or 'sc start DNetEngine'.
+  logs                   show the end of the service's own log (what it decided and why), without
+                         administrator rights: --lines N for how many (default 200, up to 2000)
   rules                  list the routing rules, built-in and your own, in the order they apply
   add-rule               add a rule: one of --domain <name>, --suffix <name> (the name and every
                          name under it) or --cidr <range>, and --tunnel or --bypass
@@ -206,8 +215,9 @@ Adding or turning on a server, a rule that goes around the tunnel and an import 
 approval ('pending', 'approve'): a program running as you cannot give it for you.
 
 The service keeps a log of what it did and why, and of requests it refused, in
-C:\\ProgramData\\DNet Engine\\logs\\dnetd.log. Only administrators can open it. It holds no password
-or key. Attach it to a report if you are asked for one.
+C:\\ProgramData\\DNet Engine\\logs\\dnetd.log. Only administrators can open that folder, so use
+'dnetctl logs' to read the end of it as yourself. It holds no password or key. Attach it to a report if
+you are asked for one.
 
 options:
   --json                 print the service's answers as JSON (for scripts)
@@ -227,6 +237,7 @@ options:
   --keys-file <path>     import-feed: a signed keys document (taken first, if both are given)
   --feed-file <path>     import-feed: a signed profile feed
   -f, --follow           events: keep watching until interrupted
+  -n, --lines <N>        logs: how many lines, from 1 to 2000 (default 200)
   --pause                approve: keep the window open at the end (set when it opens its own)
   --allow-unprivileged-service
                          DEVELOPMENT ONLY: also talk to a service that is not running as SYSTEM
@@ -249,6 +260,7 @@ fn command_named(name: &str) -> Option<Command> {
         "endpoints" => Command::Endpoints,
         "paths" => Command::Paths,
         "components" => Command::Components,
+        "signals" => Command::Signals,
         "stats" => Command::Stats,
         "version" | "--version" | "-V" => Command::Version,
         // Filled in from the words that follow; `parse` refuses the command if any are missing.
@@ -272,6 +284,7 @@ fn command_named(name: &str) -> Option<Command> {
         "kill-switch" => Command::KillSwitch { on: None },
         "guard-release" => Command::GuardRelease,
         "quit" => Command::Quit,
+        "logs" => Command::Logs { lines: 200 },
         "rules" => Command::Rules,
         "add-rule" => Command::AddRule {
             kind: String::new(),
@@ -334,7 +347,7 @@ fn move_global_options_after_the_command(args: &[String]) -> Vec<String> {
 
 /// Every command the program knows, spelled as it is typed. A test keeps this and `command_named` in step, so a
 /// suggestion can only ever name a command that works.
-const COMMAND_NAMES: [&str; 28] = [
+const COMMAND_NAMES: [&str; 30] = [
     "status",
     "connect",
     "disconnect",
@@ -343,6 +356,7 @@ const COMMAND_NAMES: [&str; 28] = [
     "endpoints",
     "paths",
     "components",
+    "signals",
     "stats",
     "version",
     "add-endpoint",
@@ -353,6 +367,7 @@ const COMMAND_NAMES: [&str; 28] = [
     "kill-switch",
     "guard-release",
     "quit",
+    "logs",
     "rules",
     "add-rule",
     "remove-rule",
@@ -484,6 +499,21 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 *wait = false;
             }
             ("-f" | "--follow", Command::Events { follow }) => *follow = true,
+            ("-n" | "--lines", Command::Logs { lines }) => {
+                let text = rest
+                    .next()
+                    .ok_or_else(|| "--lines needs a number".to_string())?;
+                *lines = text
+                    .parse::<u32>()
+                    .ok()
+                    .filter(|n| (1..=dnet_ipc::protocol::LOG_LINES_MAX).contains(n))
+                    .ok_or_else(|| {
+                        format!(
+                            "--lines must be a whole number from 1 to {}",
+                            dnet_ipc::protocol::LOG_LINES_MAX
+                        )
+                    })?;
+            }
             ("--pause", Command::Approve { pause, .. }) => *pause = true,
             ("--host", Command::AddEndpoint { .. }) => {
                 host = Some(
@@ -813,6 +843,12 @@ mod tests {
             Command::Disconnect { wait: false }
         );
         assert_eq!(command(&["events", "-f"]), Command::Events { follow: true });
+        assert_eq!(command(&["logs"]), Command::Logs { lines: 200 });
+        assert_eq!(command(&["logs", "-n", "50"]), Command::Logs { lines: 50 });
+        assert_eq!(
+            command(&["logs", "--lines", "2000"]),
+            Command::Logs { lines: 2000 }
+        );
         assert_eq!(
             command(&["events", "--follow"]),
             Command::Events { follow: true }
@@ -843,11 +879,27 @@ mod tests {
         }
     }
 
+    /// T219: `logs --lines` takes a whole number from 1 to the bound, and says so when it is not one.
+    #[test]
+    fn logs_lines_must_be_a_whole_number_in_range() {
+        for args in [
+            &["logs", "--lines", "0"][..],
+            &["logs", "--lines", "2001"],
+            &["logs", "--lines", "many"],
+            &["logs", "--lines", "-3"],
+            &["logs", "--lines"],
+        ] {
+            let why = parsed(args).expect_err(&format!("{args:?} should be refused"));
+            assert!(why.contains("--lines"), "{args:?}: {why}");
+        }
+    }
+
     #[test]
     fn an_option_the_command_does_not_take_is_refused_not_ignored() {
         for args in [
             &["status", "--profile", "x"][..],
             &["status", "--follow"],
+            &["status", "--lines", "5"],
             &["events", "--no-wait"],
             &["disconnect", "--accept-tier2"],
             &["profiles", "--bogus"],

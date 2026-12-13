@@ -165,7 +165,7 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn the_first_usable_profile_wins_and_the_slower_one_is_stopped() {
+    async fn a_usable_profile_wins_after_the_short_window_and_the_slower_one_is_stopped() {
         let slow_finished = Arc::new(AtomicBool::new(false));
         let flag = slow_finished.clone();
         let started = Instant::now();
@@ -184,8 +184,11 @@ mod tests {
         .await;
         assert_eq!(selected(&report), Some("b"));
         assert!(
-            started.elapsed() < Duration::from_secs(2),
-            "decided as soon as b reported"
+            started.elapsed()
+                < Duration::from_secs(1)
+                    + dnet_core::probe::SPEED_GRACE
+                    + Duration::from_millis(500),
+            "decided when the short window after b's report ended, not when a (8 s) finished"
         );
         // Let any (wrongly) surviving task run to completion.
         sleep(Duration::from_secs(20)).await;
