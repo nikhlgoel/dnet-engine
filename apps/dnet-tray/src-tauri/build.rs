@@ -22,6 +22,8 @@ const COMMANDS: &[&str] = &[
     "list_profiles",
     "list_components",
     "list_signals",
+    "get_notice_level",
+    "set_notice_level",
     "set_brutal",
     "list_rules",
     "add_rule",

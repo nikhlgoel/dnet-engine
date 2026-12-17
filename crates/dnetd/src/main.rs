@@ -83,6 +83,8 @@ mod logfile;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod portal_probe;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod portal_recheck;
+mod probe_signal;
 mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod resume;
@@ -235,6 +237,10 @@ pub(crate) fn build_service() -> std::sync::Arc<service_impl::DnetService> {
     service.keep_components_current();
     // And watch for something else answering for the router: a notice for the person, never a change to the connection (T224).
     service.keep_watching_the_router();
+    // And for a device trying this computer's ports: what the firewall refused becomes a notice (T226).
+    service.keep_watching_for_probes();
+    // A failure for want of a sign-in is tried again as soon as the network stops wanting one (T229).
+    service.keep_watching_for_the_sign_in();
     // And keep trying while it is left on and down (T148): on a timer, and sooner when the network
     // changes. The change registration lives as long as the retries do.
     match dnet_netstate::notify::ChangeSource::start() {

@@ -5,6 +5,8 @@
 
 pub mod adapter;
 pub mod cost;
+pub mod dhcp;
+pub mod drop_events;
 pub mod echo;
 pub mod error;
 pub mod flow_end;

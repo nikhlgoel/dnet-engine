@@ -17,6 +17,7 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use dnet_core::dhcp_watch::{DhcpWatch, Reading as DhcpReading};
 use dnet_core::gateway_watch::{GatewayWatch, Reading};
 use dnet_core::security_signal::SignalKind;
 
@@ -31,11 +32,18 @@ pub trait RouterSource: Send + Sync + 'static {
     /// the system could not be read at all this time: that is not "no adapters" and must change nothing, or an attacker who
     /// makes a read fail would wipe what is remembered (silence is not a change).
     fn readings(&self) -> Option<Vec<Reading>>;
+
+    /// One reading per adapter of the server its lease came from (T225). Empty when it cannot be read: like the routers, no
+    /// reading changes nothing.
+    fn dhcp(&self) -> Vec<DhcpReading> {
+        Vec::new()
+    }
 }
 
 /// Feeds readings to the watch and raises what it finds.
 pub struct RouterWatcher {
     watch: GatewayWatch,
+    dhcp: DhcpWatch,
     hub: SignalHub,
 }
 
@@ -43,6 +51,7 @@ impl RouterWatcher {
     pub fn new(hub: SignalHub) -> Self {
         Self {
             watch: GatewayWatch::new(),
+            dhcp: DhcpWatch::new(),
             hub,
         }
     }
@@ -51,6 +60,12 @@ impl RouterWatcher {
     /// raised or merged.
     pub fn step(&mut self, readings: &[Reading], now: Instant, now_ms: u64) -> usize {
         let present: Vec<_> = readings.iter().map(|r| r.interface).collect();
+        // The routers are the network's own addresses: a notice that names one says so (see `probe_signal`).
+        self.hub.set_infrastructure(
+            readings
+                .iter()
+                .map(|r| (std::net::IpAddr::V4(r.gateway), "your router")),
+        );
         self.watch.keep_only(&present);
         let mut raised = 0;
         for reading in readings {
@@ -80,6 +95,30 @@ impl RouterWatcher {
 /// How long one reading of the system may take before it counts as not read.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
+impl RouterWatcher {
+    /// Apply one round of DHCP readings (T225): a different server on the same network becomes a notice.
+    pub fn step_dhcp(&mut self, readings: &[DhcpReading], now_ms: u64) -> usize {
+        let present: Vec<_> = readings.iter().map(|r| r.interface).collect();
+        self.dhcp.keep_only(&present);
+        let mut raised = 0;
+        for reading in readings {
+            let Some(finding) = self.dhcp.observe(*reading) else {
+                continue;
+            };
+            let (level, title, facts) = finding.describe();
+            let facts: Vec<(&str, &str)> = facts.iter().map(|(l, v)| (*l, v.as_str())).collect();
+            self.hub
+                .raise(SignalKind::RogueDhcp, level, now_ms, title, &facts);
+            tracing::warn!(
+                ?level,
+                "the device handing out addresses on this network changed"
+            );
+            raised += 1;
+        }
+        raised
+    }
+}
+
 /// Read and watch for as long as the service exists: it ends when `alive` says the service is gone.
 pub async fn run<S: RouterSource>(
     source: Arc<S>,
@@ -100,10 +139,10 @@ pub async fn run<S: RouterSource>(
         // The system call blocks: it does not belong on the async threads, and it does not get to stop the watch if it hangs.
         let read = tokio::time::timeout(
             READ_TIMEOUT,
-            tokio::task::spawn_blocking(move || reader.readings()),
+            tokio::task::spawn_blocking(move || reader.readings().map(|r| (r, reader.dhcp()))),
         )
         .await;
-        let Some(readings) = read.ok().and_then(Result::ok).flatten() else {
+        let Some((readings, dhcp)) = read.ok().and_then(Result::ok).flatten() else {
             // Said once, not every five seconds, and without a word of what the network held.
             if !failing {
                 tracing::warn!("the neighbour table could not be read; the router is not being watched until it can");
@@ -119,6 +158,7 @@ pub async fn run<S: RouterSource>(
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         watcher.step(&readings, Instant::now(), now_ms);
+        watcher.step_dhcp(&dhcp, now_ms);
     }
 }
 
@@ -142,6 +182,10 @@ pub struct WindowsRouterSource;
 
 #[cfg(windows)]
 impl RouterSource for WindowsRouterSource {
+    fn dhcp(&self) -> Vec<DhcpReading> {
+        Self::dhcp_readings().unwrap_or_default()
+    }
+
     fn readings(&self) -> Option<Vec<Reading>> {
         use dnet_core::path::PathRole;
         use std::net::IpAddr;
@@ -170,6 +214,32 @@ impl RouterSource for WindowsRouterSource {
                         ),
                     }),
                     _ => None,
+                })
+                .collect(),
+        )
+    }
+}
+
+#[cfg(windows)]
+impl WindowsRouterSource {
+    /// The adapters that are up, each with the Wi-Fi name it is joined to (the same identity the routers use).
+    fn dhcp_readings() -> Option<Vec<DhcpReading>> {
+        use dnet_core::path::PathRole;
+
+        let paths = dnet_netstate::paths::current().ok()?;
+        let leases = dnet_netstate::dhcp::read().ok()?;
+        let names = dnet_netstate::wifi::connected_networks();
+        Some(
+            paths
+                .iter()
+                .filter(|p| p.role != PathRole::Unusable)
+                .map(|p| DhcpReading {
+                    interface: p.interface_id,
+                    network: network_of(names.get(&p.interface_id).map(String::as_str)),
+                    server: leases
+                        .iter()
+                        .find(|(luid, _)| *luid == p.interface_id.luid())
+                        .and_then(|(_, server)| *server),
                 })
                 .collect(),
         )
@@ -343,5 +413,29 @@ mod tests {
             0,
             "an empty name is still a name, distinct from none"
         );
+    }
+
+    #[test]
+    fn a_different_dhcp_server_on_the_same_network_becomes_a_notice_the_person_can_read() {
+        let hub = SignalHub::new();
+        let mut w = RouterWatcher::new(hub.clone());
+        let at = |server| DhcpReading {
+            interface: InterfaceId::new(7),
+            network: 1,
+            server: Some(server),
+        };
+        let real = Ipv4Addr::new(192, 168, 1, 1);
+        let rogue = Ipv4Addr::new(192, 168, 1, 200);
+        assert_eq!(w.step_dhcp(&[at(real)], 1_000), 0);
+        assert_eq!(w.step_dhcp(&[at(real)], 6_000), 0);
+        assert_eq!(w.step_dhcp(&[at(rogue)], 11_000), 1);
+        let all = hub.list();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind, SignalKind::RogueDhcp);
+        assert_eq!(all[0].level, SignalLevel::Notice);
+        assert!(all[0]
+            .facts
+            .iter()
+            .any(|(l, v)| l == "Now" && v == "192.168.1.200"));
     }
 }

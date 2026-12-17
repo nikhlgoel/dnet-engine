@@ -27,6 +27,27 @@ release waits for them.
   with both addresses: a Warning for one change, Critical when two devices keep taking turns. A replaced router also looks like
   a change, which is why one change is only a Warning. It cannot see an attacker who copies the router's address exactly, or a
   fake access point with the same name. Seen working in the lab with a simulated change; not yet on a real network.
+- **And a device trying your computer's ports.** Your firewall already refuses these; DNet Engine listens to the firewall's own
+  account of what it refused and, when one device has tried ten different ports in a minute (or a few of the ports used for remote
+  access and file sharing), says so, with the address, the ports, and that every attempt was refused. Nothing is sent back to
+  that device. A flood of attempts can hide a scan, and an address can be forged, so it says what was seen and not who. Seen
+  working in the lab; not yet on a real network.
+- **A Windows pop-up for notices that matter.** The tray program shows a notice as a Windows notification when it is serious
+  enough (Settings: never, only serious ones, looks like an attempt and serious (the default), or anything unusual), at most
+  one every 30 seconds and the same kind not again for ten minutes unless it is worse. It always says nothing was sent to the
+  other device. Not yet seen on screen: it needs the installed build.
+- **And a change of the device handing out addresses** on the same Wi-Fi, as a Notice. The weakest of the three: a failover
+  pair looks the same, and it cannot see a rogue server that answered first.
+
+### Sign-in pages: the right address, and no waiting after you have signed in
+
+- **"Open login page" now opens the address Windows itself uses** (`www.msftconnecttest.com/redirect`), which a sign-in page of the
+  network answers; it used to open the probe's own file, which on a network that is already open shows only "Microsoft Connect Test".
+- **The window stops saying "Sign in to this network first" as soon as the network stops asking.** While the connection waits for a
+  sign-in, DNet Engine asks the network every five seconds and connects again the moment it is open, instead of at the next
+  retry (up to five minutes later).
+- **A network that only moves the test page** (to https, or between `www.` and the bare name) **is no longer taken for a sign-in page.**
+  Found on a college network; checked by tests, not yet on that network.
 
 ### A steadier connection, and numbers you can read
 

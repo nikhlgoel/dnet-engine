@@ -630,6 +630,56 @@ async fn list_components(shell: Shared<'_>) -> Result<Value, String> {
     shell.bridge.components().await
 }
 
+/// How serious a notice must be to pop up as a Windows toast (T223, ADR-0012): `off`, `critical`, `warning` or `notice`.
+#[tauri::command]
+fn get_notice_level() -> Value {
+    serde_json::json!({ "level": dnet_view::notices::Choice::load(&notice_file()).word() })
+}
+
+/// Save that choice. A word that is not one of the four is refused and nothing changes.
+#[tauri::command]
+fn set_notice_level(level: String) -> Result<Value, String> {
+    let Some(choice) = dnet_view::notices::Choice::from_word(&level) else {
+        return Err("That is not a way to choose which notices pop up.".to_owned());
+    };
+    choice
+        .save(&notice_file())
+        .map_err(|_| "The choice could not be saved.".to_owned())?;
+    Ok(serde_json::json!({ "level": choice.word() }))
+}
+
+/// Where the choice is kept: the tray program's own small file, because the tray decides while no window exists.
+fn notice_file() -> std::path::PathBuf {
+    std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("DNet Engine")
+        .join("notices.json")
+}
+
+/// Read the service's notices every ten seconds and show a Windows toast for what is new and serious enough (T223, ADR-0012).
+/// The decision is `dnet_view::notices` (tested without a window); this only reads, asks it, and shows what it says. A toast
+/// that cannot be shown is not an error: the notice is on the page and the bell.
+async fn watch_notices(app: AppHandle, shell: Arc<Shell>) {
+    use tauri_plugin_notification::NotificationExt;
+
+    let mut watch = dnet_view::notices::NoticeWatch::new();
+    loop {
+        if let Some(signals) = shell.bridge.signals_list().await {
+            let choice = dnet_view::notices::Choice::load(&notice_file());
+            if let Some(toast) = watch.due(&signals, choice, now_ms()) {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title(toast.title)
+                    .body(toast.body)
+                    .show();
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    }
+}
+
 /// What the product noticed about an attack on the network, read-only (T222).
 #[tauri::command]
 async fn list_signals(shell: Shared<'_>) -> Result<Value, String> {
@@ -812,6 +862,7 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(shell.clone())
         .invoke_handler(tauri::generate_handler![
             capabilities,
@@ -832,6 +883,8 @@ pub fn run() {
             list_profiles,
             list_components,
             list_signals,
+            get_notice_level,
+            set_notice_level,
             set_brutal,
             list_rules,
             add_rule,
@@ -872,6 +925,7 @@ pub fn run() {
             build_tray(app, &shell)?;
             tauri::async_runtime::spawn(watch_state(app.handle().clone(), shell.clone()));
             tauri::async_runtime::spawn(follow_events(app.handle().clone(), shell.clone()));
+            tauri::async_runtime::spawn(watch_notices(app.handle().clone(), shell.clone()));
             // The window opens when a person starts the program (a shortcut, the installer's last page, a second copy
             // asking); only the login start (`--background`) leaves the tray alone.
             if crate::single::shows_window(std::env::args()) {

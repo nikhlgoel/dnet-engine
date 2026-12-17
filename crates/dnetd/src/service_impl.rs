@@ -190,6 +190,27 @@ impl crate::keep_trying::Retry for DnetService {
     }
 }
 
+impl crate::portal_recheck::Awaiting for DnetService {
+    fn awaiting_sign_in(&self) -> bool {
+        use dnet_core::session::FailureCause;
+
+        let left_on = matches!(
+            self.intent.as_ref().map(Intent::load),
+            Some(Remembered::On { .. })
+        );
+        left_on
+            && self.orchestrator().is_some_and(|o| {
+                o.is_idle() && o.snapshot().failure == Some(FailureCause::CaptivePortalUnsatisfied)
+            })
+    }
+
+    fn connect_now(&self) {
+        use crate::keep_trying::Retry;
+
+        let _ = self.retry_if_left_on();
+    }
+}
+
 fn announce(events: &EventBus, notes: &[FeedNote], failure: Option<CheckFailure>) {
     let changes = notes
         .iter()
@@ -453,6 +474,32 @@ impl DnetService {
                 );
             }
         })
+    }
+
+    /// Ask the network, every few seconds, whether it still wants a sign-in while the connection is failed for that reason, and
+    /// connect again the moment it does not (T229). It holds the service weakly, so it ends with it.
+    #[cfg(windows)]
+    pub fn keep_watching_for_the_sign_in(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(crate::portal_recheck::run(
+            Arc::downgrade(self),
+            crate::portal_recheck::EVERY,
+            || crate::portal_probe::detect(std::time::Duration::from_secs(4)),
+        ))
+    }
+
+    /// Watch what the firewall refuses from the network, for as long as the service exists (T226). A device trying many ports
+    /// becomes a notice for the person; nothing is sent to it and no connection is touched. On its own thread, because the
+    /// firewall's feed is read by waiting for it; it holds the service weakly and ends within a second of it going.
+    #[cfg(windows)]
+    pub fn keep_watching_for_probes(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let hub = self.signals.clone();
+        let started = std::thread::Builder::new()
+            .name("probe-watch".to_owned())
+            .spawn(move || crate::probe_signal::run_blocking(hub, move || weak.strong_count() > 0));
+        if let Err(error) = started {
+            tracing::error!(%error, "the watch for refused attempts could not be started");
+        }
     }
 
     fn remember(&self, profile: Option<&dnet_core::ids::ProfileId>) {

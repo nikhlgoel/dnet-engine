@@ -73,3 +73,18 @@ describe('the notices', () => {
     await waitFor(() => expect(bell().getAttribute('aria-label')).toBe('Notices, 1 new'));
   });
 });
+
+describe('the choice of which notices pop up as a Windows notice', () => {
+  it('is offered in Settings, starts at the default, and is kept when changed', async () => {
+    const mock = createMockBridge({ probeMs: 5, disclosed: true });
+    window.localStorage.setItem(ACK, '{}');
+    render(App, { props: { bridge: mock } });
+    await screen.findByRole('switch', { name: 'Stabilize this connection' });
+    await fireEvent.click(screen.getByRole('link', { name: 'Settings' }));
+    const choice = (await screen.findByLabelText('Pop up a Windows notice')) as HTMLSelectElement;
+    expect(choice.value).toBe('warning');
+    expect([...choice.options].map((o) => o.value)).toEqual(['off', 'critical', 'warning', 'notice']);
+    await fireEvent.change(choice, { target: { value: 'off' } });
+    await waitFor(async () => expect(await mock.noticeLevel()).toBe('off'));
+  });
+});

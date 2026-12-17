@@ -14,12 +14,13 @@ import type {
   GuardView,
   PendingView,
   ProfileView,
+  NoticeLevel,
   RulesView,
   SignalsView,
   Snapshot,
 } from './model';
 
-export type { ComponentsView, EncryptedDnsSetting, GuardView, PendingView, ProfileView, RulesView, SignalsView };
+export type { ComponentsView, EncryptedDnsSetting, GuardView, NoticeLevel, PendingView, ProfileView, RulesView, SignalsView };
 
 export type Unsubscribe = () => void;
 
@@ -149,6 +150,10 @@ export interface Bridge {
   removeRule(id: string): Promise<Outcome>;
   /** `block: false` is the one-action opt-out; the reply carries the consequence to show. */
   setEncryptedDns(block: boolean): Promise<Outcome & { consequence?: string }>;
+
+  /** How serious a notice must be to pop up as a Windows toast; kept by the tray program (T223). */
+  noticeLevel(): Promise<NoticeLevel>;
+  setNoticeLevel(level: NoticeLevel): Promise<Outcome>;
 
   /** The kill switch: whether it is on, and whether a guard is in the firewall now (T161). */
   guard(): Promise<GuardView>;

@@ -224,6 +224,11 @@ describe('what the page is allowed to ask of the window (ADR-0007 R4)', () => {
     expect(all.filter((p) => p.startsWith('core:') && !p.startsWith('core:event:'))).toEqual([]);
   });
 
+  it('the page is given no permission to show a notification: the tray program does, from Rust (ADR-0012)', () => {
+    const all = (JSON.parse(read('capabilities/default.json')) as { permissions: string[] }).permissions;
+    expect(all.filter((p) => p.includes('notification'))).toEqual([]);
+  });
+
   it('the window is created without the system frame, so the page draws it', () => {
     expect(read('src/shell.rs')).toMatch(/\.decorations\(false\)/);
   });

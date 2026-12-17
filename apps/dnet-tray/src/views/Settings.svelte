@@ -5,7 +5,7 @@
   import Consent from '../components/Consent.svelte';
   import Icon from '../components/Icon.svelte';
   import { brutalWarning, disclosure, en } from '../lib/messages';
-  import type { GuardView, ProfileView } from '../lib/model';
+  import { NOTICE_LEVELS, type GuardView, type NoticeLevel, type ProfileView } from '../lib/model';
 
   let { app }: { app: AppState } = $props();
 
@@ -31,6 +31,21 @@
   let askBrutal = $state(false);
   let brutalError = $state<string | null>(null);
 
+  let noticeLevel = $state<NoticeLevel | null>(null);
+  let noticeError = $state<string | null>(null);
+
+  async function chooseNotice(level: NoticeLevel): Promise<void> {
+    const before = noticeLevel;
+    noticeLevel = level;
+    const outcome = await app.bridge.setNoticeLevel(level);
+    if (!outcome.ok) {
+      noticeLevel = before;
+      noticeError = outcome.reason;
+    } else {
+      noticeError = null;
+    }
+  }
+
   const connected = $derived(app.tunnelUp);
   const locked = $derived(connected || !known);
 
@@ -41,6 +56,12 @@
     } catch (e) {
       // Not knowing the setting is not the same as it being on: say so, and do not offer to change it.
       error = app.reason(e);
+    }
+    try {
+      noticeLevel = await app.bridge.noticeLevel();
+    } catch (e) {
+      // Not knowing is not the same as it being on: the choice is not shown, and not offered.
+      noticeError = app.reason(e);
     }
     try {
       guard = await app.bridge.guard();
@@ -230,6 +251,26 @@
     {/if}
     {#if error}
       <p class="notice" role="alert">{error}</p>
+    {/if}
+  </div>
+
+  <h2 class="cat">{t.catNotices}</h2>
+  <div class="panel">
+    <div class="row">
+      <div class="text">
+        <label class="title" for="pop-up">{t.popUp}</label>
+        <p class="desc" id="pop-up-help">{t.popUpHelp}</p>
+      </div>
+      {#if noticeLevel !== null}
+        <select id="pop-up" class="control" aria-describedby="pop-up-help" value={noticeLevel} onchange={(e) => void chooseNotice(e.currentTarget.value as NoticeLevel)}>
+          {#each NOTICE_LEVELS as level (level)}
+            <option value={level}>{t.popUpOptions[level]}</option>
+          {/each}
+        </select>
+      {/if}
+    </div>
+    {#if noticeError}
+      <p class="notice" role="alert">{noticeError || t.popUpCould}</p>
     {/if}
   </div>
 

@@ -21,6 +21,7 @@ import type {
   Snapshot,
 } from './model';
 import { parseComponents, parseGuard, parseSignals, parseSnapshot } from './model';
+import type { NoticeLevel } from './model';
 import { RELEASES } from './whatsnew';
 
 /** The service's rule for a device's name (`dnet_config::invite::valid_name`). */
@@ -213,6 +214,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
     { id: 'e1', label: 'endpoint-1', address: '203.0.113.9:44443', enabled: true, health: 'Healthy' },
   ];
   let dns: EncryptedDnsSetting = { block: true, needsDisclosure: options.disclosed !== true };
+  let noticeLevel: NoticeLevel = 'warning';
   let guardState: GuardView =
     options.guard?.supported === false
       ? { supported: false, killSwitch: false, guardIn: null }
@@ -590,6 +592,14 @@ export function createMockBridge(options: MockOptions = {}): MockController {
             consequence:
               'Rules for sites and domains will not apply to traffic from programs that use their own encrypted lookups. Those programs will be routed by address only.',
           };
+    },
+
+    async noticeLevel() {
+      return noticeLevel;
+    },
+    async setNoticeLevel(level) {
+      noticeLevel = level;
+      return { ok: true };
     },
 
     async guard() {

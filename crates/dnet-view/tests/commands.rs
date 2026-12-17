@@ -480,7 +480,7 @@ async fn the_login_page_is_the_systems_own_probe_address_and_nothing_the_network
     assert_eq!(out, json!({ "ok": true }));
     assert_eq!(
         *opened.borrow(),
-        ["http://www.msftconnecttest.com/connecttest.txt"]
+        ["http://www.msftconnecttest.com/redirect"]
     );
 }
 

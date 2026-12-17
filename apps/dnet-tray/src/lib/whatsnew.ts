@@ -41,9 +41,14 @@ export const RELEASES: readonly Release[] = [
           'When you connect, the methods are tried together and DNet now waits a moment for the others before choosing, so the one that carries the most is picked and not just the one that answered first.',
       },
       {
+        title: 'Sign-in pages work, and clear themselves',
+        body:
+          'Open login page now opens the address Windows itself uses for it. And once the network stops asking you to sign in, DNet connects again within a few seconds instead of waiting for its next try. Found on a college network; checked by tests, not yet there.',
+      },
+      {
         title: 'A Notices page for attacks on the network',
         body:
-          'On a shared Wi-Fi, DNet now watches which device answers for your router. If another one starts answering, Notices says so, with both addresses, and nothing is ever sent to that device. ' +
+          'On a shared Wi-Fi, DNet now watches which device answers for your router and which devices try your computer’s ports. Notices says so, with the addresses, and nothing is ever sent to those devices. ' +
           'Seen working in the lab with a simulated change; not yet on a real network.',
       },
       {

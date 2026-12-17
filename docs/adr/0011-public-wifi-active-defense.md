@@ -63,7 +63,14 @@ real traffic from the network and already refuse private-address destinations â€
 2. **Unsolicited inbound probing of the host while on the network** (port scans, SMB/NetBIOS probes â€” the traffic
    Windows' own public-network firewall profile is supposed to stop, and mostly does; this adds visibility and a
    record, not a new control). Windows Filtering Platform already gives callback-based visibility into blocked
-   connections without a new always-on packet capture.
+   connections without a new always-on packet capture. **Built as T226** (2026-12-14), and measured to work differently
+   from what this paragraph assumed: the engine's event feed does **not** report refused unicast inbound connections by
+   default, nor with the packet-drop audit policy on; it does under its port-scan keyword, which the service adds to the
+   engine's event collection (**an engine-wide option: it adds events only, no rule, no filter, no audit policy**; the last
+   feed that needed it removes it again, and it is re-checked every 30 s because the setting is shared with other software).
+   Those events carry no direction, so they count only when no program owns them. **What it cannot do:** a flood of
+   events can fill the queue (attempts are then counted, logged and let go, so a flood can hide a scan); a forged source
+   address (the router's) produces a notice that names an innocent address; IPv6 is not read.
 3. **Rogue DHCP** (a second DHCP server answering, often paired with #1). Detectable by watching for more than one
    DHCP server reply on the segment within a lease cycle.
 4. **Out of scope for v1, named so it is not silently forgotten:** 802.11 deauth/disassoc frames (needs monitor-mode

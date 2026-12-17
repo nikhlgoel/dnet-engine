@@ -8,6 +8,8 @@
 //! The hub only records. It sends nothing and answers nobody: what a signal names is another device, and the response to
 //! it is local (log, tell the person, block on this computer), never contact (ADR-0011 §2).
 
+use std::collections::HashMap;
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel, SignalLog};
@@ -16,6 +18,9 @@ use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel, Signal
 #[derive(Clone, Default)]
 pub struct SignalHub {
     log: Arc<Mutex<SignalLog>>,
+    /// Addresses the network is known to depend on (the router), by what they are. A notice that names one of them says so: a
+    /// source address can be forged, and the router's is the first one an attacker would forge or a person would not suspect.
+    infrastructure: Arc<Mutex<HashMap<IpAddr, &'static str>>>,
 }
 
 impl SignalHub {
@@ -38,6 +43,23 @@ impl SignalHub {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .raise(kind, level, at_unix_ms, title, facts)
+    }
+
+    /// Replace what is known about the network's own addresses (the router of each adapter).
+    pub fn set_infrastructure(&self, addresses: impl IntoIterator<Item = (IpAddr, &'static str)>) {
+        *self
+            .infrastructure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = addresses.into_iter().collect();
+    }
+
+    /// What `ip` is to the network, if it is one of its own addresses ("your router").
+    pub fn infrastructure_label(&self, ip: IpAddr) -> Option<&'static str> {
+        self.infrastructure
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(&ip)
+            .copied()
     }
 
     /// Every signal kept, newest first.
@@ -103,5 +125,23 @@ mod tests {
             &[],
         );
         assert_eq!(hub.list().len(), 2);
+    }
+
+    #[test]
+    fn the_networks_own_addresses_are_known_by_what_they_are_and_replaced_whole() {
+        let hub = SignalHub::new();
+        let router: IpAddr = "192.168.1.1".parse().unwrap();
+        assert_eq!(hub.infrastructure_label(router), None);
+        hub.set_infrastructure([(router, "your router")]);
+        assert_eq!(
+            hub.clone().infrastructure_label(router),
+            Some("your router")
+        );
+        hub.set_infrastructure([]);
+        assert_eq!(
+            hub.infrastructure_label(router),
+            None,
+            "an adapter that left takes its router with it"
+        );
     }
 }

@@ -24,6 +24,8 @@
     "allow-list-profiles",
     "allow-list-components",
     "allow-list-signals",
+    "allow-get-notice-level",
+    "allow-set-notice-level",
     "allow-set-brutal",
     "allow-list-rules",
     "allow-add-rule",

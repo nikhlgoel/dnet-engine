@@ -490,6 +490,15 @@ export function parseSignals(value: unknown): SignalsView {
   return { supported, signals };
 }
 
+/** How serious a notice must be to pop up as a Windows toast (T223): the tray program keeps the choice and decides. */
+export const NOTICE_LEVELS = ['off', 'critical', 'warning', 'notice'] as const;
+export type NoticeLevel = (typeof NOTICE_LEVELS)[number];
+
+export function parseNoticeLevel(value: unknown): NoticeLevel {
+  const o = obj(value, 'the notice setting');
+  return oneOf(o.level, NOTICE_LEVELS, 'a notice level');
+}
+
 /** Whether the kill switch is on and whether a guard is in the firewall now (T161). */
 export interface GuardView {
   /** False for a service too old to know the question; then nothing else here is claimed. */

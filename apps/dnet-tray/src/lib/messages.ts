@@ -374,6 +374,11 @@ export const en = {
       catLook: 'Look and feel',
       catPrivacy: 'Name lookups',
       catGuard: 'If the connection drops',
+      catNotices: 'Notices',
+      popUp: 'Pop up a Windows notice',
+      popUpHelp: 'When DNet Engine notices something that looks like someone on the network trying your computer, this decides how serious it must be for a notice to appear on your screen. All of them are always on the Notices page.',
+      popUpOptions: { off: 'Never', critical: 'Only serious ones', warning: 'Looks like an attempt, and serious (the default)', notice: 'Anything unusual too' },
+      popUpCould: 'This could not be read or saved, so nothing about it is shown as set.',
       killSwitch: 'Block traffic outside the connection',
       killSwitchOffHelp:
         'Off (the default). If the connection or the service stops, your programs go back to using your ordinary network.',

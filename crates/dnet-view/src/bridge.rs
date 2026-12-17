@@ -132,6 +132,15 @@ impl<L: Link> Bridge<L> {
         }
     }
 
+    /// The notices as typed values, for the tray program's own use (a toast), not the window's view-model. `None` for a service
+    /// too old to know the request or one that cannot be asked; nothing is raised from a reading that could not be made.
+    pub async fn signals_list(&self) -> Option<Vec<dnet_core::security_signal::SecuritySignal>> {
+        match self.link.call(Request::GetSignals).await {
+            Ok(Reply::Done(value)) => dnet_ipc::signals::decode_signals(&value.to_string()).ok(),
+            _ => None,
+        }
+    }
+
     pub async fn profiles(&self) -> Result<Value, String> {
         match self.link.call(Request::ListProfiles).await {
             Err(error) => Err(error.to_string()),

@@ -11,6 +11,7 @@ pub mod catalogue;
 pub mod crash;
 pub mod credential;
 pub mod degraded;
+pub mod dhcp_watch;
 pub mod doh_block;
 pub mod doh_consent;
 pub mod endpoint;

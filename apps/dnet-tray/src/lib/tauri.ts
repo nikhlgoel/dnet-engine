@@ -24,6 +24,7 @@ import { parseVersion } from './whatsnew';
 import {
   parseActivity,
   parseComponents,
+  parseNoticeLevel,
   parseSignals,
   parseEndpoints,
   parseGuard,
@@ -295,6 +296,11 @@ export async function createTauriBridge(): Promise<Bridge> {
       const reply = await call('set_encrypted_dns', { block });
       return reply.ok && typeof reply.consequence === 'string' ? { ok: true as const, consequence: reply.consequence } : reply;
     },
+
+    async noticeLevel() {
+      return parseNoticeLevel(await invoke('get_notice_level'));
+    },
+    setNoticeLevel: (level) => call('set_notice_level', { level }),
 
     async guard() {
       return parseGuard(await invoke('get_guard'));

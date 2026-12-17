@@ -2,9 +2,9 @@
 name = "dnet-tray"
 version = "0.2.2"
 edition = "2021"
-# Tauri 2.12 requires Rust 1.90 (checked 2026-10-24 with `cargo +1.88.0 check`), so the shell's minimum is higher than the
+# Tauri 2.13 requires Rust 1.92 (it needs it for the notification plugin; Tauri 2.12 needed 1.90), so the shell's minimum is higher than the
 # workspace's 1.88. It is detached, so this does not raise the engine's own MSRV; CI builds it on stable.
-rust-version = "1.90"
+rust-version = "1.92"
 license = "GPL-3.0-or-later"
 repository = "https://github.com/nikhlgoel/dnet-engine"
 authors = ["DNet Engine contributors"]
@@ -20,9 +20,11 @@ publish = false
 dnet-ipc = { path = "../../../crates/dnet-ipc" }
 dnet-view = { path = "../../../crates/dnet-view" }
 serde_json = "1"
-# `tray-icon` is the native tray (ADR-0007 R1); `image-png` reads the tray's state pictures (`tray_icon`). No plugin is used:
-# the capability list is the minimum (build.rs).
+# `tray-icon` is the native tray (ADR-0007 R1); `image-png` reads the tray's state pictures (`tray_icon`). One plugin,
+# `tauri-plugin-notification`, used from Rust only to show a notice as a Windows toast (ADR-0012); the web view is given no
+# permission for it, so the capability list stays the minimum (build.rs).
 tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-notification = "2"
 # `net` is for the named pipe that keeps one tray per person (`single`).
 tokio = { version = "1", default-features = false, features = ["time", "sync", "macros", "net"] }
 
