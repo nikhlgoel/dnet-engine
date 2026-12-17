@@ -114,6 +114,16 @@ pub struct NoticeWatch {
     by_kind: HashMap<SignalKind, (u64, SignalLevel)>,
     /// Notices held back by the cooldown since the last toast, counted in the next one.
     held_back: usize,
+    /// What was true just before the last toast was decided, so a toast that could not be shown can be taken back.
+    undo: Option<Box<Undo>>,
+}
+
+#[derive(Debug)]
+struct Undo {
+    known: HashMap<(u64, u64), SignalLevel>,
+    by_kind: HashMap<SignalKind, (u64, SignalLevel)>,
+    held_back: usize,
+    last_toast_ms: Option<u64>,
 }
 
 fn rank(level: SignalLevel) -> u8 {
@@ -128,6 +138,17 @@ fn rank(level: SignalLevel) -> u8 {
 impl NoticeWatch {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// The toast just returned could not be shown: take it back, so the same notices are due again at the next reading instead of
+    /// being lost (a Critical notice must not vanish because notifications were blocked for a moment).
+    pub fn undo_last(&mut self) {
+        if let Some(before) = self.undo.take() {
+            self.known = before.known;
+            self.by_kind = before.by_kind;
+            self.held_back = before.held_back;
+            self.last_toast_ms = before.last_toast_ms;
+        }
     }
 
     /// Apply one reading of the service's signals taken at `now_ms`. `Some` when a toast is due.
@@ -203,6 +224,12 @@ impl NoticeWatch {
                 .then(b.last_at_unix_ms.cmp(&a.last_at_unix_ms))
         });
         let lead = due[0];
+        self.undo = Some(Box::new(Undo {
+            known: self.known.clone(),
+            by_kind: self.by_kind.clone(),
+            held_back: self.held_back,
+            last_toast_ms: self.last_toast_ms,
+        }));
         let more = due.len() - 1 + std::mem::take(&mut self.held_back);
         for s in &due {
             self.known.insert((s.id, s.first_at_unix_ms), s.level);
@@ -482,5 +509,29 @@ mod tests {
         // After the cooldown a new one of the same level toasts.
         let later = [sig(4, 800_000, SignalLevel::Critical, "d")];
         assert!(w.due(&later, Choice::Notice, 800_000 + 1).is_some());
+    }
+
+    #[test]
+    fn a_toast_that_could_not_be_shown_is_due_again() {
+        let mut w = NoticeWatch::new();
+        w.due(&[], Choice::Notice, 0);
+        let s = sig(1, 5_000, SignalLevel::Critical, "serious");
+        assert!(w
+            .due(std::slice::from_ref(&s), Choice::Notice, 6_000)
+            .is_some());
+        w.undo_last();
+        assert!(
+            w.due(std::slice::from_ref(&s), Choice::Notice, 7_000)
+                .is_some(),
+            "still due: nothing was shown"
+        );
+        // Once it is shown (no undo) it is not due again.
+        assert_eq!(
+            w.due(std::slice::from_ref(&s), Choice::Notice, 99_000),
+            None
+        );
+        // An undo with nothing to undo changes nothing.
+        w.undo_last();
+        w.undo_last();
     }
 }

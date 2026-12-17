@@ -35,5 +35,22 @@
       "title": "A device on this network tried several ports on this computer"
     }
   ],
-  "supported": true
+  "supported": true,
+  "watchers": [
+    {
+      "note": "",
+      "state": "Running",
+      "watcher": "Router"
+    },
+    {
+      "note": "",
+      "state": "Running",
+      "watcher": "Dhcp"
+    },
+    {
+      "note": "the firewall would not report attempts at closed ports: most of a scan will go unseen",
+      "state": "Degraded",
+      "watcher": "Probes"
+    }
+  ]
 }

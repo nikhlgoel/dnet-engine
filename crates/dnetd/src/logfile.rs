@@ -259,6 +259,15 @@ fn read_end(path: &Path) -> io::Result<Option<String>> {
         const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
         options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
+    // Off Windows (a test and development build; the service runs only on Windows) a link is refused by a look at the name first:
+    // the opened handle has already followed it, and there is no portable "open the link itself" in the standard library.
+    #[cfg(not(windows))]
+    if fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink()) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "the log is not an ordinary file",
+        ));
+    }
     let mut file = match options.open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),

@@ -146,6 +146,12 @@ describe('the waiting changes', () => {
   it('what was noticed parses, newest first, with every detail kept as text', () => {
     const view = parseSignals(read('signals'));
     expect(view.supported).toBe(true);
+    expect(view.watchers.map((w) => [w.watcher, w.state])).toEqual([
+      ['Router', 'Running'],
+      ['Dhcp', 'Running'],
+      ['Probes', 'Degraded'],
+    ]);
+    expect(view.watchers[2]!.note).toContain('most of a scan will go unseen');
     expect(view.signals.map((s) => [s.id, s.kind, s.level, s.count])).toEqual([
       [4, 'GatewayImpersonation', 'Critical', 3],
       [2, 'InboundProbe', 'Notice', 1],
@@ -158,7 +164,7 @@ describe('the waiting changes', () => {
 
   it('a service too old to report notices is never shown as having noticed nothing', () => {
     const view = parseSignals(read('signals-unsupported'));
-    expect(view).toEqual({ supported: false, signals: [] });
+    expect(view).toEqual({ supported: false, signals: [], watchers: [] });
   });
 
   it('notices that are not believable are refused, and what they said is not repeated', () => {
@@ -169,6 +175,9 @@ describe('the waiting changes', () => {
       null,
       {},
       { supported: true, signals: 'SENTINEL' },
+      { supported: true, signals: [], watchers: [{ watcher: 'Router', state: 'Stopped', note: '' }] },
+      { supported: true, signals: [], watchers: [{ watcher: 'Nope', state: 'Running', note: '' }] },
+      { supported: false, signals: [], watchers: [{ watcher: 'Router', state: 'Running', note: '' }] },
       { supported: true, signals: [{ ...first, kind: 'SENTINEL' }] },
       { supported: true, signals: [{ ...first, level: 'SENTINEL' }] },
       { supported: true, signals: [second, first] },

@@ -156,9 +156,11 @@ pub fn components_unsupported() -> Value {
 /// `GetSignals` as the window's notifications (T222). The reply was read by the strict decoder of `dnet-ipc`
 /// (unknown kinds and levels, out-of-order ids, over-long text refused; hostile characters already removed), so this only
 /// chooses names. Words are passed whole: a title and its details are the product's own account of what it saw.
-pub fn signals(list: &[dnet_core::security_signal::SecuritySignal]) -> Value {
-    use dnet_core::security_signal::{SignalKind, SignalLevel};
-    let items: Vec<Value> = list
+pub fn signals(reply: &dnet_ipc::signals::SignalsReply) -> Value {
+    use dnet_core::security_signal::{SignalKind, SignalLevel, Watcher};
+    use dnet_ipc::signals::HealthState;
+    let items: Vec<Value> = reply
+        .signals
         .iter()
         .map(|s| {
             json!({
@@ -182,12 +184,33 @@ pub fn signals(list: &[dnet_core::security_signal::SecuritySignal]) -> Value {
             })
         })
         .collect();
-    json!({ "supported": true, "signals": items })
+    // What each watcher can see: a page that says "nothing noticed" is only worth reading beside this.
+    let watchers: Vec<Value> = reply
+        .watchers
+        .iter()
+        .map(|w| {
+            json!({
+                "watcher": match w.watcher {
+                    Watcher::Router => "Router",
+                    Watcher::Dhcp => "Dhcp",
+                    Watcher::Probes => "Probes",
+                },
+                "state": match w.state {
+                    HealthState::Starting => "Starting",
+                    HealthState::Running => "Running",
+                    HealthState::Degraded => "Degraded",
+                    HealthState::Stopped => "Stopped",
+                },
+                "note": w.note,
+            })
+        })
+        .collect();
+    json!({ "supported": true, "signals": items, "watchers": watchers })
 }
 
 /// What the window is shown when the service is too old to know `GetSignals`: not "nothing noticed".
 pub fn signals_unsupported() -> Value {
-    json!({ "supported": false, "signals": [] })
+    json!({ "supported": false, "signals": [], "watchers": [] })
 }
 
 /// `ListRules` as the window's list, with the encrypted-name setting that rides along with it.

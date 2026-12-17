@@ -88,3 +88,14 @@ describe('the choice of which notices pop up as a Windows notice', () => {
     await waitFor(async () => expect(await mock.noticeLevel()).toBe('off'));
   });
 });
+
+describe('a watcher that cannot see', () => {
+  it('is said before "nothing noticed", and "nothing noticed" is not claimed as all clear', async () => {
+    mount({ blindWatcher: true });
+    await screen.findByRole('switch');
+    await fireEvent.click(bell());
+    expect(await screen.findByText(/Connection attempts the firewall refused: watching only in part \(most of a scan will go unseen\)/)).toBeTruthy();
+    expect(screen.getByText(/does not mean nothing happened/i)).toBeTruthy();
+    expect(screen.queryByText('Nothing suspicious has been noticed on this network.')).toBeNull();
+  });
+});

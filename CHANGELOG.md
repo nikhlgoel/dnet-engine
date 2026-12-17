@@ -39,6 +39,22 @@ release waits for them.
 - **And a change of the device handing out addresses** on the same Wi-Fi, as a Notice. The weakest of the three: a failover
   pair looks the same, and it cannot see a rogue server that answered first.
 
+### Adding a friend takes one step, not ten
+
+- **"Add a friend's device" no longer needs a terminal.** Paste your friend's request, choose the key file you log in to your server with, and click one button: DNet Engine logs in to your server over `ssh` (the one on your computer), adds your friend, and gives you the invite to send back, after the one Windows approval it always asked. Your friend's key still never leaves their computer, and yours never leaves yours. The old way, with the commands to paste yourself, is still there under "I would rather do it by hand". Tested against a real server; see `docs/adr/0013-add-a-friend-over-ssh.md` for what it does and does not guard against.
+
+### Remote tools (Parsec) on a restrictive network
+
+- **New servers listen on port 443** (TCP and UDP), the one port a network that allows only web traffic lets out; they used to use
+  8443 and 44443, which such a network blocks. Existing servers keep their old ports and now also answer on 443.
+- **The server's exit now accepts a stranger's packet** for the ports a connection uses (a "full cone" exit), which is what lets a
+  friend on a strict mobile network reach you for a direct Parsec link. Turn off with `open_exit` in the server plan.
+- **The server setup checks itself before it hands you the result:** it confirms that each carrier is listening where the result says, that the friend-reachable exit is open, and that the site the TCP method imitates answers from the server, and stops with a plain message if not. New servers imitate a large, well-known site by default.
+- **`docs/parsec-and-restricted-networks.md`** says why Parsec fails on such a network, who needs DNet Engine (only the person on the
+  restricted network, when the other side's network is not strict; both is the most reliable), and the three rules the cloud
+  provider's own firewall still needs (TCP 443, UDP 443, UDP 32768-60999). **Until those are added, none of it works from the
+  internet**, and nothing was tried on a college network.
+
 ### Sign-in pages: the right address, and no waiting after you have signed in
 
 - **"Open login page" now opens the address Windows itself uses** (`www.msftconnecttest.com/redirect`), which a sign-in page of the

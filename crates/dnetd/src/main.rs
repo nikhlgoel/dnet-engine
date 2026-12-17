@@ -79,12 +79,14 @@ mod feed_trial;
 // Asks the network whether a captive portal is in the way (T077); used by the real effects.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod listener;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod logfile;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod portal_probe;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod portal_recheck;
 mod probe_signal;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod resume;

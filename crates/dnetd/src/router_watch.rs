@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 
 use dnet_core::dhcp_watch::{DhcpWatch, Reading as DhcpReading};
 use dnet_core::gateway_watch::{GatewayWatch, Reading};
-use dnet_core::security_signal::SignalKind;
+use dnet_core::security_signal::{Health, SignalKind, Watcher};
 
 use crate::signal_hub::SignalHub;
 
@@ -33,10 +33,10 @@ pub trait RouterSource: Send + Sync + 'static {
     /// makes a read fail would wipe what is remembered (silence is not a change).
     fn readings(&self) -> Option<Vec<Reading>>;
 
-    /// One reading per adapter of the server its lease came from (T225). Empty when it cannot be read: like the routers, no
-    /// reading changes nothing.
-    fn dhcp(&self) -> Vec<DhcpReading> {
-        Vec::new()
+    /// One reading per adapter of the server its lease came from (T225). `None` when it cannot be read: like the routers, that is
+    /// not "no adapters" and changes nothing (an empty list would make the watch forget every server it remembers).
+    fn dhcp(&self) -> Option<Vec<DhcpReading>> {
+        Some(Vec::new())
     }
 }
 
@@ -92,6 +92,8 @@ impl RouterWatcher {
     }
 }
 
+/// How many ticks in a row a read may still be out before the watch says it has stopped, not that it is slow.
+const STUCK_TICKS: u32 = 3;
 /// How long one reading of the system may take before it counts as not read.
 const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -129,21 +131,69 @@ pub async fn run<S: RouterSource>(
     let mut watcher = RouterWatcher::new(hub);
     let mut tick = tokio::time::interval(every);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let health = watcher.hub.clone();
+    health.set_health(Watcher::Router, Health::Starting);
+    health.set_health(Watcher::Dhcp, Health::Starting);
+    // A read of the system that never returns keeps its thread: another is not started on top of it every tick (each would be
+    // one more stuck thread, and the pool they come from is the service's own). The tick that finds the last one still out
+    // says so and waits; after a few it says plainly that nothing is being watched.
+    let in_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let mut failing = false;
+    let mut stuck: u32 = 0;
     loop {
         tick.tick().await;
         if !alive() {
             return;
         }
+        if in_flight.load(std::sync::atomic::Ordering::SeqCst) {
+            stuck += 1;
+            let state = if stuck >= STUCK_TICKS {
+                Health::Stopped("reading the network has not returned: nothing is being watched")
+            } else {
+                Health::Degraded("reading the network is taking too long")
+            };
+            health.set_health(Watcher::Router, state);
+            health.set_health(Watcher::Dhcp, state);
+            if !failing {
+                tracing::warn!("a read of the neighbour table has not returned; waiting for it");
+                failing = true;
+            }
+            continue;
+        }
+        stuck = 0;
         let reader = Arc::clone(&source);
+        let flag = Arc::clone(&in_flight);
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
         // The system call blocks: it does not belong on the async threads, and it does not get to stop the watch if it hangs.
         let read = tokio::time::timeout(
             READ_TIMEOUT,
-            tokio::task::spawn_blocking(move || reader.readings().map(|r| (r, reader.dhcp()))),
+            tokio::task::spawn_blocking(move || {
+                // Cleared however this ends, a panic included: a flag left set would make every later tick wait for a read that
+                // is never coming, and the watch would be dead with a wrong reason.
+                struct Clear(Arc<std::sync::atomic::AtomicBool>);
+                impl Drop for Clear {
+                    fn drop(&mut self) {
+                        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                let _clear = Clear(flag);
+                reader.readings().map(|r| (r, reader.dhcp()))
+            }),
         )
         .await;
         let Some((readings, dhcp)) = read.ok().and_then(Result::ok).flatten() else {
-            // Said once, not every five seconds, and without a word of what the network held.
+            // Neither was read this time, so neither is claimed to be running. Said once in the log, without a word of what the
+            // network held.
+            health.set_health(
+                Watcher::Router,
+                Health::Degraded("the router's hardware address cannot be read right now"),
+            );
+            health.set_health(
+                Watcher::Dhcp,
+                Health::Degraded(
+                    "the device that handed out this address cannot be read right now",
+                ),
+            );
             if !failing {
                 tracing::warn!("the neighbour table could not be read; the router is not being watched until it can");
                 failing = true;
@@ -154,11 +204,24 @@ pub async fn run<S: RouterSource>(
             tracing::info!("the neighbour table can be read again");
             failing = false;
         }
+        health.set_health(Watcher::Router, Health::Running);
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         watcher.step(&readings, Instant::now(), now_ms);
-        watcher.step_dhcp(&dhcp, now_ms);
+        // An unreadable DHCP answer changes nothing and says so, rather than wiping what is remembered.
+        match dhcp {
+            Some(dhcp) => {
+                watcher.step_dhcp(&dhcp, now_ms);
+                health.set_health(Watcher::Dhcp, Health::Running);
+            }
+            None => health.set_health(
+                Watcher::Dhcp,
+                Health::Degraded(
+                    "the device that handed out this address cannot be read right now",
+                ),
+            ),
+        }
     }
 }
 
@@ -182,8 +245,8 @@ pub struct WindowsRouterSource;
 
 #[cfg(windows)]
 impl RouterSource for WindowsRouterSource {
-    fn dhcp(&self) -> Vec<DhcpReading> {
-        Self::dhcp_readings().unwrap_or_default()
+    fn dhcp(&self) -> Option<Vec<DhcpReading>> {
+        Self::dhcp_readings()
     }
 
     fn readings(&self) -> Option<Vec<Reading>> {

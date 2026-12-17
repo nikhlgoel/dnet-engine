@@ -20,6 +20,8 @@
     "allow-accept-invite",
     "allow-prepare-device",
     "allow-finish-device",
+    "allow-add-device-over-ssh",
+    "allow-list-ssh-keys",
     "allow-set-endpoint-enabled",
     "allow-list-profiles",
     "allow-list-components",

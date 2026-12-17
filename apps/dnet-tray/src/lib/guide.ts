@@ -112,18 +112,18 @@ const WORDING =
 
 const OPEN_PORTS: Step = {
   id: 'ports',
-  title: 'Open three ports',
+  title: 'Open the ports',
   action: 'ports',
   do: [
-    'A port is a door into your server. The program needs exactly these three open, and nothing else.',
+    'A port is a door into your server. The program needs exactly the ports in the table open, and nothing else.',
     'In your provider’s page for the server, find its network firewall rules (the rules for traffic coming in).',
-    'Add one rule for each row below: where from is everywhere, the protocol and port are as listed.',
-    'Each of these three only works for someone who holds your secret keys, which is why they can be open to everywhere. Opening anything else is not safe.',
+    'Add one rule for each row below: where from is everywhere, the protocol and port are as listed. A row with two numbers is a range: the first and the last port.',
+    'The first three rows only work for someone who holds your secret keys, which is why they can be open to everywhere. The range row is different: it is what lets a friend’s program, such as a remote desktop, reach you through this server, so anyone can send a packet to it, but only a connection that is open answers. Opening anything else is not safe.',
     'Leave the ssh rule (port 22) that your provider made for you, so you can still log in. Do not open any other port, and do not turn on IPv6 for this server.',
   ],
-  see: 'Three new rules in the list, one for each row, next to the ssh rule that was already there.',
+  see: 'New rules in the list, one for each row, next to the ssh rule that was already there.',
   stuck: [
-    'If the provider has a second place with firewall rules for the server itself, add the same three there too.',
+    'If the provider has a second place with firewall rules for the server itself, add the same rules there too.',
     WORDING,
   ],
 };
@@ -299,8 +299,13 @@ export interface PortRow {
 }
 
 /** The rule table the person copies into their provider's firewall. */
-export function portRows(ports: { protocol: string; port: number }[]): PortRow[] {
-  return ports.map((p) => ({ protocol: p.protocol.toUpperCase(), port: String(p.port), source: '0.0.0.0/0' }));
+export function portRows(ports: { protocol: string; port: number; lastPort?: number }[]): PortRow[] {
+  return ports.map((p) => ({
+    protocol: p.protocol.toUpperCase(),
+    // A range is written the way every provider's form takes it: first-last.
+    port: p.lastPort === undefined ? String(p.port) : `${p.port}-${p.lastPort}`,
+    source: '0.0.0.0/0',
+  }));
 }
 
 const END_OF_PASTE = 'DNET_SETUP_EOF';

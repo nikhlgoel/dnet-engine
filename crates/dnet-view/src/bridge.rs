@@ -127,17 +127,23 @@ impl<L: Link> Bridge<L> {
             }
             Ok(Reply::Refused(refusal)) => Err(refusal_text(&refusal.detail)),
             Ok(Reply::Done(value)) => dnet_ipc::signals::decode_signals(&value.to_string())
-                .map(|list| lists::signals(&list))
+                .map(|reply| lists::signals(&reply))
                 .map_err(|_| "The service's list of notices was not what was expected.".to_owned()),
         }
     }
 
-    /// The notices as typed values, for the tray program's own use (a toast), not the window's view-model. `None` for a service
-    /// too old to know the request or one that cannot be asked; nothing is raised from a reading that could not be made.
-    pub async fn signals_list(&self) -> Option<Vec<dnet_core::security_signal::SecuritySignal>> {
+    /// The notices as typed values, for the tray program's own use (a toast), not the window's view-model. An error says why
+    /// nothing could be read (the service cannot be asked, is too old, or sent something this program refuses), so the caller can
+    /// say so once instead of showing nothing and seeming to have none; nothing is raised from a reading that could not be made.
+    pub async fn signals_list(
+        &self,
+    ) -> Result<Vec<dnet_core::security_signal::SecuritySignal>, String> {
         match self.link.call(Request::GetSignals).await {
-            Ok(Reply::Done(value)) => dnet_ipc::signals::decode_signals(&value.to_string()).ok(),
-            _ => None,
+            Err(error) => Err(error.to_string()),
+            Ok(Reply::Refused(refusal)) => Err(refusal_text(&refusal.detail)),
+            Ok(Reply::Done(value)) => dnet_ipc::signals::decode_signals(&value.to_string())
+                .map(|reply| reply.signals)
+                .map_err(|_| "the service's list of notices was not what was expected".to_owned()),
         }
     }
 
@@ -264,7 +270,10 @@ impl<L: Link> Bridge<L> {
                 "arch": prepared.arch.as_str(),
                 "script": prepared.script,
                 "ports": prepared.ports.iter()
-                    .map(|p| json!({ "protocol": p.protocol, "port": p.port }))
+                    .map(|p| match p.last_port {
+                        Some(last) => json!({ "protocol": p.protocol, "port": p.port, "lastPort": last }),
+                        None => json!({ "protocol": p.protocol, "port": p.port }),
+                    })
                     .collect::<Vec<_>>(),
                 "validForMinutes": prepared.valid_for_s / 60,
             }))

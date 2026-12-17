@@ -30,7 +30,13 @@ fn plan() -> BootstrapPlan {
             amneziawg: pin("amneziawg-go", 'b'),
             arch: ServerArch::Amd64,
         },
-        ports: Ports::default(),
+        // The ports the sample reports below carry (not the defaults, which a test of the defaults checks on its own).
+        ports: Ports {
+            amneziawg_udp: 51820,
+            hysteria2_udp: 44443,
+            reality_tcp: 8443,
+            open_exit: true,
+        },
         awg_client_public_hex: "c".repeat(64),
         obfuscation: ObfuscationParams {
             jc: 4,
@@ -951,21 +957,109 @@ fn obfuscation_headers_that_overlap_are_refused() {
 #[test]
 fn the_firewall_rules_follow_the_ports() {
     let rules = Ports::default().rules();
-    assert_eq!(rules.len(), 3);
+    assert_eq!(rules.len(), 4, "the three ports and the exit's range");
+    let single = |protocol, port| PortRule {
+        protocol,
+        port,
+        last_port: None,
+    };
+    assert_eq!(rules[0], single(Protocol::Udp, 51820));
+    assert_eq!(rules[1], single(Protocol::Udp, 443));
+    assert_eq!(rules[2], single(Protocol::Tcp, 443));
     assert_eq!(
-        rules[0],
+        rules[3],
         PortRule {
             protocol: Protocol::Udp,
-            port: 51820
+            port: 32768,
+            last_port: Some(60999)
         }
     );
+    // A server that should be as closed as a strict router opens no range.
+    let closed = Ports {
+        open_exit: false,
+        ..Ports::default()
+    };
+    assert_eq!(closed.rules().len(), 3);
+}
+
+/// A network that lets out only 80 and 443 (a college, an office) blocks 8443 and 44443: the carriers a server is made with are
+/// on 443, the one number such a network lets out (T231).
+#[test]
+fn a_server_is_made_with_both_carriers_on_443() {
+    let ports = Ports::default();
+    assert_eq!((ports.reality_tcp, ports.hysteria2_udp), (443, 443));
+    assert!(
+        ports.open_exit,
+        "friends' programs can reach a person on it"
+    );
+}
+
+/// The script opens the exit's UDP range for a friend's program to reach a person on the server, from outside only (never from
+/// the tunnel's own side, never from the machine), and only when asked.
+#[test]
+fn the_script_opens_the_exit_range_only_when_asked_and_never_from_the_tunnel_side() {
+    let open = script(&plan()).unwrap();
+    assert!(open.contains("if [ \"1\" = \"1\" ]; then"));
+    assert!(open.contains("! -i awg0 -p udp --dport 32768:60999 -j ACCEPT"));
+    assert!(
+        !open.contains("! -i lo ! -i awg0"),
+        "iptables takes one -i per rule: the real one refused the first version"
+    );
+    let closed = script(&BootstrapPlan {
+        ports: Ports {
+            open_exit: false,
+            ..Ports::default()
+        },
+        ..plan()
+    })
+    .unwrap();
+    assert!(closed.contains("if [ \"0\" = \"1\" ]; then"));
+    assert!(!closed.contains("@@"));
+}
+
+/// T231: the server checks itself before it prints a report, so a person never has to ask by hand whether it is listening where
+/// the report says. The checks come after the services are up and before the report, speak on the error stream, stop with their own
+/// code, and ask about the plan's own ports (never a fixed number).
+#[test]
+fn the_script_checks_its_own_result_before_it_prints_the_report() {
+    let text = script(&plan()).unwrap();
+    let checks = text
+        .find("the server checks itself")
+        .expect("the self-check is there");
+    let started = text
+        .find("systemctl enable --now dnet-net.service")
+        .expect("the services are started");
+    let report = text.find("DNET-BOOTSTRAP-REPORT").unwrap();
+    assert!(
+        started < checks && checks < report,
+        "services, then checks, then the report"
+    );
+
+    let section = &text[checks..report];
+    for listener in ["listening t 8443", "listening u 44443", "listening u 51820"] {
+        assert!(section.contains(listener), "{listener}");
+    }
     assert_eq!(
-        rules[2],
-        PortRule {
-            protocol: Protocol::Tcp,
-            port: 8443
-        }
+        section.matches("exit 7").count(),
+        4,
+        "each check that can fail names itself and stops"
     );
+    assert!(section.contains("iptables -C INPUT ! -i awg0 -p udp --dport 32768:60999 -j ACCEPT"));
+    assert!(
+        section.contains("-tls1_3 -alpn h2"),
+        "the imitated site is asked for TLS 1.3 and HTTP/2"
+    );
+    assert!(
+        section.contains("WARNING: this server could not reach www.example.com"),
+        "an unreachable imitated site warns, naming it"
+    );
+    // Every message goes to the error stream: the report stays the one line the client reads on the output.
+    for line in section.lines().filter(|l| l.contains("echo \"")) {
+        assert!(line.contains(">&2"), "{line}");
+    }
+    // The warning is a warning: the only `exit` in the checks is the code 7, never one for the imitated site.
+    assert!(!section.contains("exit 1"));
+    assert!(!text.contains("@@"));
 }
 
 // ------------------------------------------------------------------ the report
@@ -1947,8 +2041,9 @@ fn the_core_that_faces_the_internet_runs_as_an_account_with_no_privilege() {
         "ProtectHome=yes",
         "PrivateTmp=yes",
         "PrivateDevices=yes",
-        "CapabilityBoundingSet=\n",
-        "AmbientCapabilities=\n",
+        // The one capability, for port 443 (T231), and nothing else.
+        "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\n",
+        "AmbientCapabilities=CAP_NET_BIND_SERVICE\n",
         // AF_NETLINK: the session in the core watches routes through it; without it the core does not start (T200).
         "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
         "RestrictNamespaces=yes",

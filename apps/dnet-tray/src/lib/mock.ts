@@ -177,6 +177,8 @@ export interface MockOptions {
   noSignals?: boolean;
   /** Start with a couple of notices, as a design preview of what an attack on the network looks like. */
   withNotices?: boolean;
+  /** Start with one watcher unable to see (the firewall would not report attempts at closed ports), as a design preview. */
+  blindWatcher?: boolean;
   /** The kill switch's starting point (T161). `supported: false` pretends the service is too old to know it. */
   guard?: Partial<GuardView>;
   /** Pretend this build has no list of server downloads, so setting a server up is unavailable. */
@@ -184,6 +186,8 @@ export interface MockOptions {
   /** Hold a new server until it is approved, as the installed service does (T160). Off by default here, so the
    * rest of the window can be developed without approving each server first. */
   holdChanges?: boolean;
+  /** The server refuses the owner's key when a friend is added over ssh (T233). */
+  sshFails?: boolean;
 }
 
 export interface MockController extends Bridge {
@@ -215,6 +219,17 @@ export function createMockBridge(options: MockOptions = {}): MockController {
   ];
   let dns: EncryptedDnsSetting = { block: true, needsDisclosure: options.disclosed !== true };
   let noticeLevel: NoticeLevel = 'warning';
+  const ALL_RUNNING = options.blindWatcher === true
+    ? [
+        { watcher: 'Router', state: 'Running', note: '' },
+        { watcher: 'Dhcp', state: 'Running', note: '' },
+        { watcher: 'Probes', state: 'Degraded', note: 'most of a scan will go unseen' },
+      ]
+    : [
+    { watcher: 'Router', state: 'Running', note: '' },
+    { watcher: 'Dhcp', state: 'Running', note: '' },
+    { watcher: 'Probes', state: 'Running', note: '' },
+  ];
   let guardState: GuardView =
     options.guard?.supported === false
       ? { supported: false, killSwitch: false, guardIn: null }
@@ -350,8 +365,9 @@ export function createMockBridge(options: MockOptions = {}): MockController {
           script: `#!/bin/sh\n# mock setup script for ${arch}\necho "DNET-BOOTSTRAP-REPORT {}"\n`,
           ports: [
             { protocol: 'udp', port: 51820 },
-            { protocol: 'udp', port: 44443 },
-            { protocol: 'tcp', port: 8443 },
+            { protocol: 'udp', port: 443 },
+            { protocol: 'tcp', port: 443 },
+            { protocol: 'udp', port: 32768, lastPort: 60999 },
           ],
           validForMinutes: 360,
         },
@@ -403,6 +419,17 @@ export function createMockBridge(options: MockOptions = {}): MockController {
         ok: true,
         prepared: { name, script: `#!/bin/sh\n# mock script: add ${name}\necho "DNET-DEVICE-REPORT {}"\n`, validForMinutes: 360 },
       };
+    },
+    async addDeviceOverSsh(endpoint, request, user, key) {
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$/.test(user)) return refuse('that is not a user name');
+      if (!/^[A-Za-z]:\\|^\//.test(key)) return refuse('give the full path of the key file');
+      if (options.sshFails === true) return refuse('the server did not accept that key for the user "' + user + '"');
+      const prepared = await this.prepareDevice(endpoint, request);
+      if (!prepared.ok) return prepared;
+      return { ok: true, report: 'DNET-DEVICE-REPORT {}' };
+    },
+    async sshKeys() {
+      return ['C:\\Users\\me\\.ssh\\id_ed25519', 'C:\\Users\\me\\Downloads\\ssh-key-2026.key'];
     },
     async finishDevice(endpoint, request, report) {
       const name = /"name":"([^"]{1,32})"/.exec(request)?.[1] ?? '';
@@ -458,10 +485,11 @@ export function createMockBridge(options: MockOptions = {}): MockController {
     },
 
     async signals(): Promise<SignalsView> {
-      if (options.noSignals === true) return parseSignals({ supported: false, signals: [] });
-      if (options.withNotices !== true) return parseSignals({ supported: true, signals: [] });
+      if (options.noSignals === true) return parseSignals({ supported: false, signals: [], watchers: [] });
+      if (options.withNotices !== true) return parseSignals({ supported: true, signals: [], watchers: ALL_RUNNING });
       return parseSignals({
         supported: true,
+        watchers: ALL_RUNNING,
         signals: [
           {
             id: 2,

@@ -174,15 +174,29 @@ pub struct Ports {
     pub amneziawg_udp: u16,
     pub hysteria2_udp: u16,
     pub reality_tcp: u16,
+    /// Let the people who use this server be reached by a friend's program (a remote desktop, a game, a call) as a home router
+    /// that is not strict about it would: the server accepts UDP from anywhere on the ports its exit uses, so a friend on a mobile
+    /// network whose carrier is strict (it only lets a program be reached by an address it has spoken to) can still reach a
+    /// person who is on this server. Costs: any stranger can send a packet to a port of someone's live connection, as with any
+    /// such router; only a connection that is open answers. On by default; off for a server that should be as closed as a
+    /// strict router. The cloud's own firewall must allow the range too: [`UDP_EXIT_RANGE`].
+    pub open_exit: bool,
 }
 
+/// The ports the server's exit uses for a person's UDP (the kernel's own range for programs' sockets). Opened in the cloud's firewall
+/// and, with the exit open, in the machine's.
+pub const UDP_EXIT_RANGE: (u16, u16) = (32768, 60999);
+
 impl Default for Ports {
-    /// The ports the harness endpoint and the client's tests use.
+    /// The ports a server is made with: the two carriers on 443, the one number a restrictive network (a college, an office) lets
+    /// out: TCP 443 for the method that looks like an ordinary secure site, UDP 443 for the one that looks like QUIC. 8443 and 44443
+    /// were the harness's, and a network that lets only 80 and 443 out blocks both: found in review, 2026-12-17 (T231).
     fn default() -> Self {
         Self {
             amneziawg_udp: 51820,
-            hysteria2_udp: 44443,
-            reality_tcp: 8443,
+            hysteria2_udp: 443,
+            reality_tcp: 443,
+            open_exit: true,
         }
     }
 }
@@ -190,20 +204,24 @@ impl Default for Ports {
 impl Ports {
     /// The firewall rules the provider opens for these ports.
     pub fn rules(&self) -> Vec<PortRule> {
-        vec![
-            PortRule {
+        let single = |protocol, port| PortRule {
+            protocol,
+            port,
+            last_port: None,
+        };
+        let mut rules = vec![
+            single(Protocol::Udp, self.amneziawg_udp),
+            single(Protocol::Udp, self.hysteria2_udp),
+            single(Protocol::Tcp, self.reality_tcp),
+        ];
+        if self.open_exit {
+            rules.push(PortRule {
                 protocol: Protocol::Udp,
-                port: self.amneziawg_udp,
-            },
-            PortRule {
-                protocol: Protocol::Udp,
-                port: self.hysteria2_udp,
-            },
-            PortRule {
-                protocol: Protocol::Tcp,
-                port: self.reality_tcp,
-            },
-        ]
+                port: UDP_EXIT_RANGE.0,
+                last_port: Some(UDP_EXIT_RANGE.1),
+            });
+        }
+        rules
     }
 }
 
@@ -715,6 +733,15 @@ if command -v iptables >/dev/null 2>&1; then
   allow udp @@AWG_PORT@@
   allow udp @@HY2_PORT@@
   allow tcp @@REALITY_PORT@@
+  # A friend's program (a remote desktop, a call) can reach a person on this server only if the exit accepts what a stranger
+  # sends to the port the person's connection uses, as a home router that is not strict would. With this off, only the address a
+  # connection has already spoken to can answer it, and a friend on a mobile network whose carrier is strict cannot get through.
+  # Never from the tunnel's own side (a device in the tunnel must not reach the server's sockets this way: iptables takes one
+  # `-i` per rule, so the machine's own loopback is let through too, which is harmless); and only what an open connection's socket
+  # is there to receive.
+  if [ "@@OPEN_EXIT@@" = "1" ]; then
+    iptables -C INPUT ! -i awg0 -p udp --dport @@EXIT_FIRST@@:@@EXIT_LAST@@ -j ACCEPT 2>/dev/null       || iptables -I INPUT 1 ! -i awg0 -p udp --dport @@EXIT_FIRST@@:@@EXIT_LAST@@ -j ACCEPT
+  fi
   IFACE=$(ip -4 route show default | awk '{print $5; exit}')
   if [ -n "$IFACE" ]; then
     iptables -t nat -C POSTROUTING -s @@TUN_SERVER@@/@@TUN_PREFIX@@ -o "$IFACE" -j MASQUERADE 2>/dev/null \
@@ -1031,7 +1058,7 @@ Requires=dnet-net.service
 [Service]
 # The part of the server that faces the internet and parses what strangers send. It binds ports above 1024,
 # makes no tunnel device (the session runs inside the core), and writes nothing, so it needs no privilege
-# at all: no capabilities, no new ones, a read-only system, no home, no devices, only IP and local sockets, and
+# at all: no capabilities, no new ones, a read-only system, no home, no devices, only IP and local sockets, the one capability that binds port 443, and
 # netlink (read-only without a capability) for the session's route watching.
 User=dnet
 Group=dnet
@@ -1045,8 +1072,11 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
+# The one capability, and only for this unit: the carriers are on port 443 (the one port a restrictive network lets out),
+# and binding a port below 1024 needs it. Found by putting them there on the first real server, T231: "bind: permission
+# denied", and the whole core down until it was granted.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 # AF_NETLINK is needed, read-only: the session inside the core watches the machine's routes through it, and without it
 # the core stops at start with "subscribe route updates: address family not supported by protocol" (found by running
 # this script in the lab, T200). With no capabilities, a netlink socket can read routes and change nothing.
@@ -1137,6 +1167,38 @@ if command -v sshd >/dev/null 2>&1 && sshd -T 2>/dev/null | grep -qi '^passworda
   echo "WARNING: this server lets people log in to ssh with a password. Turn that off (PasswordAuthentication no in /etc/ssh/sshd_config, then restart ssh) and use only your key file." >&2
 fi
 
+# ---- the server checks itself, so the person does not have to: the questions they would otherwise ask by hand (T231).
+# A failure is named on the error stream and stops here, before the report, so a report only ever comes from a server that
+# is listening where the report says it is. Nothing here changes anything.
+listening() { # protocol (t or u), port
+  _tries=0
+  until ss -l"$1"n 2>/dev/null | awk '{print $4}' | grep -Eq ":$2\$"; do
+    _tries=$((_tries + 1))
+    if [ "$_tries" -gt 20 ]; then return 1; fi
+    sleep 0.5
+  done
+}
+if need ss; then
+  listening t @@REALITY_PORT@@ || { echo "dnet: nothing is listening on tcp @@REALITY_PORT@@; see: journalctl -u dnet-primary.service" >&2; exit 7; }
+  listening u @@HY2_PORT@@ || { echo "dnet: nothing is listening on udp @@HY2_PORT@@; see: journalctl -u dnet-primary.service" >&2; exit 7; }
+  listening u @@AWG_PORT@@ || { echo "dnet: nothing is listening on udp @@AWG_PORT@@; see: journalctl -u dnet-awg.service" >&2; exit 7; }
+fi
+if [ "@@OPEN_EXIT@@" = "1" ] && need iptables; then
+  iptables -C INPUT ! -i awg0 -p udp --dport @@EXIT_FIRST@@:@@EXIT_LAST@@ -j ACCEPT 2>/dev/null \
+    || { echo "dnet: the firewall rule that lets a friend's program reach you is missing; see: journalctl -u dnet-net.service" >&2; exit 7; }
+fi
+# The site the REALITY method imitates must answer from this server with TLS 1.3 and HTTP/2: other handshakes are passed to it,
+# and a site that does not answer makes the imitation fail. A warning, not a failure: it can be a moment's trouble, and nothing
+# else here depends on it.
+if need openssl && need timeout; then
+  _site=$(echo | timeout 10 openssl s_client -connect "@@REALITY_TARGET@@:443" -servername "@@REALITY_TARGET@@" -tls1_3 -alpn h2 2>/dev/null || true)
+  case "$_site" in
+    *"ALPN protocol: h2"*) ;;
+    *) echo "WARNING: this server could not reach @@REALITY_TARGET@@ with TLS 1.3 and HTTP/2, the site the TCP method imitates. Check that the server can reach the internet on port 443; the TCP method may fail until it can." >&2 ;;
+  esac
+fi
+echo "dnet: the server is listening where the report says, and the checks above passed." >&2
+
 # ---- the report: public material, and the shared secrets the client has to hold
 AWG_PUB="$AWG_PUB" HY2_SPKI="$HY2_SPKI" HY2_AUTH="$HY2_AUTH" HY2_OBFS="$HY2_OBFS" CERT_ALG="$CERT_ALG" \
 REALITY_PUBLIC="$REALITY_PUBLIC" REALITY_SHORT="$REALITY_SHORT" REALITY_UUID="$REALITY_UUID" \
@@ -1198,6 +1260,9 @@ pub fn script(plan: &BootstrapPlan) -> Result<String, BootstrapError> {
         ("AWG_PORT", plan.ports.amneziawg_udp.to_string()),
         ("HY2_PORT", plan.ports.hysteria2_udp.to_string()),
         ("REALITY_PORT", plan.ports.reality_tcp.to_string()),
+        ("OPEN_EXIT", u8::from(plan.ports.open_exit).to_string()),
+        ("EXIT_FIRST", UDP_EXIT_RANGE.0.to_string()),
+        ("EXIT_LAST", UDP_EXIT_RANGE.1.to_string()),
         ("HY2_SNI", plan.hysteria2_server_name.clone()),
         ("REALITY_TARGET", plan.reality_target.as_str().to_owned()),
         ("CLIENT_PUB", plan.awg_client_public_hex.clone()),

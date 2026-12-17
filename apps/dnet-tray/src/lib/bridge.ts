@@ -56,7 +56,7 @@ export type ServerKind = 'amd64' | 'arm64';
 export interface PreparedServer {
   arch: ServerKind;
   script: string;
-  ports: { protocol: string; port: number }[];
+  ports: { protocol: string; port: number; lastPort?: number }[];
   /** How long the service keeps the keys waiting for the result. */
   validForMinutes: number;
 }
@@ -128,6 +128,13 @@ export interface Bridge {
   acceptInvite(invite: string, label?: string): Promise<Outcome & { id?: string }>;
   /** The owner adds a friend's device to a server: the script to run on it. */
   prepareDevice(endpoint: string, request: string): Promise<Outcome & { prepared?: PreparedDevice }>;
+  /**
+   * The owner's computer adds the friend's device to the server over the owner's own ssh: the script is the service's, the
+   * address is the server's stored one, and what it printed comes back as `report` for `finishDevice` (T233, ADR-0013).
+   */
+  addDeviceOverSsh(endpoint: string, request: string, user: string, key: string): Promise<Outcome & { report?: string }>;
+  /** Key files on this computer that look like the one used to log in to a server: paths only. */
+  sshKeys(): Promise<string[]>;
   /** What that script printed, pasted: the invite to send to the friend. */
   finishDevice(endpoint: string, request: string, report: string): Promise<Outcome & { invited?: InvitedDevice }>;
 

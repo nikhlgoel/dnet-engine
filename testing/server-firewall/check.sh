@@ -158,6 +158,30 @@ expect() { # expect open|closed <label> <command...>
 between() { # between <label> <low> <high> <got>
   if [ "$4" -ge "$2" ] && [ "$4" -le "$3" ]; then ok "$1: $4 got through"; else bad "$1: $4 got through (wanted $2 to $3)"; fi
 }
+# udp_arrives <world|peer> <address> <port>: does a datagram sent from there reach a listener the server has on that port?
+cat > /tmp/udpsend.py <<'PY'
+import socket, sys
+socket.socket(socket.AF_INET, socket.SOCK_DGRAM).sendto(b"x", (sys.argv[1], int(sys.argv[2])))
+PY
+cat > /tmp/udplisten.py <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("0.0.0.0", int(sys.argv[1])))
+s.settimeout(float(sys.argv[2]))
+try:
+    s.recvfrom(16)
+    print("got")
+except socket.timeout:
+    print("none")
+PY
+udp_arrives() {
+  python3 /tmp/udplisten.py "$3" 1.5 > /tmp/udp.out &
+  listener=$!
+  sleep 0.3
+  ip netns exec "$1" python3 /tmp/udpsend.py "$2" "$3"
+  wait "$listener"
+  [ "$(cat /tmp/udp.out)" = got ]
+}
 reset_firewall() {
   for t in iptables ip6tables; do
     $t -P INPUT ACCEPT; $t -P FORWARD ACCEPT; $t -P OUTPUT ACCEPT
@@ -241,6 +265,12 @@ else
   bad "B the session's own UDP port is not dropped from outside"
 fi
 
+echo "-- the open exit (T231): a stranger's UDP reaches a port a person's connection uses, never from the tunnel's side"
+expect open "B the internet reaches a UDP port in the exit's range" udp_arrives world 198.51.100.1 40000
+expect closed "B the internet does not reach a UDP port below the range" udp_arrives world 198.51.100.1 30000
+expect closed "B a device in the tunnel does not reach it by the tunnel address" udp_arrives peer 10.66.0.1 40000
+expect closed "B a device in the tunnel does not reach it by the public address" udp_arrives peer 198.51.100.1 40000
+
 echo "-- a device on the tunnel"
 expect open "B peer reaches a public host" conn peer root 198.51.100.10 80
 expect closed "B peer cannot reach the cloud's private network" conn peer root 10.99.0.5 80
@@ -284,7 +314,7 @@ between "B the carriers' account, 1500 at once to one address (per-address cap)"
 sleep 7
 v6 between "B the carriers' account, 1500 at once to one IPv6 address (per-address cap)" 30 200 "$(flood host dnet 2001:db8:98::5 1500)"
 sleep 7
-between "B 300 at once at the REALITY door from one address (per-source limit)" 10 80 "$(flood world root 198.51.100.1 300 8443)"
+between "B 300 at once at the REALITY door from one address (per-source limit: a burst of 200, then 50 a second)" 150 260 "$(flood world root 198.51.100.1 300 8443)"
 sleep 7
 expect open "B afterwards the REALITY door still answers an ordinary visitor" conn world root 198.51.100.1 8443
 expect open "B afterwards an ordinary connection works (device)" conn peer root 198.51.100.10 80

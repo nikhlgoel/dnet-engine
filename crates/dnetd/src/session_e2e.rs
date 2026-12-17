@@ -430,6 +430,7 @@ async fn the_session_composed_from_the_products_own_generators_carries_a_transfe
             amneziawg_udp: free_port(),
             hysteria2_udp: hy2_port,
             reality_tcp: reality_port,
+            open_exit: false,
         },
         awg_client_public_hex: ClientKeys::generate().unwrap().public_hex().to_owned(),
         obfuscation: random_obfuscation().unwrap(),

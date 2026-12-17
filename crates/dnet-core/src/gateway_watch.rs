@@ -125,10 +125,13 @@ impl GatewayWatch {
     pub fn observe(&mut self, reading: Reading, now: Instant) -> Option<Finding> {
         // No hardware address: the table says nothing. Not a change, and nothing to remember.
         let mac = reading.mac?;
-        let known = self
-            .tracking
-            .get_mut(&reading.interface)
-            .filter(|t| t.gateway == reading.gateway && t.network == reading.network);
+        // A network of 0 is "the system would not say" (no Wi-Fi name this time: a failed read, a refused permission): it is
+        // compatible with any remembered network, so a name that cannot be read for a moment does not make the router a new one
+        // and absorb a change that happened in that moment. A name that was unknown and is now known is adopted.
+        let known = self.tracking.get_mut(&reading.interface).filter(|t| {
+            t.gateway == reading.gateway
+                && (t.network == reading.network || t.network == 0 || reading.network == 0)
+        });
         let Some(tracking) = known else {
             // A new adapter or a different router address is a different network (or the first reading): begin again.
             self.tracking.insert(
@@ -142,6 +145,9 @@ impl GatewayWatch {
             );
             return None;
         };
+        if tracking.network == 0 {
+            tracking.network = reading.network;
+        }
         if tracking.mac == mac {
             return None;
         }
@@ -409,5 +415,32 @@ mod tests {
             w.observe(read(Some(ROUTER)), at(60, t0)).is_none(),
             "a different network again"
         );
+    }
+
+    /// A Wi-Fi name that cannot be read for a moment must not make the router a new network and absorb a change made then.
+    #[test]
+    fn an_unknown_network_name_for_a_moment_does_not_reset_what_is_remembered() {
+        let t0 = Instant::now();
+        let mut w = GatewayWatch::new();
+        w.observe(read(Some(ROUTER)), t0);
+        let unnamed = Reading {
+            network: 0,
+            ..read(Some(OTHER))
+        };
+        assert!(
+            w.observe(unnamed, at(30, t0)).is_some(),
+            "the change is noticed although the name was not read"
+        );
+        // And a name that was unknown and is now known is adopted, not treated as another network.
+        let mut v = GatewayWatch::new();
+        v.observe(
+            Reading {
+                network: 0,
+                ..read(Some(ROUTER))
+            },
+            t0,
+        );
+        assert_eq!(v.observe(read(Some(ROUTER)), at(5, t0)), None);
+        assert!(v.observe(read(Some(OTHER)), at(10, t0)).is_some());
     }
 }

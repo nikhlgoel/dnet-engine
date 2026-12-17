@@ -85,8 +85,8 @@ impl Telemetry {
             {
                 path.measured = true;
                 path.band = Some(seen.band);
-                path.rtt = Some(seen.rtt);
-                path.jitter = Some(seen.jitter);
+                path.rtt = seen.rtt;
+                path.jitter = seen.jitter;
                 path.loss = Some(seen.loss);
                 path.trace_ms = seen.trace_ms.clone();
                 path.typical_ms = seen.typical_ms;

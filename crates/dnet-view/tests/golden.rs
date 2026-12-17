@@ -305,6 +305,10 @@ async fn signals_two_noticed() {
             title: "A device on this network tried several ports on this computer".into(),
             facts: vec![("From".into(), "192.168.1.77".into())],
         },
+    ], &[
+        (dnet_core::security_signal::Watcher::Router, dnet_core::security_signal::Health::Running),
+        (dnet_core::security_signal::Watcher::Dhcp, dnet_core::security_signal::Health::Running),
+        (dnet_core::security_signal::Watcher::Probes, dnet_core::security_signal::Health::Degraded("the firewall would not report attempts at closed ports: most of a scan will go unseen")),
     ]))
     .unwrap();
     let link = FakeLink::new(move |_| done(wire.clone()));

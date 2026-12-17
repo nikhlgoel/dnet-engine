@@ -73,7 +73,11 @@ impl DhcpWatch {
     pub fn observe(&mut self, reading: Reading) -> Option<Finding> {
         let server = reading.server?;
         match self.tracking.get_mut(&reading.interface) {
-            Some(t) if t.network == reading.network => {
+            // A network of 0 is "unknown": compatible with any, as in `gateway_watch`.
+            Some(t) if t.network == reading.network || t.network == 0 || reading.network == 0 => {
+                if t.network == 0 {
+                    t.network = reading.network;
+                }
                 if t.server == server {
                     return None;
                 }

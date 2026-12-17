@@ -12,10 +12,22 @@
 
   const t = en.views.invite;
 
+  /** Remembered per server, in this window's own storage: a user name and the path of a key file. Never the key. */
+  const STORE = 'dnet.ssh.';
+  const OTHER = '__other__';
+
   let servers = $state<EndpointView[]>([]);
   let loaded = $state(false);
   let serverId = $state('');
   let requestText = $state('');
+  let user = $state('ubuntu');
+  let keys = $state<string[]>([]);
+  /** A path from the list, or `OTHER` to type one. */
+  let keyChoice = $state<string>(OTHER);
+  let keyPath = $state('');
+  /** Doing it by hand: the script is shown to paste into a terminal, and what it printed is pasted back. */
+  let manual = $state(false);
+  let adding = $state(false);
   let prepared = $state<PreparedDevice | null>(null);
   let report = $state('');
   let invited = $state<InvitedDevice | null>(null);
@@ -38,6 +50,43 @@
     }
   });
   const serverName = $derived(servers.find((s) => s.id === serverId)?.label ?? '');
+  const key = $derived(keyChoice === OTHER ? keyPath.trim() : keyChoice);
+
+  function remembered(id: string): { user?: string; key?: string } {
+    try {
+      const value = JSON.parse(localStorage.getItem(STORE + id) ?? '{}') as Record<string, unknown>;
+      return {
+        user: typeof value.user === 'string' ? value.user : undefined,
+        key: typeof value.key === 'string' ? value.key : undefined,
+      };
+    } catch {
+      return {};
+    }
+  }
+
+  function remember(): void {
+    try {
+      localStorage.setItem(STORE + serverId, JSON.stringify({ user: user.trim(), key }));
+    } catch {
+      // Not remembering is fine: the person types it again next time.
+    }
+  }
+
+  /** Pick what was used last time for this server, or the one key file the computer has. */
+  function recall(): void {
+    const last = remembered(serverId);
+    user = last.user ?? 'ubuntu';
+    if (last.key !== undefined && keys.includes(last.key)) {
+      keyChoice = last.key;
+    } else if (last.key !== undefined) {
+      keyChoice = OTHER;
+      keyPath = last.key;
+    } else if (keys.length === 1) {
+      keyChoice = keys[0]!;
+    } else {
+      keyChoice = keys[0] ?? OTHER;
+    }
+  }
 
   onMount(() => {
     void (async () => {
@@ -48,9 +97,33 @@
       }
       const wanted = app.inviteFor;
       serverId = servers.find((s) => s.id === wanted)?.id ?? servers[0]?.id ?? '';
+      try {
+        keys = await app.bridge.sshKeys();
+      } catch {
+        keys = [];
+      }
+      recall();
       loaded = true;
     })();
   });
+
+  /** The whole thing in one go: add the device on the server over ssh, then ask for the invite. */
+  async function addFriend(event: Event): Promise<void> {
+    event.preventDefault();
+    adding = true;
+    error = null;
+    dropped = false;
+    const outcome = await app.bridge.addDeviceOverSsh(serverId, requestText.trim(), user.trim(), key);
+    if (!outcome.ok || outcome.report === undefined) {
+      adding = false;
+      error = outcome.ok ? null : outcome.reason;
+      return;
+    }
+    remember();
+    report = outcome.report;
+    adding = false;
+    await makeInvite();
+  }
 
   async function makeScript(event: Event): Promise<void> {
     event.preventDefault();
@@ -120,6 +193,7 @@
     held = false;
     dropped = false;
     copied = null;
+    manual = false;
   }
 </script>
 
@@ -142,11 +216,19 @@
       {#if copyFailed}<p class="notice" role="status">{t.copyFailed}</p>{/if}
       <p class="help">{t.removeNote}</p>
     </div>
+  {:else if held}
+    <h2>{t.heldTitle}</h2>
+    <p class="notice" role="status">{t.held}</p>
+    <PendingChanges {app} {asked} onsettled={(applied) => void settled(applied)} />
+    <div class="actions">
+      <button type="button" class="btn" onclick={() => void checkAgain()}>{t.checkAgain}</button>
+    </div>
+    {#if error}<p class="notice" role="alert">{error}</p>{/if}
   {:else if loaded}
     {#if servers.length > 1}
       <div class="field narrow">
         <label for="inv-server">{t.serverLabel}</label>
-        <select id="inv-server" bind:value={serverId} disabled={prepared !== null}>
+        <select id="inv-server" bind:value={serverId} onchange={recall} disabled={prepared !== null || adding}>
           {#each servers as s (s.id)}<option value={s.id}>{s.label}</option>{/each}
         </select>
       </div>
@@ -154,18 +236,50 @@
       <p class="help">{t.serverLabel}: <strong>{serverName}</strong></p>
     {/if}
 
+    {#if dropped}<p class="notice" role="status">{t.dropped}</p>{/if}
+
     {#if prepared === null}
       <h2>{t.stepRequest}</h2>
-      <form class="form" onsubmit={makeScript}>
+      <form class="form" onsubmit={manual ? makeScript : addFriend}>
         <div class="field">
           <label for="inv-request">{t.requestLabel}</label>
-          <textarea id="inv-request" bind:value={requestText} rows="4" spellcheck="false" required></textarea>
+          <textarea id="inv-request" bind:value={requestText} rows="4" spellcheck="false" required disabled={adding}></textarea>
           <span class="help">{t.requestHelp}</span>
         </div>
+
+        {#if !manual}
+          <h3>{t.loginTitle}</h3>
+          <div class="field narrow">
+            <label for="inv-user">{t.userLabel}</label>
+            <input id="inv-user" bind:value={user} maxlength="32" autocomplete="off" spellcheck="false" required disabled={adding} />
+            <span class="help">{t.userHelp}</span>
+          </div>
+          <div class="field">
+            <label for="inv-key">{t.keyLabel}</label>
+            <select id="inv-key" bind:value={keyChoice} disabled={adding}>
+              {#each keys as k (k)}<option value={k}>{k}</option>{/each}
+              <option value={OTHER}>{t.keyOther}</option>
+            </select>
+            {#if keyChoice === OTHER}
+              <label class="sub" for="inv-key-path">{t.keyPathLabel}</label>
+              <input id="inv-key-path" bind:value={keyPath} maxlength="1024" autocomplete="off" spellcheck="false" required disabled={adding} />
+              <span class="help">{t.keyPathHelp}</span>
+            {/if}
+            <span class="help">{t.keyHelp}</span>
+          </div>
+        {/if}
+
         {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        {#if adding}<p class="notice" role="status">{t.adding}</p>{/if}
         <div class="actions">
-          <button type="submit" class="btn primary" disabled={busy || requestText.trim() === ''}>{t.makeScript}</button>
+          {#if manual}
+            <button type="submit" class="btn primary" disabled={busy || requestText.trim() === ''}>{t.makeScript}</button>
+          {:else}
+            <button type="submit" class="btn primary" disabled={adding || busy || requestText.trim() === '' || user.trim() === '' || key === ''}>{t.addFriend}</button>
+            <button type="button" class="btn" disabled={adding} onclick={() => (manual = true)}>{t.byHand}</button>
+          {/if}
         </div>
+        {#if !manual}<span class="help">{t.byHandNote}</span>{/if}
       </form>
     {:else}
       <h2>{t.stepRun}</h2>
@@ -181,27 +295,17 @@
       {#if copyFailed}<p class="notice" role="status">{t.copyFailed}</p>{/if}
 
       <h2>{t.stepReport}</h2>
-      {#if held}
-        <p class="notice" role="status">{t.held}</p>
-        <PendingChanges {app} {asked} onsettled={(applied) => void settled(applied)} />
-        <div class="actions">
-          <button type="button" class="btn" onclick={() => void checkAgain()}>{t.checkAgain}</button>
+      <form class="form" onsubmit={makeInvite}>
+        <div class="field">
+          <label for="inv-report">{t.reportLabel}</label>
+          <textarea id="inv-report" bind:value={report} rows="6" spellcheck="false" required></textarea>
+          <span class="help">{t.reportHelp}</span>
         </div>
         {#if error}<p class="notice" role="alert">{error}</p>{/if}
-      {:else}
-        {#if dropped}<p class="notice" role="status">{t.dropped}</p>{/if}
-        <form class="form" onsubmit={makeInvite}>
-          <div class="field">
-            <label for="inv-report">{t.reportLabel}</label>
-            <textarea id="inv-report" bind:value={report} rows="6" spellcheck="false" required></textarea>
-            <span class="help">{t.reportHelp}</span>
-          </div>
-          {#if error}<p class="notice" role="alert">{error}</p>{/if}
-          <div class="actions">
-            <button type="submit" class="btn primary" disabled={busy || report.trim() === ''}>{t.makeInvite}</button>
-          </div>
-        </form>
-      {/if}
+        <div class="actions">
+          <button type="submit" class="btn primary" disabled={busy || report.trim() === ''}>{t.makeInvite}</button>
+        </div>
+      </form>
     {/if}
   {/if}
 
@@ -211,7 +315,8 @@
 </section>
 
 <style>
-  h2 {
+  h2,
+  h3 {
     font-weight: 600;
   }
 
@@ -221,6 +326,11 @@
 
   .narrow {
     max-width: 360px;
+  }
+
+  .sub {
+    display: block;
+    margin-top: var(--s-2);
   }
 
   .code {

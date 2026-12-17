@@ -157,6 +157,10 @@ when the store does not. The product never sends it anywhere. Nothing answers or
     "facts": [["Router's address", "192.168.1.1"], ["Now claimed by", "aa:bb:cc:00:00:99"]] } ] }
 ```
 
+- The reply also carries **`"watchers": [ { "watcher": "Router"|"Dhcp"|"Probes", "state": "Starting"|"Running"|"Degraded"|"Stopped", "note": "…" } ]`**: what each
+  watcher can see. A list of notices is only worth reading beside it: a client must not say "nothing was noticed" unless every
+  watcher is `Running`. `note` is a fixed sentence from the service (cleaned and at most 120 characters), and a `Degraded` or
+  `Stopped` watcher with no note is refused by the decoder. At most 8 watchers, none twice.
 - `kind` is one of `GatewayImpersonation`, `RogueDhcp`, `InboundProbe`; `level` one of `Info`, `Notice`, `Warning`,
   `Critical`. A closed list: a new kind is a task and a review, not a string.
 - **Bounds, enforced by the service when it records and again by every decoder:** at most 200 signals (and, whatever the
@@ -164,7 +168,7 @@ when the store does not. The product never sends it anywhere. Nothing answers or
   title of at most 120 characters, a label of 40 and a value of 200; hostile and control characters removed on both
   ends by one shared rule (`dnet_core::security_signal::is_hostile`; the words can come from the network); ids strictly decreasing (newest first); `first_at_unix_ms` no later than
   `last_at_unix_ms`; `count` at least 1; an empty title or label is refused.
-- **No flood.** The same kind with the same title inside one minute of the last sighting is that signal seen again
+- **No flood.** The same kind with the same title **and the same subject (its first detail)** inside one minute of the last sighting is that signal seen again
   (`count` and `last_at_unix_ms` move, the level only ever rises), not a new row. When the log is full, room is made by
   letting go of the least serious, then the oldest, so a flood of minor sightings cannot push out a serious one.
 
@@ -323,7 +327,9 @@ shows as "this service cannot say" and offers nothing for.
 
 ```jsonc
 { "request": "PrepareServer", "arch": "amd64" }     // or "arm64"
-   // -> { "arch": "amd64", "script": "<text>", "ports": [{"protocol":"udp","port":51820}, ...], "valid_for_s": 21600 }
+   // -> { "arch": "amd64", "script": "<text>", "ports": [{"protocol":"udp","port":51820}, ...,
+   //        {"protocol":"udp","port":32768,"last_port":60999}], "valid_for_s": 21600 }
+   //    `last_port` is optional (T231): present only on a range, always above `port`; a client refuses a reply where it is not.
 { "request": "FinishServer", "label": "my server", "host": "203.0.113.10", "report": "<pasted text>" }
    // -> { "endpoint": "<uuid>" }
 ```

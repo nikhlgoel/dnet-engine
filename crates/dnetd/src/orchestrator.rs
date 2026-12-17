@@ -705,8 +705,12 @@ impl<E: Effects> Actor<E> {
                 // The check first: when it fails, the effects look at the network as part of it (is it
                 // a portal whose session ended?), and the environment must be read after that.
                 let check = effects.live_check(&profile).await;
-                if let Some(sample) = effects.take_tunnel_sample() {
-                    telemetry.record_tunnel(sample);
+                // A check can straddle a reconnect: only the monitor of the attempt still current may write a reading, so the
+                // old tunnel's silence or speed is not recorded into the new session.
+                if current.load(Ordering::SeqCst) == attempt {
+                    if let Some(sample) = effects.take_tunnel_sample() {
+                        telemetry.record_tunnel(sample);
+                    }
                 }
                 let mut inputs = vec![
                     Input::Environment(effects.environment()),

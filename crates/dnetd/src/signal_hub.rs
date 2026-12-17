@@ -12,7 +12,9 @@ use std::collections::HashMap;
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel, SignalLog};
+use dnet_core::security_signal::{
+    Health, SecuritySignal, SignalKind, SignalLevel, SignalLog, Watcher,
+};
 
 /// The shared log of signals. Cheap to clone; every clone is the same log.
 #[derive(Clone, Default)]
@@ -21,6 +23,8 @@ pub struct SignalHub {
     /// Addresses the network is known to depend on (the router), by what they are. A notice that names one of them says so: a
     /// source address can be forged, and the router's is the first one an attacker would forge or a person would not suspect.
     infrastructure: Arc<Mutex<HashMap<IpAddr, &'static str>>>,
+    /// What each watcher can see now. "Nothing noticed" means something only beside this.
+    health: Arc<Mutex<HashMap<Watcher, Health>>>,
 }
 
 impl SignalHub {
@@ -60,6 +64,23 @@ impl SignalHub {
             .unwrap_or_else(PoisonError::into_inner)
             .get(&ip)
             .copied()
+    }
+
+    /// A watcher reports what it can see.
+    pub fn set_health(&self, watcher: Watcher, health: Health) {
+        self.health
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(watcher, health);
+    }
+
+    /// What each of the watchers can see, in a fixed order; one that has not reported is `Starting`.
+    pub fn health(&self) -> Vec<(Watcher, Health)> {
+        let map = self.health.lock().unwrap_or_else(PoisonError::into_inner);
+        [Watcher::Router, Watcher::Dhcp, Watcher::Probes]
+            .into_iter()
+            .map(|w| (w, map.get(&w).copied().unwrap_or(Health::Starting)))
+            .collect()
     }
 
     /// Every signal kept, newest first.
@@ -143,5 +164,22 @@ mod tests {
             None,
             "an adapter that left takes its router with it"
         );
+    }
+
+    #[test]
+    fn a_watcher_that_has_not_reported_is_starting_and_the_latest_report_wins() {
+        let hub = SignalHub::new();
+        assert!(hub.health().iter().all(|(_, h)| *h == Health::Starting));
+        hub.set_health(Watcher::Probes, Health::Running);
+        hub.set_health(Watcher::Probes, Health::Degraded("blind to closed ports"));
+        let probes = hub
+            .clone()
+            .health()
+            .into_iter()
+            .find(|(w, _)| *w == Watcher::Probes)
+            .unwrap()
+            .1;
+        assert_eq!(probes, Health::Degraded("blind to closed ports"));
+        assert_eq!(hub.health().len(), 3);
     }
 }

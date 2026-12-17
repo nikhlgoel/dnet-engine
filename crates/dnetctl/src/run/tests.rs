@@ -117,7 +117,23 @@ impl Stub {
                 Duration::ZERO,
                 0,
             ))),
-            signals: Mutex::new(Ok(dnet_ipc::signals::encode_signals(&[]))),
+            signals: Mutex::new(Ok(dnet_ipc::signals::encode_signals(
+                &[],
+                &[
+                    (
+                        dnet_core::security_signal::Watcher::Router,
+                        dnet_core::security_signal::Health::Running,
+                    ),
+                    (
+                        dnet_core::security_signal::Watcher::Dhcp,
+                        dnet_core::security_signal::Health::Running,
+                    ),
+                    (
+                        dnet_core::security_signal::Watcher::Probes,
+                        dnet_core::security_signal::Health::Running,
+                    ),
+                ],
+            ))),
             pending: Mutex::new(r#"{"pending":[]}"#.to_string()),
             client_elevated: Mutex::new(false),
             bus: EventBus::new(),
@@ -2291,16 +2307,19 @@ async fn a_change_the_service_holds_back_is_reported_with_how_to_approve_it() {
 async fn what_was_noticed_is_listed_newest_first_with_its_details() {
     use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel};
     let stub = Stub::new(vec![]);
-    *stub.signals.lock().unwrap() = Ok(dnet_ipc::signals::encode_signals(&[SecuritySignal {
-        id: 2,
-        kind: SignalKind::GatewayImpersonation,
-        level: SignalLevel::Warning,
-        first_at_unix_ms: 1,
-        last_at_unix_ms: 1,
-        count: 3,
-        title: "Another device is answering for your router".into(),
-        facts: vec![("Claimed by".into(), "aa:bb:cc:dd:ee:ff".into())],
-    }]));
+    *stub.signals.lock().unwrap() = Ok(dnet_ipc::signals::encode_signals(
+        &[SecuritySignal {
+            id: 2,
+            kind: SignalKind::GatewayImpersonation,
+            level: SignalLevel::Warning,
+            first_at_unix_ms: 1,
+            last_at_unix_ms: 1,
+            count: 3,
+            title: "Another device is answering for your router".into(),
+            facts: vec![("Claimed by".into(), "aa:bb:cc:dd:ee:ff".into())],
+        }],
+        &[],
+    ));
     let (code, shown) = go(&["signals"], &stub).await;
     assert_eq!(code, exit::OK, "{}", shown.err());
     let out = shown.out();
@@ -2337,4 +2356,39 @@ async fn a_service_that_predates_signals_is_told_to_update_and_a_garbled_answer_
     let (code, shown) = go(&["signals"], &stub).await;
     assert_ne!(code, exit::OK);
     assert!(shown.out().is_empty(), "{}", shown.out());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_noticed_is_not_said_while_a_watcher_is_blind_or_stopped() {
+    use dnet_core::security_signal::{Health, Watcher};
+    let stub = Stub::new(vec![]);
+    *stub.signals.lock().unwrap() = Ok(dnet_ipc::signals::encode_signals(
+        &[],
+        &[
+            (Watcher::Router, Health::Running),
+            (Watcher::Dhcp, Health::Stopped("it stopped unexpectedly")),
+            (
+                Watcher::Probes,
+                Health::Degraded("closed-port scans will mostly go unseen"),
+            ),
+        ],
+    ));
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_eq!(code, exit::OK, "{}", shown.err());
+    let out = shown.out();
+    assert!(
+        out.contains(
+            "NOT watching the device that handed out this address: it stopped unexpectedly"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("only in part: closed-port scans will mostly go unseen"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Nothing suspicious has been noticed"),
+        "{out}"
+    );
+    assert!(out.contains("does not mean nothing happened"), "{out}");
 }

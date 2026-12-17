@@ -605,6 +605,54 @@ async fn finish_device(
     Ok(shell.bridge.finish_device(&endpoint, &text, &report).await)
 }
 
+/// The owner's friend added to their server over the owner's own `ssh`, without a terminal (T233, ADR-0013). The window names a
+/// server the service holds, pastes the friend's request, and says which user and key file to log in with; the script that runs
+/// is the service's, asked for here, never the page's.
+#[tauri::command]
+async fn add_device_over_ssh(
+    shell: Shared<'_>,
+    endpoint: String,
+    text: String,
+    user: String,
+    key: String,
+) -> Result<Value, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // One at a time: a page cannot start a second login to the server while the first is running.
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(serde_json::json!({
+            "ok": false, "code": "ServiceBusy",
+            "reason": "A friend is already being added. Wait for it to finish."
+        }));
+    }
+    let outcome = shell
+        .bridge
+        .add_device_over_ssh(
+            &dnet_view::ssh_add::SystemSsh::new(),
+            &endpoint,
+            &text,
+            &user,
+            &key,
+        )
+        .await;
+    RUNNING.store(false, Ordering::Release);
+    Ok(outcome)
+}
+
+/// Key files this computer has that look like the one used to log in to a server: paths only (T233).
+#[tauri::command]
+fn list_ssh_keys() -> Value {
+    let keys = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .map(|home| dnet_view::ssh_add::candidate_keys(&home))
+        .unwrap_or_default();
+    serde_json::json!({ "keys": keys })
+}
+
 #[tauri::command]
 async fn add_rule(
     shell: Shared<'_>,
@@ -664,16 +712,41 @@ async fn watch_notices(app: AppHandle, shell: Arc<Shell>) {
     use tauri_plugin_notification::NotificationExt;
 
     let mut watch = dnet_view::notices::NoticeWatch::new();
+    // A failure is said once, when it starts and when it ends, not every ten seconds: the notices are on the page and the bell either way.
+    let mut told = false;
+    let mut toast_told = false;
     loop {
-        if let Some(signals) = shell.bridge.signals_list().await {
-            let choice = dnet_view::notices::Choice::load(&notice_file());
-            if let Some(toast) = watch.due(&signals, choice, now_ms()) {
-                let _ = app
-                    .notification()
-                    .builder()
-                    .title(toast.title)
-                    .body(toast.body)
-                    .show();
+        match shell.bridge.signals_list().await {
+            Ok(signals) => {
+                if told {
+                    eprintln!("notices can be read again");
+                    told = false;
+                }
+                let choice = dnet_view::notices::Choice::load(&notice_file());
+                if let Some(toast) = watch.due(&signals, choice, now_ms()) {
+                    let shown = app
+                        .notification()
+                        .builder()
+                        .title(toast.title)
+                        .body(toast.body)
+                        .show();
+                    if let Err(error) = shown {
+                        // Not lost: it is due again at the next reading, and the reason is said once.
+                        if !toast_told {
+                            eprintln!("a notice could not be shown as a notification ({error}); it will be tried again");
+                            toast_told = true;
+                        }
+                        watch.undo_last();
+                    } else {
+                        toast_told = false;
+                    }
+                }
+            }
+            Err(reason) => {
+                if !told {
+                    eprintln!("notices cannot be read, so none can pop up: {reason}");
+                    told = true;
+                }
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(10)).await;
@@ -879,6 +952,8 @@ pub fn run() {
             accept_invite,
             prepare_device,
             finish_device,
+            add_device_over_ssh,
+            list_ssh_keys,
             set_endpoint_enabled,
             list_profiles,
             list_components,

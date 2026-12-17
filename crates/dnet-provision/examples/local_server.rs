@@ -235,6 +235,7 @@ fn plan(args: &[String]) -> Result<(), String> {
         amneziawg_udp: port(&args[3])?,
         hysteria2_udp: port(&args[4])?,
         reality_tcp: port(&args[5])?,
+        open_exit: false,
     };
     let keys = ClientKeys::generate().map_err(|e| e.to_string())?;
     let session_keys = SessionKeys::generate().map_err(|e| e.to_string())?;
@@ -287,6 +288,7 @@ fn load(dir: &Path) -> Result<Saved, String> {
         amneziawg_udp: port_at(0)?,
         hysteria2_udp: port_at(1)?,
         reality_tcp: port_at(2)?,
+        open_exit: false,
     };
     let keys = ClientKeys::from_private(hex_to_32(&text("awg_private_hex")?)?);
     let session_keys = {

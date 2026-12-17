@@ -11,8 +11,9 @@
 //! **Bounds.** Everything that reaches the window is bounded here, at the source: a title, a label and a value are cut to a
 //! fixed number of characters (never in the middle of a character), a signal carries at most [`MAX_FACTS`] facts, and the log
 //! keeps the newest [`MAX_SIGNALS`]. A detector that goes wild cannot grow memory or the control pipe's reply.
-//! **No flood.** The same kind of signal with the same title inside [`MERGE_WINDOW_MS`] of the last one is that one, seen
-//! again (`count` goes up, `last_at_unix_ms` moves), not a new row.
+//! **No flood.** The same kind of signal with the same title **and the same subject** (its first detail: the address that
+//! scanned, the router) inside [`MERGE_WINDOW_MS`] of the last one is that one, seen again (`count` goes up, `last_at_unix_ms`
+//! moves), not a new row. A second device scanning is a second row, not the first one with its address replaced.
 
 use std::collections::VecDeque;
 
@@ -52,6 +53,29 @@ pub enum SignalKind {
     RogueDhcp,
     /// A device on the network tried connections to this computer that were refused (§3.2).
     InboundProbe,
+}
+
+/// What watches for a kind of thing. A notice page that says "nothing noticed" is only worth reading if these are running.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Watcher {
+    /// The hardware address that answers for the router.
+    Router,
+    /// The device that handed out this computer's address.
+    Dhcp,
+    /// Connection attempts the firewall refused.
+    Probes,
+}
+
+/// Whether a watcher can see. **"Running" is claimed only for a watcher that has read what it watches and is able to.**
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Health {
+    /// Not yet read: the service has just started, or the watcher is being started again.
+    Starting,
+    Running,
+    /// Running but blind or lossy in some way, and why in a few words (fixed text, never from the network).
+    Degraded(&'static str),
+    /// Not running, and why.
+    Stopped(&'static str),
 }
 
 /// One thing that was noticed.
@@ -139,7 +163,7 @@ impl SignalLog {
             .entries
             .iter_mut()
             .rev()
-            .find(|e| e.kind == kind && e.title == title)
+            .find(|e| e.kind == kind && e.title == title && e.facts.first() == facts.first())
         {
             if at_unix_ms.saturating_sub(last.last_at_unix_ms) <= MERGE_WINDOW_MS {
                 last.count = last.count.saturating_add(1);
@@ -477,17 +501,47 @@ mod tests {
             SignalLevel::Warning,
             T0,
             "t",
-            &[("Now answering", "aa")],
+            &[("Router", "r1"), ("Now answering", "aa")],
         );
         log.raise(
             SignalKind::GatewayImpersonation,
             SignalLevel::Warning,
             T0 + 5,
             "t",
-            &[("Now answering", "bb")],
+            &[("Router", "r1"), ("Now answering", "bb")],
         );
         let s = &log.list()[0];
         assert_eq!(s.count, 2);
-        assert_eq!(s.facts, vec![("Now answering".to_owned(), "bb".to_owned())]);
+        assert_eq!(s.facts[1], ("Now answering".to_owned(), "bb".to_owned()));
+    }
+
+    /// Two devices scanning inside a minute are two rows: the second must not replace the first one's address.
+    #[test]
+    fn a_second_subject_is_a_second_row() {
+        let mut log = SignalLog::new();
+        let a = log.raise(
+            SignalKind::InboundProbe,
+            SignalLevel::Notice,
+            T0,
+            "scan",
+            &[("From", "10.0.0.5")],
+        );
+        let b = log.raise(
+            SignalKind::InboundProbe,
+            SignalLevel::Notice,
+            T0 + 30_000,
+            "scan",
+            &[("From", "10.0.0.9")],
+        );
+        assert_ne!(a, b);
+        assert_eq!(log.len(), 2);
+        let again = log.raise(
+            SignalKind::InboundProbe,
+            SignalLevel::Notice,
+            T0 + 40_000,
+            "scan",
+            &[("From", "10.0.0.5")],
+        );
+        assert_eq!(again, a, "the same device seen again is still one row");
     }
 }

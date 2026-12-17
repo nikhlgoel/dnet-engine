@@ -457,21 +457,30 @@ impl DnetService {
     pub fn keep_watching_the_router(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
         let weak = Arc::downgrade(self);
         let hub = self.signals.clone();
-        let watching = tokio::spawn(crate::router_watch::run(
-            Arc::new(crate::router_watch::WindowsRouterSource),
-            hub,
-            move || weak.strong_count() > 0,
-            crate::router_watch::EVERY,
-        ));
-        // If the watch ever stops by itself the person is told it did, not left believing the router is watched.
-        let supervised = Arc::downgrade(self);
+        // If the watch ever stops by itself (a panic), the person is told on the Notices page, and it is started again: a
+        // watch that is gone must not look like a quiet network.
         tokio::spawn(async move {
-            let ended = watching.await;
-            if supervised.strong_count() > 0 {
-                tracing::error!(
-                    ?ended,
-                    "the router watch stopped while the service is still running"
-                );
+            use dnet_core::security_signal::{Health, Watcher};
+            loop {
+                let alive = weak.clone();
+                let ended = tokio::spawn(crate::router_watch::run(
+                    Arc::new(crate::router_watch::WindowsRouterSource),
+                    hub.clone(),
+                    move || alive.strong_count() > 0,
+                    crate::router_watch::EVERY,
+                ))
+                .await;
+                if weak.strong_count() == 0 {
+                    return;
+                }
+                tracing::error!(?ended, "the router watch stopped while the service is still running; starting it again");
+                for w in [Watcher::Router, Watcher::Dhcp] {
+                    hub.set_health(
+                        w,
+                        Health::Stopped("it stopped unexpectedly and is being started again"),
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
             }
         })
     }
@@ -496,7 +505,31 @@ impl DnetService {
         let hub = self.signals.clone();
         let started = std::thread::Builder::new()
             .name("probe-watch".to_owned())
-            .spawn(move || crate::probe_signal::run_blocking(hub, move || weak.strong_count() > 0));
+            .spawn(move || {
+                use dnet_core::security_signal::{Health, Watcher};
+                // A panic ends the watch for good unless something starts it again, and a watch that is gone must not look
+                // like a quiet network: the person is told on the Notices page, and it is started again.
+                while weak.strong_count() > 0 {
+                    let (watching, alive) = (hub.clone(), weak.clone());
+                    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::probe_signal::run_blocking(watching, move || {
+                            alive.strong_count() > 0
+                        });
+                    }));
+                    if weak.strong_count() == 0 {
+                        return;
+                    }
+                    tracing::error!(
+                        panicked = ended.is_err(),
+                        "the watch for refused attempts stopped; starting it again"
+                    );
+                    hub.set_health(
+                        Watcher::Probes,
+                        Health::Stopped("it stopped unexpectedly and is being started again"),
+                    );
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                }
+            });
         if let Err(error) = started {
             tracing::error!(%error, "the watch for refused attempts could not be started");
         }
@@ -1027,7 +1060,7 @@ impl Service for DnetService {
 impl DnetService {
     /// What was noticed about an attack on the network (T222), newest first. Never touches the store, and does not need an orchestrator.
     fn get_signals(&self) -> String {
-        dnet_ipc::signals::encode_signals(&self.signals.list())
+        dnet_ipc::signals::encode_signals(&self.signals.list(), &self.signals.health())
     }
 
     /// The end of the service's log for the console user (T219): a bounded, cleaned tail (see `logfile::tail`). It reads as the
@@ -1813,11 +1846,15 @@ mod tests {
         let svc = service();
 
         // T222: with nothing noticed the answer is an empty list a client can read, and the request is read-only.
-        assert_eq!(
-            dnet_ipc::signals::decode_signals(&svc.dispatch(&Request::GetSignals).unwrap())
-                .unwrap(),
-            vec![]
-        );
+        let fresh = dnet_ipc::signals::decode_signals(&svc.dispatch(&Request::GetSignals).unwrap())
+            .unwrap();
+        assert_eq!(fresh.signals, vec![]);
+        // Before any watcher has read anything the service says they are starting, never that all is well.
+        assert_eq!(fresh.watchers.len(), 3);
+        assert!(fresh
+            .watchers
+            .iter()
+            .all(|w| w.state == dnet_ipc::signals::HealthState::Starting));
         assert_eq!(
             Request::GetSignals.class(),
             dnet_ipc::protocol::RequestClass::Mutating
@@ -1833,9 +1870,9 @@ mod tests {
         let noticed =
             dnet_ipc::signals::decode_signals(&svc.dispatch(&Request::GetSignals).unwrap())
                 .unwrap();
-        assert_eq!(noticed.len(), 1);
+        assert_eq!(noticed.signals.len(), 1);
         assert_eq!(
-            noticed[0].facts,
+            noticed.signals[0].facts,
             vec![("From".to_owned(), "192.168.1.200".to_owned())]
         );
 
@@ -2499,10 +2536,10 @@ mod tests {
             "session": crate::server_setup::session_printed_by(&prepared.script),
             "amneziawg": { "server_public_key_hex": "d".repeat(64), "listen_port": 51820,
                 "client_address": "10.66.0.2", "prefix_len": 24, "client_public_key_hex": client },
-            "hysteria2": { "server_port": 44443, "server_name": crate::server_setup::DEFAULT_SITE,
+            "hysteria2": { "server_port": 443, "server_name": crate::server_setup::DEFAULT_SITE,
                 "spki_sha256_hex": "e".repeat(64), "auth_password": "auth-secret-0123456789abcdef",
                 "obfs_password": "obfs-secret-0123456789abcdef", "cert_key_algorithm": "ecdsa-p256" },
-            "reality": { "server_port": 8443, "target_domain": crate::server_setup::DEFAULT_SITE,
+            "reality": { "server_port": 443, "target_domain": crate::server_setup::DEFAULT_SITE,
                 "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
                 "short_id": "0123456789abcdef", "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
                 "flow": "xtls-rprx-vision" },
@@ -2527,7 +2564,8 @@ mod tests {
             dnet_ipc::server_setup::decode_prepared(&svc.dispatch(&prepare_amd64()).unwrap())
                 .unwrap();
         assert!(prepared.script.starts_with("#!/bin/sh"));
-        assert_eq!(prepared.ports.len(), 3);
+        // The three carriers' ports and the exit's range (T231).
+        assert_eq!(prepared.ports.len(), 4);
 
         let reply = svc
             .dispatch(&finish("my server", printed(&prepared)))

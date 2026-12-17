@@ -162,14 +162,22 @@ fn prepared() -> Prepared {
             PortToOpen {
                 protocol: "udp".into(),
                 port: 51820,
+                last_port: None,
             },
             PortToOpen {
                 protocol: "udp".into(),
-                port: 44443,
+                port: 443,
+                last_port: None,
             },
             PortToOpen {
                 protocol: "tcp".into(),
-                port: 8443,
+                port: 443,
+                last_port: None,
+            },
+            PortToOpen {
+                protocol: "udp".into(),
+                port: 32768,
+                last_port: Some(60999),
             },
         ],
         valid_for_s: 3600,
@@ -231,6 +239,27 @@ fn ipc_26_a_reply_that_is_not_what_was_promised_is_refused_not_shown() {
         ("port too big", {
             let mut v = good.clone();
             v["ports"][0]["port"] = json!(70000);
+            v
+        }),
+        // The range is the fourth entry (index 3): 32768..=60999. A range that ends where or before it starts, or is not a port, is refused.
+        ("range ending where it starts", {
+            let mut v = good.clone();
+            v["ports"][3]["last_port"] = json!(32768);
+            v
+        }),
+        ("range ending before it starts", {
+            let mut v = good.clone();
+            v["ports"][3]["last_port"] = json!(100);
+            v
+        }),
+        ("range end too big", {
+            let mut v = good.clone();
+            v["ports"][3]["last_port"] = json!(70000);
+            v
+        }),
+        ("range end not a number", {
+            let mut v = good.clone();
+            v["ports"][3]["last_port"] = json!("60999");
             v
         }),
         ("odd protocol", {

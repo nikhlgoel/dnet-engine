@@ -316,6 +316,20 @@ mod tests {
     #[tokio::test]
     async fn silence_is_unknown_never_unreachable() {
         let silent = Ipv4Addr::new(192, 0, 2, 1);
+        // The premise is that nothing answers for documentation space. A computer with a tunnel up (this product's own, a VPN)
+        // routes every address into a stand-in that accepts any connection, and the premise is false there: say so and stop,
+        // instead of failing a test that is about something else.
+        let premise = tokio::time::timeout(
+            Duration::from_millis(200),
+            TcpStream::connect((silent, 443)),
+        )
+        .await;
+        if matches!(premise, Ok(Ok(_))) {
+            eprintln!(
+                "skipped: a catch-all tunnel on this computer answers for documentation addresses"
+            );
+            return;
+        }
         assert_eq!(
             reach_host(silent, &[443, 8443], Duration::from_millis(200)).await,
             Reach::Unknown

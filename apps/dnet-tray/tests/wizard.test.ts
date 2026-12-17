@@ -167,15 +167,16 @@ describe('the steps', () => {
     expect((screen.getByRole('button', { name: 'Next' }) as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it('lists the three ports the service named, to copy', async () => {
+  it('lists the ports the service named, a range as first-last, to copy', async () => {
     await openWizard();
-    await reach('Open three ports');
+    await reach('Open the ports');
     const table = screen.getByRole('table');
     const rows = within(table).getAllByRole('row').slice(1).map((r) => within(r).getAllByRole('cell').map((c) => c.textContent));
     expect(rows).toEqual([
       ['UDP', '51820', '0.0.0.0/0'],
-      ['UDP', '44443', '0.0.0.0/0'],
-      ['TCP', '8443', '0.0.0.0/0'],
+      ['UDP', '443', '0.0.0.0/0'],
+      ['TCP', '443', '0.0.0.0/0'],
+      ['UDP', '32768-60999', '0.0.0.0/0'],
     ]);
     expect(await violations()).toEqual([]);
   });

@@ -330,15 +330,57 @@ pub fn components(reply: &dnet_ipc::componentview::ComponentsReply, now_unix_ms:
 
 /// The `GetSignals` answer: what was noticed about an attack on the network, newest first, each with the details a person
 /// would want later. Words come from the network, so each is printed through [`whole`].
-pub fn signals(list: &[dnet_core::security_signal::SecuritySignal], now_unix_ms: u64) -> String {
-    use dnet_core::security_signal::SignalLevel;
+pub fn signals(reply: &dnet_ipc::signals::SignalsReply, now_unix_ms: u64) -> String {
+    use dnet_core::security_signal::{SignalLevel, Watcher};
+    use dnet_ipc::signals::HealthState;
+
+    let list = &reply.signals;
+    // What notices is only worth trusting if it is working: a watcher that is starting, blind or stopped is said before
+    // anything else, and "nothing suspicious" is only said when every one of them is running.
+    let name = |w: Watcher| match w {
+        Watcher::Router => "the router's hardware address",
+        Watcher::Dhcp => "the device that handed out this address",
+        Watcher::Probes => "connection attempts the firewall refused",
+    };
+    let not_running: Vec<String> = reply
+        .watchers
+        .iter()
+        .filter(|w| w.state != HealthState::Running)
+        .map(|w| match w.state {
+            HealthState::Starting => format!("Not yet watching {}: just started.", name(w.watcher)),
+            HealthState::Degraded => format!(
+                "Watching {} only in part: {}.",
+                name(w.watcher),
+                whole(&w.note)
+            ),
+            _ => format!("NOT watching {}: {}.", name(w.watcher), whole(&w.note)),
+        })
+        .collect();
+    let mut lines: Vec<String> = not_running;
     if list.is_empty() {
-        return "Nothing suspicious has been noticed on this network.".to_string();
+        // All clear only when every watcher is listed and running: a reply that leaves one out says nothing about it.
+        let every_watcher_runs = [Watcher::Router, Watcher::Dhcp, Watcher::Probes]
+            .iter()
+            .all(|id| {
+                reply
+                    .watchers
+                    .iter()
+                    .any(|w| w.watcher == *id && w.state == HealthState::Running)
+            });
+        lines.push(if every_watcher_runs {
+            "Nothing suspicious has been noticed on this network.".to_string()
+        } else {
+            "Nothing has been noticed, which does not mean nothing happened: see above.".to_string()
+        });
+        return lines.join(
+            "
+",
+        );
     }
-    let mut lines = vec![format!(
+    lines.push(format!(
         "{} noticed, newest first. These are only what was seen on this computer; nothing was sent to anyone.",
         list.len()
-    )];
+    ));
     for s in list {
         let level = match s.level {
             SignalLevel::Info => "Info",

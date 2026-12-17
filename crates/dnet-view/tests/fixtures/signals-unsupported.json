@@ -1,4 +1,5 @@
 {
   "signals": [],
-  "supported": false
+  "supported": false,
+  "watchers": []
 }

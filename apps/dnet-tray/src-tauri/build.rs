@@ -18,6 +18,8 @@ const COMMANDS: &[&str] = &[
     "accept_invite",
     "prepare_device",
     "finish_device",
+    "add_device_over_ssh",
+    "list_ssh_keys",
     "set_endpoint_enabled",
     "list_profiles",
     "list_components",

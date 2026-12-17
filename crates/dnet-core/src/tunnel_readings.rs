@@ -32,8 +32,9 @@ const POOR_RTT: Duration = Duration::from_millis(1000);
 /// What the recent checks add up to.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TunnelSummary {
-    pub rtt: Duration,
-    pub jitter: Duration,
+    /// `None` while no check has been answered: a round-trip time is not made up from silence.
+    pub rtt: Option<Duration>,
+    pub jitter: Option<Duration>,
     /// Fraction of the recent checks that got no answer, 0.0 to 1.0.
     pub loss: f64,
     pub band: QualityBand,
@@ -85,8 +86,9 @@ impl TunnelReadings {
         self.readings.push_back(reading);
     }
 
-    /// The figures, or `None` before the first check has finished or while every check so far got no answer (a round-trip
-    /// time cannot be made up from nothing).
+    /// The figures, or `None` before the first check has finished. When every recent check got no answer the loss is 100 % and the
+    /// band is `Unusable`, with no round-trip time (that cannot be made up from nothing): "no measurement" would be a lie
+    /// about a tunnel that is answering nothing.
     pub fn summary(&self) -> Option<TunnelSummary> {
         let recent: Vec<Option<f32>> = self.readings.iter().rev().take(RECENT).copied().collect();
         let answered_recent: Vec<f32> = recent.iter().rev().filter_map(|r| *r).collect();
@@ -99,11 +101,8 @@ impl TunnelReadings {
 
         let rtt_ms = {
             let mut newest: Vec<f32> = answered_recent.iter().rev().take(RTT_OF).copied().collect();
-            if newest.is_empty() {
-                return None;
-            }
             newest.sort_by(f32::total_cmp);
-            newest[newest.len() / 2]
+            newest.get(newest.len() / 2).copied()
         };
         let jitter_ms = if answered_recent.len() < 2 {
             0.0
@@ -117,7 +116,7 @@ impl TunnelReadings {
 
         let band = if loss >= UNUSABLE_LOSS {
             QualityBand::Unusable
-        } else if loss >= POOR_LOSS || from_ms(rtt_ms) >= POOR_RTT {
+        } else if loss >= POOR_LOSS || rtt_ms.is_some_and(|ms| from_ms(ms) >= POOR_RTT) {
             QualityBand::Poor
         } else {
             QualityBand::Good
@@ -131,8 +130,8 @@ impl TunnelReadings {
         });
 
         Some(TunnelSummary {
-            rtt: from_ms(rtt_ms),
-            jitter: from_ms(jitter_ms),
+            rtt: rtt_ms.map(from_ms),
+            jitter: rtt_ms.map(|_| from_ms(jitter_ms)),
             loss,
             band,
             trace_ms: self
@@ -155,15 +154,16 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_known_before_the_first_answer() {
+    fn nothing_is_known_before_the_first_check_and_silence_is_loss_not_no_measurement() {
         let mut r = TunnelReadings::new();
-        assert_eq!(r.summary(), None);
+        assert_eq!(r.summary(), None, "nothing has been checked yet");
         r.lost();
         r.lost();
+        // Every check so far got no answer: that is loss, said as loss, with no round-trip time made up.
+        let s = r.summary().expect("silence is a reading");
         assert_eq!(
-            r.summary(),
-            None,
-            "a round-trip time is not made up from silence"
+            (s.rtt, s.jitter, s.loss, s.band),
+            (None, None, 1.0, QualityBand::Unusable)
         );
     }
 
@@ -174,7 +174,7 @@ mod tests {
             r.answered(ms(n));
         }
         let s = r.summary().unwrap();
-        assert_eq!(s.rtt, ms(42));
+        assert_eq!(s.rtt, Some(ms(42)));
         assert_eq!(s.band, QualityBand::Good);
     }
 
@@ -185,12 +185,15 @@ mod tests {
             r.answered(ms(n));
         }
         let s = r.summary().unwrap();
-        assert!((s.jitter.as_secs_f64() - 0.020).abs() < 0.0005, "{s:?}");
+        assert!(
+            (s.jitter.unwrap().as_secs_f64() - 0.020).abs() < 0.0005,
+            "{s:?}"
+        );
         let mut steady = TunnelReadings::new();
         for _ in 0..6 {
             steady.answered(ms(50));
         }
-        assert_eq!(steady.summary().unwrap().jitter, Duration::ZERO);
+        assert_eq!(steady.summary().unwrap().jitter, Some(Duration::ZERO));
     }
 
     #[test]

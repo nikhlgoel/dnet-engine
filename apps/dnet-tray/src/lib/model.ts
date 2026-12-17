@@ -446,11 +446,26 @@ export interface SignalView {
   facts: Array<{ label: string; value: string }>;
 }
 
+export const WATCHERS = ['Router', 'Dhcp', 'Probes'] as const;
+export type WatcherId = (typeof WATCHERS)[number];
+export const WATCHER_STATES = ['Starting', 'Running', 'Degraded', 'Stopped'] as const;
+export type WatcherState = (typeof WATCHER_STATES)[number];
+
+/** What one watcher can see. "Nothing noticed" is only worth reading when these are running. */
+export interface WatcherView {
+  watcher: WatcherId;
+  state: WatcherState;
+  /** Why it is not fully working, in the service's fixed words; empty when it is. */
+  note: string;
+}
+
 export interface SignalsView {
   /** False for a service too old to know the request: the window says so, and never implies "nothing was noticed". */
   supported: boolean;
   /** Newest first. */
   signals: SignalView[];
+  /** What each watcher can see. Empty only when the service cannot say. */
+  watchers: WatcherView[];
 }
 
 export function parseSignals(value: unknown): SignalsView {
@@ -487,7 +502,18 @@ export function parseSignals(value: unknown): SignalsView {
     };
   });
   if (!supported && signals.length > 0) throw new ModelError('a service that cannot report notices reported some');
-  return { supported, signals };
+  const watchers = list(o.watchers ?? [], 'the watchers', 8).map((item) => {
+    const w = obj(item, 'a watcher');
+    const state = oneOf(w.state, WATCHER_STATES, 'a watcher state');
+    const note = text(w.note, 'a watcher note', 120);
+    // One that is not working says why: silence about it would read as health.
+    if ((state === 'Degraded' || state === 'Stopped') && note.trim().length === 0) {
+      throw new ModelError('a watcher that is not working gave no reason');
+    }
+    return { watcher: oneOf(w.watcher, WATCHERS, 'a watcher'), state, note };
+  });
+  if (!supported && watchers.length > 0) throw new ModelError('a service that cannot report notices reported watchers');
+  return { supported, signals, watchers };
 }
 
 /** How serious a notice must be to pop up as a Windows toast (T223): the tray program keeps the choice and decides. */

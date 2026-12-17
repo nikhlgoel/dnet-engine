@@ -30,6 +30,7 @@ pub mod notices;
 pub mod outcome;
 pub mod session;
 pub mod snapshot;
+pub mod ssh_add;
 pub mod text;
 pub mod tray;
 

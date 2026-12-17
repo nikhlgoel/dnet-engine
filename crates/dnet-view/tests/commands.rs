@@ -670,8 +670,9 @@ fn prepared_reply() -> Value {
         "script": "#!/bin/sh\necho hi\n",
         "ports": [
             { "protocol": "udp", "port": 51820 },
-            { "protocol": "udp", "port": 44443 },
-            { "protocol": "tcp", "port": 8443 },
+            { "protocol": "udp", "port": 443 },
+            { "protocol": "tcp", "port": 443 },
+            { "protocol": "udp", "port": 32768, "last_port": 60999 },
         ],
         "valid_for_s": 3600,
     })
@@ -692,8 +693,9 @@ async fn setting_up_a_server_asks_for_a_script_for_the_kind_of_server() {
         out["ports"],
         json!([
             { "protocol": "udp", "port": 51820 },
-            { "protocol": "udp", "port": 44443 },
-            { "protocol": "tcp", "port": 8443 },
+            { "protocol": "udp", "port": 443 },
+            { "protocol": "tcp", "port": 443 },
+            { "protocol": "udp", "port": 32768, "lastPort": 60999 },
         ])
     );
     assert_eq!(out["validForMinutes"], json!(60));
@@ -1265,7 +1267,7 @@ fn two_signals() -> Value {
             facts: vec![("From".into(), "192.168.1.77".into())],
         },
     ];
-    serde_json::from_str(&dnet_ipc::signals::encode_signals(&signals)).unwrap()
+    serde_json::from_str(&dnet_ipc::signals::encode_signals(&signals, &[])).unwrap()
 }
 
 #[tokio::test]
@@ -1295,7 +1297,7 @@ async fn an_older_service_is_not_shown_as_having_noticed_nothing() {
     assert_eq!(old["supported"], json!(false));
     assert_eq!(old["signals"], json!([]));
 
-    let link = FakeLink::new(|_| done(json!({ "signals": [] })));
+    let link = FakeLink::new(|_| done(json!({ "signals": [], "watchers": [] })));
     let empty = Bridge::new(link).signals().await.unwrap();
     assert_eq!(empty["supported"], json!(true));
     assert_eq!(empty["signals"], json!([]));
@@ -1307,12 +1309,56 @@ async fn an_unreadable_notice_list_is_an_error_that_repeats_nothing() {
     assert!(Bridge::new(link).signals().await.is_err());
     for broken in [
         json!({}),
-        json!({ "signals": "SENTINEL" }),
+        json!({ "signals": "SENTINEL", "watchers": [] }),
         json!({ "signals": [{ "id": 1, "kind": "SENTINEL", "level": "Info", "first_at_unix_ms": 1,
-                 "last_at_unix_ms": 1, "count": 1, "title": "t", "facts": [] }] }),
+                 "last_at_unix_ms": 1, "count": 1, "title": "t", "facts": [] }], "watchers": [] }),
     ] {
         let link = FakeLink::new(move |_| done(broken.clone()));
         let err = Bridge::new(link).signals().await.unwrap_err();
         assert!(!err.contains("SENTINEL"), "{err}");
     }
+}
+
+/// What each watcher can see reaches the window beside the notices, so "nothing noticed" is never shown without it.
+#[tokio::test]
+async fn what_each_watcher_can_see_reaches_the_window() {
+    use dnet_core::security_signal::{Health, Watcher};
+    let wire: Value = serde_json::from_str(&dnet_ipc::signals::encode_signals(
+        &[],
+        &[
+            (Watcher::Router, Health::Running),
+            (
+                Watcher::Probes,
+                Health::Degraded("most of a scan will go unseen"),
+            ),
+        ],
+    ))
+    .unwrap();
+    let link = FakeLink::new(move |_| done(wire.clone()));
+    let out = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(
+        out["watchers"][0],
+        json!({ "watcher": "Router", "state": "Running", "note": "" })
+    );
+    assert_eq!(out["watchers"][1]["state"], json!("Degraded"));
+    assert_eq!(
+        out["watchers"][1]["note"],
+        json!("most of a scan will go unseen")
+    );
+    // A service too old to know the request has no watchers to speak of, and says so.
+    let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
+    assert_eq!(
+        Bridge::new(link).signals().await.unwrap()["watchers"],
+        json!([])
+    );
+}
+
+/// The toast reader says why it read nothing, instead of seeming to have no notices.
+#[tokio::test]
+async fn the_toast_reader_reports_why_it_could_not_read() {
+    let link = FakeLink::new(|_| done(json!({ "signals": "SENTINEL" })));
+    let err = Bridge::new(link).signals_list().await.unwrap_err();
+    assert!(!err.contains("SENTINEL"), "{err}");
+    let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
+    assert!(Bridge::new(link).signals_list().await.is_err());
 }

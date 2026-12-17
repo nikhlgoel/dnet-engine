@@ -62,15 +62,38 @@ impl ProbeSignals {
 /// Read the firewall's refused attempts until the service is gone. Blocks: run it on its own thread.
 #[cfg(windows)]
 pub fn run_blocking(hub: SignalHub, alive: impl Fn() -> bool) {
+    use dnet_core::security_signal::{Health, Watcher};
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Duration;
 
+    let health = hub.clone();
+    health.set_health(Watcher::Probes, Health::Starting);
     let mut signals = ProbeSignals::new(hub);
     let mut told = false;
+    // Whether the engine reports attempts at closed ports, checked now; and said to the person on the Notices page, not only
+    // in the log: a scan that goes unseen looks like a quiet network.
+    let see_closed = |feed: &dnet_netstate::drop_events::DropFeed| {
+        if feed.ensure_scan_events() {
+            health.set_health(Watcher::Probes, Health::Running);
+            true
+        } else {
+            health.set_health(
+                Watcher::Probes,
+                Health::Degraded(
+                    "the firewall would not report attempts at closed ports: most of a scan will go unseen",
+                ),
+            );
+            false
+        }
+    };
     while alive() {
         let (feed, rx) = match dnet_netstate::drop_events::DropFeed::start() {
             Ok(started) => started,
             Err(error) => {
+                health.set_health(
+                    Watcher::Probes,
+                    Health::Degraded("the firewall's event feed cannot be had yet: trying again"),
+                );
                 if !told {
                     tracing::warn!(%error, "refused attempts cannot be watched yet; trying again every 30 s");
                     told = true;
@@ -88,7 +111,7 @@ pub fn run_blocking(hub: SignalHub, alive: impl Fn() -> bool) {
             tracing::info!("refused attempts are being watched");
             told = false;
         }
-        if !feed.ensure_scan_events() {
+        if !see_closed(&feed) {
             tracing::warn!("the firewall would not report attempts at closed ports: a scan will mostly go unseen");
         }
         let mut checked = Instant::now();
@@ -98,7 +121,7 @@ pub fn run_blocking(hub: SignalHub, alive: impl Fn() -> bool) {
             // were let go because they came faster than they could be read (a flood hides a scan, so the person is told).
             if checked.elapsed() >= Duration::from_secs(30) {
                 checked = Instant::now();
-                if !feed.ensure_scan_events() {
+                if !see_closed(&feed) {
                     tracing::warn!("the firewall would not report attempts at closed ports: a scan will mostly go unseen");
                 }
                 let now = dnet_netstate::drop_events::DropFeed::discarded();
@@ -108,6 +131,12 @@ pub fn run_blocking(hub: SignalHub, alive: impl Fn() -> bool) {
                         "attempts came faster than they could be counted; some were not"
                     );
                     discarded = now;
+                    health.set_health(
+                        Watcher::Probes,
+                        Health::Degraded(
+                            "attempts came faster than they could be counted: some were not",
+                        ),
+                    );
                 }
             }
             match rx.recv_timeout(Duration::from_secs(1)) {

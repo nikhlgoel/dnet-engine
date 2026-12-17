@@ -3,7 +3,7 @@
   import type { AppState } from '../lib/app.svelte';
   import { copyText } from '../lib/clipboard';
   import { en, fill } from '../lib/messages';
-  import type { SignalLevel, SignalView } from '../lib/model';
+  import { WATCHERS, type SignalLevel, type SignalView } from '../lib/model';
 
   let { app }: { app: AppState } = $props();
 
@@ -15,12 +15,25 @@
   // The ones that were new when this page opened keep their mark while it is open; they are marked seen on leaving.
   let newOnArrival = $state<Set<number>>(new Set());
 
+  // What notices is only worth trusting if it is working: any watcher that is not running is said before anything else.
+  const notWorking = $derived((app.signals?.watchers ?? []).filter((w) => w.state !== 'Running'));
+  // All clear only when every one of the three is listed and running: a reply that leaves one out says nothing about it.
+  const allRunning = $derived(
+    app.signals !== null && WATCHERS.every((id) => app.signals?.watchers.some((w) => w.watcher === id && w.state === 'Running')),
+  );
+
+  /** The page showed the list (a failed read shows an error and no list): only then is anything on it "seen". */
+  const shown = (): boolean => app.signalsError === null && app.signals !== null && app.signals.supported;
+
   onMount(() => {
     void app.refreshSignals().then(() => {
+      if (!shown()) return;
       newOnArrival = new Set((app.signals?.signals ?? []).filter((s) => app.isUnseen(s.lastAtUnixMs)).map((s) => s.id));
       app.markSignalsSeen();
     });
-    return () => app.markSignalsSeen();
+    return () => {
+      if (shown()) app.markSignalsSeen();
+    };
   });
 
   function clock(ms: number): string {
@@ -57,8 +70,14 @@
   {:else if app.signals && !app.signals.supported}
     <p class="notice" role="status">{t.unsupported}</p>
   {:else if app.signals && app.signals.signals.length === 0}
-    <p class="hint" role="status">{t.none}</p>
+    {#each notWorking as w (w.watcher)}
+      <p class="notice" role="status">{t.watchers[w.watcher]}: {t.watcherStates[w.state]}{w.note ? ` (${w.note})` : ''}.</p>
+    {/each}
+    <p class="hint" role="status">{allRunning ? t.none : t.noneButBlind}</p>
   {:else if app.signals}
+    {#each notWorking as w (w.watcher)}
+      <p class="notice" role="status">{t.watchers[w.watcher]}: {t.watcherStates[w.state]}{w.note ? ` (${w.note})` : ''}.</p>
+    {/each}
     <ul class="panel" aria-label={t.title}>
       {#each app.signals.signals as s (s.id)}
         <li class="row item">

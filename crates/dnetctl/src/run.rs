@@ -791,11 +791,11 @@ async fn signals<S: AsyncRead + AsyncWrite + Unpin>(
                 return exit::OK;
             }
             match dnet_ipc::signals::decode_signals(&value.to_string()) {
-                Ok(list) => {
+                Ok(reply) => {
                     let now = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-                    sink.out(&render::signals(&list, now));
+                    sink.out(&render::signals(&reply, now));
                     exit::OK
                 }
                 Err(_) => problem(
