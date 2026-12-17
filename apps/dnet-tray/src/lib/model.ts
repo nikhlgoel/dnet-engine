@@ -61,10 +61,23 @@ export interface PathsView {
   degraded: Degraded | null;
 }
 
+/** What a steady stream of small packets saw through the tunnel (T239): the last minute's loss, round trip and jitter. */
+export interface StreamView {
+  /** Lost per thousand, 0 to 1000. */
+  lossPermille: number;
+  rttMs: number;
+  jitterMs: number;
+  samples: number;
+  poorSpells: number;
+  poorNow: boolean;
+}
+
 export type StatsView =
   | { connected: false }
   | {
       connected: true;
+      /** `null` from a service that does not measure it, and until enough probes are in. */
+      stream: StreamView | null;
       connectedForS: number;
       networkChanges: number;
       changesThatDropConnections: number;
@@ -186,11 +199,31 @@ function parsePaths(value: unknown): PathsView {
   return { asOfMs: num(o.asOfMs, 'the time of the reading'), watching: o.watching === true, paths, degraded };
 }
 
+function parseStream(value: unknown): StreamView | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, 'the stream reading');
+  const within = (v: unknown, what: string, max: number): number => {
+    const n = num(v, what);
+    if (n < 0 || n > max) throw new ModelError(`${what} is not plausible`);
+    return n;
+  };
+  if (typeof o.poorNow !== 'boolean') throw new ModelError('the stream reading does not say whether it is poor');
+  return {
+    lossPermille: within(o.lossPermille, 'the stream loss', 1000),
+    rttMs: within(o.rttMs, 'the stream round trip', 60_000),
+    jitterMs: within(o.jitterMs, 'the stream jitter', 60_000),
+    samples: within(o.samples, 'the stream samples', 1_000_000),
+    poorSpells: within(o.poorSpells, 'the stream poor spells', 10_000_000),
+    poorNow: o.poorNow,
+  };
+}
+
 function parseStats(value: unknown): StatsView {
   const o = obj(value, 'the counts');
   if (o.connected !== true) return { connected: false };
   return {
     connected: true,
+    stream: parseStream(o.stream),
     connectedForS: num(o.connectedForS, 'time connected'),
     networkChanges: num(o.networkChanges, 'network changes'),
     changesThatDropConnections: num(o.changesThatDropConnections, 'changes that drop connections'),

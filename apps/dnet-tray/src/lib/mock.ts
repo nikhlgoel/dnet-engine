@@ -150,6 +150,14 @@ export function rawSnapshot(sc: Scenario, nowMs: number): unknown {
           endpointSwitches: 0,
           degradedPeriods: bad ? 1 : 0,
           longestDegradedS: bad ? 40 : 0,
+          stream: {
+            lossPermille: bad ? 52 : 0,
+            rttMs: bad ? 140 : 61,
+            jitterMs: bad ? 38 : 6,
+            samples: 60,
+            poorSpells: bad ? 1 : 0,
+            poorNow: bad,
+          },
         }
       : { connected: false },
     lastBecause: null,

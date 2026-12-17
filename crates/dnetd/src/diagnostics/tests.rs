@@ -130,6 +130,7 @@ fn stats() -> StatsSummary {
         endpoint_switches: 0,
         degraded_periods: 1,
         longest_degraded: Duration::from_secs(40),
+        stream: None,
     }
 }
 

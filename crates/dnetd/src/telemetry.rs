@@ -19,6 +19,7 @@ use std::time::Instant;
 use dnet_core::path::PathRole;
 use dnet_core::profile::CoreBinding;
 use dnet_core::session::ConnectionEvent;
+use dnet_core::stream_quality::StreamQuality;
 use dnet_core::telemetry::{PathsSnapshot, SessionStats, StatsSummary};
 use dnet_core::tunnel_readings::TunnelReadings;
 use dnet_supervisor::runtime::CoreHealth;
@@ -31,6 +32,8 @@ struct Inner {
     stats: SessionStats,
     /// What the live checks saw of the tunnel (T221).
     tunnel: TunnelReadings,
+    /// What a steady stream of small packets saw through the tunnel (T239).
+    stream: StreamQuality,
     /// What the runtime last said about each transport process (T170).
     cores: Vec<(CoreBinding, CoreHealth)>,
 }
@@ -120,6 +123,12 @@ impl Telemetry {
         let mut inner = self.lock();
         inner.stats.begin(now);
         inner.tunnel.clear();
+        inner.stream.clear();
+    }
+
+    /// One probe of the stream finished: answered after `rtt_ms`, or (`None`) not answered (T239).
+    pub fn record_stream(&self, rtt_ms: Option<u32>) {
+        self.lock().stream.record(rtt_ms);
     }
 
     /// The connection ended.
@@ -134,7 +143,10 @@ impl Telemetry {
 
     /// The session's counters, or `None` when nothing is connected.
     pub fn stats(&self, now: Instant) -> Option<StatsSummary> {
-        self.lock().stats.summary(now)
+        let inner = self.lock();
+        let mut summary = inner.stats.summary(now)?;
+        summary.stream = inner.stream.summary();
+        Some(summary)
     }
 }
 
@@ -300,5 +312,33 @@ mod tests {
         t.record_tunnel(Some(Duration::from_millis(40)));
         t.begin_session(Instant::now());
         assert!(!t.paths().unwrap().paths[0].measured);
+    }
+
+    #[test]
+    fn the_stream_reading_joins_the_session_counters_and_a_new_session_starts_it_over() {
+        let t = Telemetry::new();
+        let now = Instant::now();
+        assert_eq!(t.stats(now), None, "nothing is connected");
+        t.begin_session(now);
+        for _ in 0..9 {
+            t.record_stream(Some(60));
+        }
+        assert_eq!(
+            t.stats(now).unwrap().stream,
+            None,
+            "nine probes are not yet a reading"
+        );
+        t.record_stream(None);
+        let stream = t.stats(now).unwrap().stream.expect("ten probes are");
+        assert_eq!(
+            (stream.samples, stream.loss_permille, stream.rtt_ms),
+            (10, 100, 60)
+        );
+        t.begin_session(now);
+        assert_eq!(
+            t.stats(now).unwrap().stream,
+            None,
+            "a new connection starts from nothing"
+        );
     }
 }

@@ -97,6 +97,7 @@ mod service_impl;
 mod session_e2e;
 mod session_switch;
 mod signal_hub;
+mod stream_probe;
 // Brings one tunnel up and down; used by the real effects (T126).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod tunnel;

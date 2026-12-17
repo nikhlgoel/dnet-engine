@@ -37,6 +37,7 @@ pub mod secret_store;
 pub mod session;
 pub mod tls;
 pub mod trusted_file;
+pub mod tun_routes;
 pub mod uapi;
 pub mod uapi_pipe;
 pub mod write;

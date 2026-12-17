@@ -534,6 +534,7 @@ pub fn stats(reply: &StatsReply) -> String {
         endpoint_switches,
         degraded_periods,
         longest_degraded_s,
+        stream,
     } = reply
     else {
         return "Nothing is connected, so nothing is being counted.".to_string();
@@ -558,6 +559,19 @@ pub fn stats(reply: &StatsReply) -> String {
             duration(*longest_degraded_s)
         )
     });
+    if let Some(s) = stream {
+        // A steady stream of small packets sent through the tunnel (T239): loss, round trip and jitter as a call or a game feels them.
+        lines.push(format!(
+            "Through the tunnel:     {}.{} % lost, {} ms round trip, {} ms jitter ({} probes){}",
+            s.loss_permille / 10,
+            s.loss_permille % 10,
+            s.rtt_ms,
+            s.jitter_ms,
+            s.samples,
+            if s.poor_now { ", poor right now" } else { "" },
+        ));
+        lines.push(format!("Stream poor spells:     {}", s.poor_spells));
+    }
     lines.push(
         "Counted on this computer since the connection came up. These are counts of what \
          happened, not a comparison with not using DNet Engine."
@@ -969,6 +983,7 @@ mod tests {
             endpoint_switches: 0,
             degraded_periods: 1,
             longest_degraded_s: 6,
+            stream: None,
         });
         assert!(text.contains("3 h 12 min"), "{text}");
         assert!(text.contains("2 (1 under a Tier 2 profile"), "{text}");

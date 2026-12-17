@@ -74,7 +74,7 @@ async fn connected_and_slow() {
     let link = service(
         state_connected("Tier2", &["Tier2ProfileActive", "EncryptedDnsOverridden"]),
         Some(paths_two_networks(true)),
-        Some(stats_connected()),
+        Some(stats_connected_with_stream()),
     );
     golden("snapshot-degraded", &snapshot(link, None).await);
 }

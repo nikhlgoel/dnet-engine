@@ -692,6 +692,7 @@ async fn the_session_is_counted_plainly() {
             endpoint_switches: 0,
             degraded_periods: 0,
             longest_degraded: Duration::ZERO,
+            stream: None,
         },
     )));
     let (code, shown) = go(&["stats"], &stub).await;

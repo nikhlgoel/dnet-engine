@@ -1166,6 +1166,10 @@ impl Effects for RealEffects {
         result
     }
 
+    fn stream_probe_enabled(&self) -> bool {
+        true
+    }
+
     fn take_tunnel_sample(&self) -> Option<Option<std::time::Duration>> {
         self.tunnel_sample
             .lock()

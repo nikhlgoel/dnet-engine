@@ -740,7 +740,15 @@ impl DnetService {
                     control: Arc::clone(control),
                 });
         // Used now, and again whenever a saved change replaces the orchestrator.
+        let own_servers = self.signals.clone();
         let build = move |state: &DomainState| -> Handle {
+            // The probe detector must not read the tunnel's own server as a device trying this computer's ports (T238).
+            own_servers.set_own_servers(
+                state
+                    .endpoints()
+                    .iter()
+                    .filter_map(|e| e.address().host().parse::<std::net::IpAddr>().ok()),
+            );
             let (effects, profiles, usable) = RealEffects::new(
                 state.profiles().to_vec(),
                 state.endpoints(),

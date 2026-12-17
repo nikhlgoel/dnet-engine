@@ -51,6 +51,7 @@ pub mod rule_eval;
 pub mod security_signal;
 pub mod selection;
 pub mod session;
+pub mod stream_quality;
 pub mod survival_evidence;
 pub mod telemetry;
 pub mod tick_gap;

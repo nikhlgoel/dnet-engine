@@ -15,6 +15,22 @@ hostile network, a Windows lab and, where it says so, a clean Windows machine. N
 network yet; the checks that need one are listed in [`docs/owner-gates.md`](docs/owner-gates.md), and a first
 release waits for them.
 
+### Loss and poor spells that mean something
+
+The window's **Loss** and **Stability** used to read 0 however the connection felt, because they measured only the first step of the path (your router or phone), once every ten seconds. While you are connected, DNet Engine now sends one tiny packet a second through the tunnel to a public STUN server (Cloudflare's, then Google's if that one does not answer) and counts the answers: the Loss number is the share of those lost in the last minute, and a poor spell is counted when about 5% or more are lost. Each packet is 20 bytes with a random number in it and nothing about you or your computer, so the server learns only the address your connection leaves from, as it would from any program you use. Until ten packets have been sent, and with an older service, Loss shows the old figure and says it is for this network and not through the tunnel. `dnetctl stats` shows the same two lines. One packet a second sees steady loss, not one lost frame.
+
+### No false alarm about your own server
+
+The Notices page no longer says "a device on this network tried several ports on this computer" when the address is one of your own servers. After the connection was dropped and made again a few times in a minute, the server's last packets arrived at ports that were already closed, Windows refused them, and the notice counted them as someone trying doors. Packets from the servers you have set up are now left out of that count; anything from any other address is still noticed.
+
+### Remote desktop and games: the picture no longer freezes in bursts
+
+- **A remote-desktop session connected through DNet but the picture froze and caught up.** The tunnel kept room for only 64 packets per connection and silently dropped the rest of a burst. A video keyframe is 100 to 300 packets sent at once, so most of each one was lost on its way out of the computer that is sharing its screen. The room is now 512 packets. Measured before the change: bursts of 100 packets lost 23 % and bursts of 200 lost 51 % going up, with 0 % loss for bursts of 64 or fewer. **Both computers need the new installer** (the sharing computer is the one that matters most). Not yet re-measured on the real path.
+
+### Remote tools that find each other by hole punching work through the tunnel again
+
+- **A remote-desktop tool failed with "-6024" and "-6023" while DNet was on.** It sends everything from one network port: its name-server requests, its connection attempts to the other computer, and attempts to that computer's home-network addresses. The tunnel keeps one connection per port, and a single packet for a home-network address (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`) ended it, so the answer to the next request was lost. Those addresses are now kept off the tunnel altogether, as the "private ranges stay local" rule always said. The same goes for `100.64.x.x`, the range phone networks and some hotspots use. **Needs the new installer on both computers.** Measured by hand first (one port, one request every 0.4 s, one packet per round to a private address: 0 of 6 answers before the change); not yet seen with a real remote-desktop program after it.
+
 ### Notices about attacks on the network: someone answering for your router
 
 - **A Notices page** with a bell in the top bar, and `dnetctl signals`, for what DNet Engine notices that looks like someone on

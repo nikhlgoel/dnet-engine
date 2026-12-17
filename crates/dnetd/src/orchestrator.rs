@@ -131,6 +131,12 @@ pub trait Effects: Send + Sync + 'static {
         None
     }
 
+    /// Whether to send a steady stream of small probes through the tunnel while connected (T239). Off by default, so the
+    /// stand-ins in tests never open a socket.
+    fn stream_probe_enabled(&self) -> bool {
+        false
+    }
+
     /// One health probe of `endpoint`.
     fn probe_endpoint(
         &self,
@@ -691,6 +697,13 @@ impl<E: Effects> Actor<E> {
             self.telemetry.clone(),
         );
         let attempt = self.attempt;
+        if self.effects.stream_probe_enabled() {
+            tokio::spawn(crate::stream_probe::run(
+                self.telemetry.clone(),
+                Arc::clone(&self.current),
+                attempt,
+            ));
+        }
         let probe_every = (timing.endpoint_probe_every.as_millis()
             / timing.live_check_every.as_millis().max(1))
         .max(1) as u64;

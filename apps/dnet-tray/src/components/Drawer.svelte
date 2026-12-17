@@ -1,6 +1,6 @@
 <script lang="ts">
   import { chips, formatDuration, formatLoss, formatMs } from '../lib/describe';
-  import { en } from '../lib/messages';
+  import { en, fill } from '../lib/messages';
   import type { Snapshot } from '../lib/model';
 
   let { snapshot, onclose }: { snapshot: Snapshot; onclose: () => void } = $props();
@@ -77,7 +77,17 @@
       <dt>{en.drawer.endpointSwitches}</dt>
       <dd class="num">{stats.connected ? stats.endpointSwitches : '—'}</dd>
       <dt>{en.drawer.poorSpells}</dt>
-      <dd class="num">{stats.connected ? stats.degradedPeriods : '—'}</dd>
+      <dd class="num">{stats.connected ? (stats.stream ? stats.stream.poorSpells : stats.degradedPeriods) : '—'}</dd>
+      {#if stats.connected && stats.stream}
+        <dt>{en.drawer.stream}</dt>
+        <dd class="num">
+          {fill(en.drawer.streamLine, {
+            loss: (stats.stream.lossPermille / 10).toFixed(1),
+            rtt: stats.stream.rttMs,
+            jitter: stats.stream.jitterMs,
+          })}
+        </dd>
+      {/if}
       <dt>{en.drawer.longestPoor}</dt>
       <dd class="num">{stats.connected ? formatDuration(stats.longestDegradedS) : '—'}</dd>
     </dl>

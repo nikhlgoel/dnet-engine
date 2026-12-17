@@ -34,6 +34,12 @@ impl ProbeSignals {
 
     /// Apply one refused attempt seen at `now` (`now_ms` since 1970, for the signal's time). `true` if it raised a signal.
     pub fn handle(&mut self, attempt: Attempt, now: Instant, now_ms: u64) -> bool {
+        // The person's own server keeps sending to the tunnel's old local ports for a moment after a reconnect, and the firewall
+        // refuses those: that is the tunnel's traffic, not a device on the network trying doors (T238). A scanner that forged this
+        // source address would go unnoticed by this detector, but the firewall still refuses it, as it does everything else.
+        if self.hub.is_own_server(attempt.remote) {
+            return false;
+        }
         let Some(finding) = self.watch.observe(attempt, now) else {
             return false;
         };
@@ -199,6 +205,40 @@ mod tests {
             .facts
             .iter()
             .any(|(l, v)| l == "What was done" && v.contains("refused")));
+    }
+
+    #[test]
+    fn late_packets_from_the_persons_own_server_are_not_a_scan() {
+        // Measured 2026-12-18: reconnecting the tunnel several times in a minute left the server sending to the core's old
+        // local ports, which Windows refused; ten of them read as "a device tried several ports" naming the person's own
+        // server. The tunnel's own server is not someone trying the computer's ports.
+        let hub = SignalHub::new();
+        let server = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 9));
+        hub.set_own_servers([server]);
+        let mut s = ProbeSignals::new(hub.clone());
+        let t0 = Instant::now();
+        for p in 52000..52030u16 {
+            let mut a = attempt(p);
+            a.remote = server;
+            a.transport = Transport::Udp;
+            assert!(!s.handle(a, t0, 1_000), "from the person's own server");
+        }
+        assert!(hub.list().is_empty());
+        // The same ports from anyone else are still noticed.
+        let mut raised = 0;
+        for p in 52000..52030u16 {
+            raised += usize::from(s.handle(attempt(p), t0, 2_000));
+        }
+        assert_eq!(raised, 1);
+        // And once the server is no longer one of the person's, it is an ordinary address again.
+        hub.set_own_servers([]);
+        let mut raised = 0;
+        for p in 53000..53030u16 {
+            let mut a = attempt(p);
+            a.remote = server;
+            raised += usize::from(s.handle(a, t0, 3_000));
+        }
+        assert_eq!(raised, 1);
     }
 
     #[test]

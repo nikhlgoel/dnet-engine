@@ -8,7 +8,7 @@
 //! The hub only records. It sends nothing and answers nobody: what a signal names is another device, and the response to
 //! it is local (log, tell the person, block on this computer), never contact (ADR-0011 §2).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -23,6 +23,9 @@ pub struct SignalHub {
     /// Addresses the network is known to depend on (the router), by what they are. A notice that names one of them says so: a
     /// source address can be forged, and the router's is the first one an attacker would forge or a person would not suspect.
     infrastructure: Arc<Mutex<HashMap<IpAddr, &'static str>>>,
+    /// The addresses of the servers the person has set up (T238). Late packets from one of them reach the computer after a
+    /// reconnect and are refused by the firewall; they are the tunnel's own traffic, not a device trying the computer's ports.
+    own_servers: Arc<Mutex<HashSet<IpAddr>>>,
     /// What each watcher can see now. "Nothing noticed" means something only beside this.
     health: Arc<Mutex<HashMap<Watcher, Health>>>,
 }
@@ -55,6 +58,22 @@ impl SignalHub {
             .infrastructure
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = addresses.into_iter().collect();
+    }
+
+    /// Replace the set of the person's own servers' addresses (a host given by name is not in it: only an address is known).
+    pub fn set_own_servers(&self, addresses: impl IntoIterator<Item = IpAddr>) {
+        *self
+            .own_servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = addresses.into_iter().collect();
+    }
+
+    /// Whether `ip` is one of the person's own servers.
+    pub fn is_own_server(&self, ip: IpAddr) -> bool {
+        self.own_servers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(&ip)
     }
 
     /// What `ip` is to the network, if it is one of its own addresses ("your router").

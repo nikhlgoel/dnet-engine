@@ -499,6 +499,11 @@ USERS_START = '"users": [\n'
 USERS_END = "\n      ],"
 REALITY_TAG = '"tag": "reality-in"'
 HY2_TAG = '"tag": "hy2-in"'
+# A server that also carries both methods on port 443 (the one a restrictive network lets out) has a second inbound of each,
+# which takes the same devices: without them a device added later is refused there ("unknown UUID", T235). Absent on a server
+# that has only one of each, and then left alone.
+REALITY_TAG_443 = '"tag": "reality-in-443"'
+HY2_TAG_443 = '"tag": "hy2-in-443"'
 
 
 def user_name(device):
@@ -576,7 +581,9 @@ def config_with(config_path, devices):
     out = text[:start] + peers_text(devices) + text[end:]
     for tag, make_line, field_lines in (
         (REALITY_TAG, lambda u: '        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' % u["uuid"], users_text),
+        (REALITY_TAG_443, lambda u: '        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' % u["uuid"], users_text),
         (HY2_TAG, lambda u: '        { "name": "dnet", "password": "%s" }' % u["password"], hy2_users_text),
+        (HY2_TAG_443, lambda u: '        { "name": "dnet", "password": "%s" }' % u["password"], hy2_users_text),
     ):
         bounds = block_bounds(out, tag)
         if bounds is None:

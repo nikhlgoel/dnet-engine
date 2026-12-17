@@ -239,6 +239,10 @@ pub struct TunInbound {
     /// `hijack`: native per-interface DNS plus port-53 hijacking into the TUN — the
     /// core-side half of DNS-leak prevention.
     pub dns_mode: &'static str,
+    /// Ranges the system keeps off the tunnel's routes (T234): the private ranges, so a packet for one never
+    /// reaches the session its socket's other packets travel in. Absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub route_exclude_address: Vec<String>,
 }
 
 /// An outbound. Untagged: each variant carries its own `type` field, so serialization
@@ -406,7 +410,7 @@ pub fn generate_primary_core_config(
             // chain decides every non-bypassed query before this is consulted.
             final_server: LOCAL_DNS.to_string(),
         },
-        inbounds: vec![tun_inbound()],
+        inbounds: vec![tun_inbound(input.rules)],
         outbounds: vec![proxy, direct_outbound()],
         endpoints: Vec::new(),
         route: Route {
@@ -420,7 +424,7 @@ pub fn generate_primary_core_config(
 }
 
 /// The tunnel inbound every generated configuration has.
-pub(crate) fn tun_inbound() -> TunInbound {
+pub(crate) fn tun_inbound(rules: &[RoutingRule]) -> TunInbound {
     TunInbound {
         kind: "tun",
         tag: TUN_TAG.to_string(),
@@ -429,6 +433,7 @@ pub(crate) fn tun_inbound() -> TunInbound {
         auto_route: true,
         strict_route: true,
         dns_mode: "hijack",
+        route_exclude_address: crate::tun_routes::route_excludes(rules, TUN_ADDRESS),
     }
 }
 

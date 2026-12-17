@@ -113,8 +113,42 @@ describe('strip', () => {
     const [latency, jitter, loss, stability] = strip(snap('ok'));
     expect(latency).toMatchObject({ value: '43', unit: 'ms', none: false });
     expect(jitter).toMatchObject({ value: '4', unit: 'ms' });
-    expect(loss).toMatchObject({ value: '2', unit: '%' });
+    expect(loss).toMatchObject({ value: '0.0', unit: '%', label: 'Loss' });
     expect(stability?.value).toBe('0 poor spells');
+  });
+
+  it('loss and poor spells are the stream sent through the tunnel when there is one (T239), and say so', () => {
+    const [, , loss, stability] = strip(snap('warn'));
+    expect(loss).toMatchObject({ value: '5.2', unit: '%', label: 'Loss', none: false });
+    expect(loss?.context).toBe('through the tunnel · last 60 probes');
+    expect(loss?.name).toContain('through the tunnel');
+    expect(stability?.value).toBe('1 poor spell');
+    expect(stability?.context).toMatch(/^poor right now · /);
+    expect(stability?.name).toContain('poor right now');
+  });
+
+  it('ten percent and more is shown whole, below that to a tenth', () => {
+    const s = snap('warn');
+    if (!s.stats.connected || !s.stats.stream) throw new Error('the scene has a stream');
+    s.stats.stream.lossPermille = 124;
+    expect(strip(s)[2]?.value).toBe('12');
+    s.stats.stream.lossPermille = 99;
+    expect(strip(s)[2]?.value).toBe('9.9');
+    s.stats.stream.lossPermille = 0;
+    expect(strip(s)[2]?.value).toBe('0.0');
+  });
+
+  it('without a stream reading (an older service, or the first seconds) loss is the network probe’s, and says it is not through the tunnel', () => {
+    const s = snap('ok');
+    if (!s.stats.connected) throw new Error('connected');
+    s.stats.stream = null;
+    const [, , loss, stability] = strip(s);
+    expect(loss).toMatchObject({ value: '2', unit: '%', label: 'Loss, this network' });
+    expect(loss?.context).toBe('not through the tunnel');
+    // The spell count is then the network's own.
+    s.stats.degradedPeriods = 3;
+    expect(strip(s)[3]?.value).toBe('3 poor spells');
+    expect(stability?.context).not.toMatch(/poor right now/);
   });
 
   it('every cell has an accessible name that says what it measured', () => {

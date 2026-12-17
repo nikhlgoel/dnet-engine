@@ -1133,3 +1133,90 @@ fn a_device_gets_a_password_of_its_own_on_the_hysteria_carrier_too_and_loses_it_
         "the removed device's password still works"
     );
 }
+
+/// T235: a server that carries the same methods on a second, restrictive-network-friendly port (the live fast server has
+/// `reality-in-443` and `hy2-in-443` beside `reality-in` and `hy2-in`) must give a new device its logins on **every** such
+/// inbound. Found 2026-12-17: a friend added through the window got "unknown UUID" on port 443 and never connected there.
+#[test]
+fn a_device_gets_its_logins_on_the_port_443_inbounds_too_and_loses_them_with_the_device() {
+    let s = server!(&[]);
+    let kind = ["wire", "guard"].concat();
+    let shared = "shared-secret-0123456789abcd";
+    let uuid0 = "bf000d23-0752-40b4-affe-68f7707a9661";
+    // The 443 inbounds as they were written by hand: one object over several lines each, the 8443 and 44443 ones as the script writes them.
+    let config = format!(
+        "{{\n  \"inbounds\": [\n    {{\n      \"type\": \"hysteria2\",\n      \"tag\": \"hy2-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"password\": \"{shared}\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"vless\",\n      \"tag\": \"reality-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"uuid\": \"{uuid0}\", \"flow\": \"xtls-rprx-vision\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"vless\",\n      \"tag\": \"reality-in-443\",\n      \"users\": [\n        {{\n          \"name\": \"dnet\",\n          \"uuid\": \"{uuid0}\",\n          \"flow\": \"xtls-rprx-vision\"\n        }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"hysteria2\",\n      \"tag\": \"hy2-in-443\",\n      \"users\": [\n        {{\n          \"name\": \"dnet\",\n          \"password\": \"{shared}\"\n        }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }}\n  ],\n  \"endpoints\": [\n    {{\n      \"type\": \"{kind}\",\n      \"tag\": \"session-in\",\n      \"listen_port\": 1,\n      \"peers\": [\n        {{ \"public_key\": \"{}\", \"allowed_ips\": [ \"10.9.0.2/32\" ] }}\n      ]\n    }}\n  ]\n}}\n",
+        key(1)
+    );
+    std::fs::write(s.config(), config).unwrap();
+    assert_eq!(s.sync(&[key(1)]).0, 0);
+    let (code, out, err) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 0, "{err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let login = result["hy2_login"].as_str().unwrap().to_owned();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap(),
+        )
+        .unwrap()
+    };
+    let staged = read();
+    let inbound = |tag: &str| {
+        staged["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == tag)
+            .unwrap_or_else(|| panic!("no inbound {tag}"))["users"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let reality_8443 = inbound("reality-in");
+    let device_uuid = reality_8443
+        .iter()
+        .find(|u| u["name"] == "device-3")
+        .expect("the new device on the 8443 inbound")["uuid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for tag in ["reality-in", "reality-in-443"] {
+        let users = inbound(tag);
+        assert!(
+            users
+                .iter()
+                .any(|u| u["name"] == "device-3" && u["uuid"] == device_uuid.as_str()),
+            "{tag} lacks the new device: {users:?}"
+        );
+        assert_eq!(users[0]["uuid"], uuid0, "the shared one stays, first");
+    }
+    for tag in ["hy2-in", "hy2-in-443"] {
+        let users = inbound(tag);
+        assert!(
+            users
+                .iter()
+                .any(|u| u["name"] == "device-3" && u["password"] == login.as_str()),
+            "{tag} lacks the new device: {users:?}"
+        );
+        assert_eq!(users[0]["password"], shared, "the shared one stays, first");
+    }
+    s.commit();
+    let (code, _, err) = s.remove(&key(2));
+    assert_eq!(code, 0, "{err}");
+    let staged = read();
+    for tag in ["reality-in", "reality-in-443", "hy2-in", "hy2-in-443"] {
+        let users = staged["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == tag)
+            .unwrap()["users"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            users.iter().all(|u| u["name"] != "device-3"),
+            "{tag} still lets the removed device in: {users:?}"
+        );
+    }
+}

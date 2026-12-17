@@ -297,20 +297,25 @@ export function strip(s: Snapshot): Cell[] {
   };
 
   const stats = s.stats;
-  const poor = stats.connected ? stats.degradedPeriods : 0;
+  const stream = stats.connected ? stats.stream : null;
+  // A steady stream of small packets sent through the tunnel is what a call or a game feels. When it has a reading, the
+  // spell count is its count; before that (or from a service that does not send one) it is the network probe's.
+  const poor = stats.connected ? (stream ? stream.poorSpells : stats.degradedPeriods) : 0;
   const stability: Cell = stats.connected
     ? {
         key: 'stability',
         label: en.instruments.stability,
         value: plural(en.instruments.poorSpells, poor),
         unit: '',
-        context: fill(en.instruments.session, {
-          duration: formatDuration(stats.connectedForS),
-          changes: plural(en.instruments.changes, stats.networkChanges),
-        }),
+        context:
+          (stream?.poorNow ? `${en.instruments.poorNow} · ` : '') +
+          fill(en.instruments.session, {
+            duration: formatDuration(stats.connectedForS),
+            changes: plural(en.instruments.changes, stats.networkChanges),
+          }),
         trace: [],
         none: false,
-        name: `${en.instruments.stability}: ${plural(en.instruments.poorSpells, poor)}`,
+        name: `${en.instruments.stability}: ${plural(en.instruments.poorSpells, poor)}${stream?.poorNow ? `, ${en.instruments.poorNow}` : ''}`,
       }
     : {
         key: 'stability',
@@ -323,10 +328,31 @@ export function strip(s: Snapshot): Cell[] {
         name: `${en.instruments.stability}: ${none}`,
       };
 
+  /** Loss as the stream saw it through the tunnel, one decimal below 10 %; else the network probe's, said to be that. */
+  const lossCell = (): Cell => {
+    if (stream) {
+      const pct = stream.lossPermille / 10;
+      const shown = pct < 10 ? pct.toFixed(1) : String(Math.round(pct));
+      const context = fill(en.instruments.streamContext, { probes: stream.samples });
+      return {
+        key: 'loss',
+        label: en.instruments.loss,
+        value: shown,
+        unit: '%',
+        context,
+        trace: [],
+        none: false,
+        name: `${en.instruments.loss} ${shown} percent, ${context}`,
+      };
+    }
+    const cell = numeric('loss', en.instruments.lossNetwork, '%', path?.loss ?? null, (n) => String(Math.round(n * 100)), en.instruments.notThroughTunnel);
+    return cell;
+  };
+
   return [
     numeric('latency', en.instruments.latency, 'ms', path?.rttMs ?? null, (n) => String(Math.round(n)), path ? typicalLine(path) : ''),
     numeric('jitter', en.instruments.jitter, 'ms', path?.jitterMs ?? null, (n) => String(Math.round(n)), ''),
-    numeric('loss', en.instruments.loss, '%', path?.loss ?? null, (n) => String(Math.round(n * 100)), ''),
+    lossCell(),
     stability,
   ];
 }

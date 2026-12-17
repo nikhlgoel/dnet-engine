@@ -299,7 +299,7 @@ pub fn generate_session_config(input: SessionInput<'_>) -> Result<PrimaryCoreCon
             rules: dns_rules(input.rules, None),
             final_server: LOCAL_DNS.to_string(),
         },
-        inbounds: vec![tun_inbound()],
+        inbounds: vec![tun_inbound(input.rules)],
         outbounds,
         endpoints: vec![session_endpoint(
             CARRIER_TAG,

@@ -170,15 +170,34 @@ fn stats_view(stats: Option<&StatsReply>) -> Value {
             endpoint_switches,
             degraded_periods,
             longest_degraded_s,
-        }) => json!({
-            "connected": true,
-            "connectedForS": connected_for_s,
-            "networkChanges": network_changes,
-            "changesThatDropConnections": changes_that_drop_connections,
-            "methodSwitches": method_switches,
-            "endpointSwitches": endpoint_switches,
-            "degradedPeriods": degraded_periods,
-            "longestDegradedS": longest_degraded_s,
-        }),
+            stream,
+        }) => {
+            let mut value = json!({
+                "connected": true,
+                "connectedForS": connected_for_s,
+                "networkChanges": network_changes,
+                "changesThatDropConnections": changes_that_drop_connections,
+                "methodSwitches": method_switches,
+                "endpointSwitches": endpoint_switches,
+                "degradedPeriods": degraded_periods,
+                "longestDegradedS": longest_degraded_s,
+            });
+            // What a steady stream of small packets saw through the tunnel (T239): absent until enough have been sent, and from
+            // a service that does not measure it.
+            if let (Some(stream), Some(object)) = (stream, value.as_object_mut()) {
+                object.insert(
+                    "stream".into(),
+                    json!({
+                        "lossPermille": stream.loss_permille,
+                        "rttMs": stream.rtt_ms,
+                        "jitterMs": stream.jitter_ms,
+                        "samples": stream.samples,
+                        "poorSpells": stream.poor_spells,
+                        "poorNow": stream.poor_now,
+                    }),
+                );
+            }
+            value
+        }
     }
 }
