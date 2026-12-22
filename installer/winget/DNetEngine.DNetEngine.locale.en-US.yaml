@@ -1,7 +1,7 @@
 # T114 — winget default-locale manifest, rendered by .github/workflows/release.yml.
 # Wording follows the constitution's legal posture and FR-033: a self-hosted resilience client, never a
 # bypass tool, and no claim to hide that a tunnel is in use.
-# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.9.0.schema.json
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.28.0.schema.json
 PackageIdentifier: DNetEngine.DNetEngine
 PackageVersion: ${VERSION}
 PackageLocale: en-US
@@ -27,4 +27,4 @@ Tags:
   - self-hosted
 ReleaseNotesUrl: https://github.com/nikhlgoel/dnet-engine/releases/tag/v${VERSION}
 ManifestType: defaultLocale
-ManifestVersion: 1.9.0
+ManifestVersion: 1.28.0
