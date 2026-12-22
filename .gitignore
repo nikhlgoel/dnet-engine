@@ -141,24 +141,6 @@ testing/spike-r4/wsl-lab-*
 # The lab's log, and the previous run's copy, which names the account that ran it.
 testing/spike-r4/wsl-lab.log*
 
-# ---------- AI assistant files: local tooling, not part of the project ----------
-# Skills, agent instructions and workflow scaffolding used while working on the project with an AI
-# assistant. They are for whoever works on it locally, not for the product, so they are not
-# published. The directory a skill lives in and the rules a person gives the assistant are theirs.
-.claude/
-CLAUDE.md
-CLAUDE.local.md
-.claudeignore
-.mcp.json
-# The assistant's working notes (where the last session stopped, open questions, dead ends).
-.agent/
-# Other assistants' instruction files: the same rule as CLAUDE.md, in case the tool is switched.
-AGENTS.md
-GEMINI.md
-.cursor/
-.cursorrules
-.aider*
-
 # Spec Kit scaffolding (templates, scripts, workflow definitions, tool manifests) is tooling and
 # stays local. The constitution is different: it is the project's governing document, and code,
 # CI messages, docs and specs refer to it by this path, so it is published.
@@ -171,7 +153,7 @@ GEMINI.md
 graphify-out/
 
 # ---------- Local tool caches and lab artefacts ----------
-# Output of the commands in LOCAL-COMMANDS.md, kept for the assistant on that machine to read.
+# Output of the commands in LOCAL-COMMANDS.md.
 .local-logs/
 .ruff_cache/
 .pytest_cache/

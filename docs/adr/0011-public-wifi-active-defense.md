@@ -93,7 +93,7 @@ useful to hand to someone else later (source address, port, the gateway's claime
 "details" disclosure in the window, never only a bare toast. A new drawer (reusing `Drawer.svelte`'s pattern) lists
 history; a bell with an unread count sits where the version chip is today. The underlying event is a new, typed,
 small surface over the same control pipe the window already reads from — no new window capability, no `@html`, same
-cleaning rule as every other string from the service (CLAUDE.md, R4).
+cleaning rule as every other string from the service (the contributor rules, R4).
 
 ## 5. Phasing (T222-T227, none started)
 
@@ -107,8 +107,8 @@ cleaning rule as every other string from the service (CLAUDE.md, R4).
   review before merge, since it reads link-layer data the process does not read today.
 - **T225**: rogue-DHCP detection (3.3). Same review gate.
 - **T226**: the host-probe signal (3.2), reading WFP's own block log rather than adding a packet filter.
-- **T227**: a written note (this file, section 2, restated) linked from `CLAUDE.md`'s rules list, so a future session
+- **T227**: a written note (this file, section 2, restated) linked from the contributor rules' rules list, so later work
   reads the refusal before it reads the rest of this ADR.
 
 Each of T222-226 lands as its own reviewed, tested change, in the same small-commits discipline as everything else
-here (CLAUDE.md) — not as one pass that touches the privileged process five ways at once.
+here (the contributor rules) — not as one pass that touches the privileged process five ways at once.

@@ -4,7 +4,7 @@
 now under way; current delivery status lives in `specs/001-network-resilience-client/tasks.md`.
 Reconciled with that status on 2026-10-16 (§6.7).
 **Date:** 2026-09-10
-**Reviews:** `docs/archive/DNet-Engine-Research.md` (unverified source blueprint), `docs/Steps.docx` (Spec Kit + Docker test-rig guide)
+**Reviews:** the original research blueprint (unverified) and a tooling and test-rig guide (neither is published)
 
 This document records (1) a critical review of the source research, (2) the decisions taken to
 resolve its open questions, and (3) the corrections applied to those decisions. It is the input to
@@ -67,7 +67,7 @@ bypass. This is both accurate and protective of the project.
 - **Chromium Native Messaging as the browser IPC channel** — correct choice, for the right reason
   (loopback ports are frequently blocked by endpoint security), though the process topology
   described is wrong (C8).
-- **Docker + `tc netem` local test harness** (from `Steps.docx`) — this is the single best idea in
+- **Docker + `tc netem` local test harness** (from the test-rig guide) — this is the single best idea in
   the source material and is promoted to a **Phase 0 deliverable**. Nothing gets tested against a
   live institutional network.
 

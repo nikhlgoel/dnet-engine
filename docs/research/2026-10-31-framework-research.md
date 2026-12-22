@@ -120,7 +120,7 @@ notion of "this network class blocks UDP".
 
 **W8. The riskiest and least-tested code is the Windows platform layer.** The second core (AmneziaWG) needs its own adapter,
 so the project carries the routing-loop hazard (host route before tunnel, rewrite before rebind, and the rest of
-`CLAUDE.md`'s ordering rules). That layer has the lowest coverage (A.2) and its gate (T055/T098a) has never passed.
+the contributor rules' ordering rules). That layer has the lowest coverage (A.2) and its gate (T055/T098a) has never passed.
 
 **W9. No component model, so no honest "which part failed".** The service reports one overall state and a reason. It cannot
 say that the adapter is up, the primary core has restarted three times, one network is lossy and one endpoint is not

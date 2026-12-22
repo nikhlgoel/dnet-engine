@@ -1,7 +1,7 @@
 # What decides how fast and how smooth the connection is: measurements and what to do (T227)
 
-Measured 2026-12-13 on the owner's computer (Wi-Fi, a home line in north India), against the "fast" server in Mumbai
-(130.210.108.141), with the scripts in `testing/real-network/` (`Compare-Speed.ps1`, `Measure-Responsiveness.ps1`). Small
+Measured 2026-12-13 on the owner's computer (Wi-Fi, a home line in north India), against a test server in a cloud
+region in the same country, with the scripts in `testing/real-network/` (`Compare-Speed.ps1`, `Measure-Responsiveness.ps1`). Small
 transfers on purpose (the owner's line is throttled after heavy tests). One afternoon, one line, one server: **read these as
 "what was seen once", not as laws.** Anything not measured says so.
 

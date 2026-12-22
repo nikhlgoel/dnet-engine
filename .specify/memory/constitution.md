@@ -6,7 +6,7 @@ an exit node the user owns, resolving DNS locally via a FakeIP pool, routing by 
 over seamlessly between Wi-Fi and cellular.
 
 Authoritative background: `docs/Research-Critique.md` (decisions D1–D10, findings C1–C13, open items
-O1–O6). That document supersedes `docs/archive/DNet-Engine-Research.md` wherever the two disagree.
+O1–O6). That document supersedes the original research blueprint (not published) wherever the two disagree.
 
 ## Core Principles
 
@@ -28,7 +28,7 @@ alternative is six months spent reimplementing `sing-box` badly.
 
 ### II. Verify Against Primary Sources; Never Against the Blueprint
 
-`docs/archive/DNet-Engine-Research.md` is an unverified source blueprint whose citation list does not
+the original research blueprint (not published) is an unverified source blueprint whose citation list does not
 support its technical claims (finding C13). It is context, not truth.
 
 Before any protocol-level detail enters a spec, plan, or implementation it must be verified against
@@ -160,7 +160,7 @@ its spec and plan exist. Open items O1–O6 in `docs/Research-Critique.md` gate 
 **Phase gates.** Phases 0 through 7 in `docs/Research-Critique.md` §5 are ordered and gated. Each
 gate is a demonstrable behaviour inside the Phase 0 harness, not a code review opinion.
 
-**Context discipline.** `CLAUDE.md` points at `.specify/memory/constitution.md` and
+**Context discipline.** the contributor rules points at `.specify/memory/constitution.md` and
 `docs/Research-Critique.md`; directory-scoped rules carry subsystem detail so the root file stays
 small. When context is lost, recover it from these documents rather than from memory or from the
 original blueprint.
@@ -175,7 +175,7 @@ operations, key material, routing rules, or the transport-profile update channel
 
 ## Governance
 
-This constitution supersedes all other practices, and supersedes `docs/archive/DNet-Engine-Research.md`
+This constitution supersedes all other practices, and supersedes the original research blueprint (not published)
 wherever they conflict.
 
 Amendments require an entry in `docs/Research-Critique.md` recording the change and its reason, a

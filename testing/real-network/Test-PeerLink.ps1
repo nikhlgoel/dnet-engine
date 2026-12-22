@@ -5,7 +5,7 @@
 
 .DESCRIPTION
   1. Run it on your computer. It asks a public STUN server what address the internet sees you at, and prints it (for
-     example 130.210.108.141:51234). With DNet Engine connected that is the server's address; without it, your own
+     example 203.0.113.10:51234). With DNet Engine connected that is the server's address; without it, your own
      network's.
   2. Send that line to the other person, and type theirs when asked (or pass it with -Peer). Do this on both sides within
      about a minute.
