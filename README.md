@@ -204,6 +204,12 @@ it asks is considered, programs it runs as SYSTEM must live in places ordinary u
 and everything read from the other end of the pipe is treated as untrusted input. If you find a
 security problem, please report it privately to the maintainer rather than in a public issue.
 
+## Code signing policy
+
+Releases are signed with the project's own key and attested; the project is applying to the SignPath Foundation for a
+certificate Windows trusts. Roles, what is signed and the privacy statement are in the
+[code signing policy](docs/code-signing-policy.md).
+
 ## Licence
 
 GPL-3.0-or-later. Third-party components, their licences and the obligations they carry are listed in

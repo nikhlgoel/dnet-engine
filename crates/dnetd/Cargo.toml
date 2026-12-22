@@ -40,3 +40,6 @@ dnet-view = { workspace = true }
 ed25519-dalek = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["test-util", "macros", "rt", "time", "sync", "net", "io-util"] }
+
+[build-dependencies]
+winresource = { workspace = true }

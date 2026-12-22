@@ -24,6 +24,8 @@ repository = "https://github.com/nikhlgoel/dnet-engine"
 authors = ["DNet Engine contributors"]
 
 [workspace.dependencies]
+# The Windows version resource of the service and the command-line tool (T245).
+winresource = "0.1.34"
 # Internal
 dnet-core = { path = "crates/dnet-core" }
 dnet-ipc = { path = "crates/dnet-ipc" }

@@ -112,5 +112,6 @@ tag never rehearses and never runs without its own approval.
 Not needed to test. When the program is stable, two routes remove the warning: the **SignPath Foundation**
 (free signing for open-source projects, by application; it signs with its own certificate after verifying the build
 came from this repository), or a purchased code-signing certificate (hundreds of dollars a year, with a hardware
-key). Microsoft's own signing service lists individuals in the USA and Canada only. Either replaces the step that
+key). Microsoft's own signing service lists individuals in the USA and Canada only. The conditions and the project's
+statement are in [code-signing-policy.md](code-signing-policy.md). Either replaces the step that
 runs `Sign-Files.ps1`; the attestation stays.
