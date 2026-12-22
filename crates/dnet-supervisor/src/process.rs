@@ -376,8 +376,13 @@ mod tests {
         core.wait_ready(Duration::from_secs(10)).await.unwrap();
         core.kill(Duration::from_secs(5)).await.unwrap();
 
+        // A port that is bound and never listened on: nothing can answer there, and no test running beside this one can be given
+        // it. (`port + 1` could be, and was, on the build machine.)
+        let dead = tokio::net::TcpSocket::new_v4().unwrap();
+        dead.bind((std::net::Ipv4Addr::LOCALHOST, 0).into())
+            .unwrap();
         let mut gone = cmd("exit 3", None);
-        gone.ready_port = Some(port + 1); // nothing listens there
+        gone.ready_port = Some(dead.local_addr().unwrap().port());
         let mut core = spawn(&gone).unwrap();
         let started = std::time::Instant::now();
         let error = core.wait_ready(Duration::from_secs(30)).await.unwrap_err();
