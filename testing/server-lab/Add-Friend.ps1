@@ -18,16 +18,16 @@
   Everyone on the server shares its speed. The server holds at most 8 devices (yours is one).
 
   Needs: your SSH key for the server, and `testing/server-lab/.state/fast/credentials.json` (made when the server was
-  set up; for the older free machine pass -Server 130.210.116.219 and -Credentials .state\oracle\credentials.json; it holds your keys, keep it private). Builds the helper with cargo the first time.
+  set up; pass -Server <its address>, and -Credentials for a second server; it holds your keys, keep it private). Builds the helper with cargo the first time.
 #>
 [CmdletBinding()]
 param(
     [switch]$Add, [switch]$Remove, [switch]$List,
     [string]$Request, [string]$RequestText,
     [string]$Label = 'DNet server',
-    [string]$Server = '130.210.108.141',
+    [Parameter(Mandatory)][string]$Server,
     [string]$User = 'ubuntu',
-    [string]$Key = (Join-Path $HOME '.ssh\dnet-oracle'),
+    [string]$Key = (Join-Path $HOME '.ssh\id_ed25519'),
     [string]$Credentials
 )
 

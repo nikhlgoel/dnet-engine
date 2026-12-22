@@ -439,8 +439,8 @@ mod tests {
     #[test]
     fn a_host_is_a_plain_name_or_address_from_the_stored_address() {
         assert_eq!(
-            host_of("130.210.108.141:51820").as_deref(),
-            Some("130.210.108.141")
+            host_of("203.0.113.10:51820").as_deref(),
+            Some("203.0.113.10")
         );
         assert_eq!(
             host_of("vpn.example.net:443").as_deref(),

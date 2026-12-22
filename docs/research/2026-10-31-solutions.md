@@ -326,7 +326,7 @@ Each is a yes/no with a negative control; none is an exploration.
 Before step 2 the code that matters most is small: the nudge, the client configuration shape, and the server profile. The Rust
 changes land in `dnet-config` (the generator), `dnetd` (the switch and nudge, power events, the job object), `dnet-provision` (the
 server script) and `dnet-ipc` (pending changes, read-only split). All of it touches the privileged-operation, IPC and
-core-configuration list in `CLAUDE.md`, so every commit needs the mandatory security review.
+core-configuration list in the contributor rules, so every commit needs the mandatory security review.
 
 ---
 

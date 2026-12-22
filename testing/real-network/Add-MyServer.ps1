@@ -8,12 +8,12 @@
   and then a small window asks you to type yes. This script asks for the change, finds it, and starts that approval.
   Nothing happens until you approve it. The credentials file holds your keys: keep it, and never send it to anyone.
 
-  .\Add-MyServer.ps1 -Name "Fast server" -Address 130.210.108.141 -Credentials "$HOME\Documents\DNet server (keep private)\fast-credentials.json"
+  .\Add-MyServer.ps1 -Name "My server" -Address 203.0.113.10 -Credentials .\my-credentials.json
 #>
 param(
-    [string]$Name = 'My fast server',
-    [string]$Address = '130.210.108.141',
-    [string]$Credentials = (Join-Path $PSScriptRoot 'fast-credentials.json')
+    [string]$Name = 'My server',
+    [Parameter(Mandatory)][string]$Address,
+    [string]$Credentials = (Join-Path $PSScriptRoot 'my-credentials.json')
 )
 $ctl = 'C:\Program Files\DNet Engine\dnetctl.exe'
 if (-not (Test-Path $ctl)) { throw 'DNet Engine is not installed here.' }

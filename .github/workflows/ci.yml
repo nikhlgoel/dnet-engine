@@ -77,7 +77,7 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - run: cargo check --workspace --all-targets
 
-  # CLAUDE.md: a change must not break the Linux build. dnetd is Windows-only and is not built here; the
+  # the contributor rules: a change must not break the Linux build. dnetd is Windows-only and is not built here; the
   # crates that are meant to be portable are linted exactly as on Windows.
   linux-portable:
     name: Linux (portable crates)
