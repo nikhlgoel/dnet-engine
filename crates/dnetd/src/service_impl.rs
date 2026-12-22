@@ -65,6 +65,9 @@ pub struct DnetService {
     /// mutating request is refused, exactly as after a failed recovery: the service keeps answering
     /// read-only queries so the user can see why, and it never saves over a file it could not read.
     config_refusal: Option<String>,
+    /// What was noticed about an attack on the network (T222). For the life of the service, not of a connection: a detector
+    /// raises into it with no tunnel up, and it is still there when the person looks.
+    signals: crate::signal_hub::SignalHub,
     /// The connection orchestrator (T126), once one is attached. Without it, connecting is not
     /// available and `GetState` reports the idle state. Replaced, while idle, when a configuration
     /// change is saved (see `rebuild`).
@@ -103,6 +106,16 @@ pub struct DnetService {
     hold_changes: bool,
     /// What each part of the connection last reported and when its state changed (T170).
     components: Mutex<crate::components::Tracker>,
+    /// Woken when a person asks to quit completely (`Shutdown`, T214): whatever runs the service waits on it beside
+    /// the control listener and stops the service when it fires.
+    stop: Arc<tokio::sync::Notify>,
+    /// A person has asked to quit completely: nothing may connect from now on, or the connection would be remembered as on
+    /// again and come back at the next start.
+    quitting: std::sync::atomic::AtomicBool,
+    /// The window programs that announced themselves, and whether one was ended from outside (T240).
+    apps: Mutex<crate::app_watch::AppWatch>,
+    /// What looks at processes for [`Request::WatchApp`]; none in a build that cannot.
+    processes: Option<Arc<dyn crate::app_watch::Processes>>,
 }
 
 /// Starts a requested check and says which network it will use, or that one is under way.
@@ -178,6 +191,27 @@ impl crate::keep_trying::Retry for DnetService {
             }
             Err(_) => Tick::InProgress,
         }
+    }
+}
+
+impl crate::portal_recheck::Awaiting for DnetService {
+    fn awaiting_sign_in(&self) -> bool {
+        use dnet_core::session::FailureCause;
+
+        let left_on = matches!(
+            self.intent.as_ref().map(Intent::load),
+            Some(Remembered::On { .. })
+        );
+        left_on
+            && self.orchestrator().is_some_and(|o| {
+                o.is_idle() && o.snapshot().failure == Some(FailureCause::CaptivePortalUnsatisfied)
+            })
+    }
+
+    fn connect_now(&self) {
+        use crate::keep_trying::Retry;
+
+        let _ = self.retry_if_left_on();
     }
 }
 
@@ -274,6 +308,7 @@ impl DnetService {
             events: EventBus::new(),
             config_refusal: None,
             orchestrator: Arc::new(Mutex::new(None)),
+            signals: crate::signal_hub::SignalHub::new(),
             rebuild: None,
             configurator: None,
             definitions: SharedDefinitions::default(),
@@ -284,6 +319,10 @@ impl DnetService {
             server_setup: None,
             joining: crate::devices::Joining::new(),
             inviting: crate::devices::Inviting::new(),
+            stop: Arc::new(tokio::sync::Notify::new()),
+            quitting: std::sync::atomic::AtomicBool::new(false),
+            apps: Mutex::new(crate::app_watch::AppWatch::new()),
+            processes: None,
             pending: Mutex::new(crate::approval::PendingChanges::new()),
             approving: Mutex::new(()),
             hold_changes: true,
@@ -418,10 +457,182 @@ impl DnetService {
         })
     }
 
+    /// Watch the hardware address that answers for each router, for as long as the service exists (T224). A change becomes a
+    /// notice for the person; it never touches the connection. It holds the service weakly, so it ends with it.
+    #[cfg(windows)]
+    pub fn keep_watching_the_router(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        let hub = self.signals.clone();
+        // If the watch ever stops by itself (a panic), the person is told on the Notices page, and it is started again: a
+        // watch that is gone must not look like a quiet network.
+        tokio::spawn(async move {
+            use dnet_core::security_signal::{Health, Watcher};
+            loop {
+                let alive = weak.clone();
+                let ended = tokio::spawn(crate::router_watch::run(
+                    Arc::new(crate::router_watch::WindowsRouterSource),
+                    hub.clone(),
+                    move || alive.strong_count() > 0,
+                    crate::router_watch::EVERY,
+                ))
+                .await;
+                if weak.strong_count() == 0 {
+                    return;
+                }
+                tracing::error!(?ended, "the router watch stopped while the service is still running; starting it again");
+                for w in [Watcher::Router, Watcher::Dhcp] {
+                    hub.set_health(
+                        w,
+                        Health::Stopped("it stopped unexpectedly and is being started again"),
+                    );
+                }
+                tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+            }
+        })
+    }
+
+    /// Ask the network, every few seconds, whether it still wants a sign-in while the connection is failed for that reason, and
+    /// connect again the moment it does not (T229). It holds the service weakly, so it ends with it.
+    #[cfg(windows)]
+    pub fn keep_watching_for_the_sign_in(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        tokio::spawn(crate::portal_recheck::run(
+            Arc::downgrade(self),
+            crate::portal_recheck::EVERY,
+            || crate::portal_probe::detect(std::time::Duration::from_secs(4)),
+        ))
+    }
+
+    /// Watch what the firewall refuses from the network, for as long as the service exists (T226). A device trying many ports
+    /// becomes a notice for the person; nothing is sent to it and no connection is touched. On its own thread, because the
+    /// firewall's feed is read by waiting for it; it holds the service weakly and ends within a second of it going.
+    #[cfg(windows)]
+    pub fn keep_watching_for_probes(self: &Arc<Self>) {
+        let weak = Arc::downgrade(self);
+        let hub = self.signals.clone();
+        let started = std::thread::Builder::new()
+            .name("probe-watch".to_owned())
+            .spawn(move || {
+                use dnet_core::security_signal::{Health, Watcher};
+                // A panic ends the watch for good unless something starts it again, and a watch that is gone must not look
+                // like a quiet network: the person is told on the Notices page, and it is started again.
+                while weak.strong_count() > 0 {
+                    let (watching, alive) = (hub.clone(), weak.clone());
+                    let ended = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        crate::probe_signal::run_blocking(watching, move || {
+                            alive.strong_count() > 0
+                        });
+                    }));
+                    if weak.strong_count() == 0 {
+                        return;
+                    }
+                    tracing::error!(
+                        panicked = ended.is_err(),
+                        "the watch for refused attempts stopped; starting it again"
+                    );
+                    hub.set_health(
+                        Watcher::Probes,
+                        Health::Stopped("it stopped unexpectedly and is being started again"),
+                    );
+                    std::thread::sleep(std::time::Duration::from_secs(30));
+                }
+            });
+        if let Err(error) = started {
+            tracing::error!(%error, "the watch for refused attempts could not be started");
+        }
+    }
+
     fn remember(&self, profile: Option<&dnet_core::ids::ProfileId>) {
         if let Some(Err(error)) = self.intent.as_ref().map(|i| i.remember_on(profile)) {
             tracing::warn!(%error, "the connection will not be resumed after a restart: it could not be remembered");
         }
+    }
+
+    /// Quit completely (T214): off, and not left on for the next start, and then the service stops. The tunnel is taken down, and
+    /// the firewall guard comes out with it, by the path every stop takes (the orchestrator's shutdown), which the service runs
+    /// after this answer: the answer does not wait for it. Used by the request and by the window being ended from outside.
+    fn quit_completely(&self) {
+        self.quitting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.forget();
+        if let Some(orchestrator) = self.orchestrator() {
+            // An idle connection is not an error here: the person only wants it stopped.
+            let _ = orchestrator.disconnect();
+        }
+        // A moment later, so an answer reaches the client before the control pipe closes with the service.
+        let stop = Arc::clone(&self.stop);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    stop.notify_one();
+                });
+            }
+            Err(_) => stop.notify_one(),
+        }
+    }
+
+    /// One look at the watched windows. When one was ended from outside and none came back, quit, unless something holds the
+    /// quit back (see `app_watch`): the kill switch, a quit already under way, nobody at the console.
+    fn look_at_the_windows(&self, processes: &dyn crate::app_watch::Processes) {
+        self.look_at_the_windows_at(processes, std::time::Instant::now());
+    }
+
+    fn look_at_the_windows_at(
+        &self,
+        processes: &dyn crate::app_watch::Processes,
+        now: std::time::Instant,
+    ) {
+        let due = crate::app_watch::look(
+            &mut self.apps.lock().unwrap_or_else(PoisonError::into_inner),
+            processes,
+            now,
+        );
+        if due != crate::app_watch::Action::Quit {
+            return;
+        }
+        let kill_switch_on = self
+            .kill_switch
+            .as_ref()
+            .is_some_and(|(switch, _)| switch.enabled());
+        let quitting = self.quitting.load(std::sync::atomic::Ordering::SeqCst);
+        let somebody = (self.console)().is_some();
+        if crate::app_watch::goes_ahead(kill_switch_on, quitting, somebody) {
+            tracing::info!(
+                "the window program was ended from outside: quitting completely, as if asked to"
+            );
+            self.quit_completely();
+        } else {
+            tracing::info!(
+                kill_switch_on,
+                quitting,
+                somebody,
+                "the window program was ended from outside; the connection is left as it is"
+            );
+        }
+    }
+
+    /// Hand the service the thing that looks at processes (Windows builds, and tests with a fake).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn with_processes(mut self, processes: Arc<dyn crate::app_watch::Processes>) -> Self {
+        self.processes = Some(processes);
+        self
+    }
+
+    /// Look at the watched window programs every couple of seconds (T240). It holds the service weakly, so it ends with it.
+    #[cfg(windows)]
+    pub fn keep_watching_the_app(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(crate::app_watch::EVERY).await;
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                if let Some(processes) = service.processes.clone() {
+                    service.look_at_the_windows(processes.as_ref());
+                }
+            }
+        })
     }
 
     fn forget(&self) {
@@ -495,6 +706,40 @@ impl DnetService {
         if let Some(note) = note {
             self.publish_feed_notes(&[note]);
         }
+    }
+
+    /// Called after the tunnel has been taken down, when a person asked to quit: whatever the unwind did, the firewall guard
+    /// is taken out now, by the one door to it, so a quit can never end with traffic blocked. Not called for a stop the system
+    /// asks for, which keeps its own rules about the guard. Best effort, and said when it fails.
+    pub fn finish_quit(&self) {
+        if !self.quitting.load(std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        if let Some((_, guard)) = &self.kill_switch {
+            if let Err(error) = guard.release() {
+                tracing::error!(%error, "the guard could not be taken out at the end of a quit; `dnetd release-guard` takes it out");
+            }
+        }
+        // Nothing of the program is left in the firewall after a quit: the tunnel library's own allow rule for the
+        // transport program goes too (it makes it again the next time it runs). Best effort, and said when it fails.
+        #[cfg(windows)]
+        if let Ok(layout) = crate::effects::Layout::installed() {
+            match crate::effects::remove_transport_firewall_rule(&layout.primary_core) {
+                crate::effects::TransportRule::Failed(kind) => {
+                    tracing::warn!(%kind, "the transport program's firewall rule could not be removed at the end of a quit");
+                }
+                other => tracing::debug!(
+                    ?other,
+                    "the transport program's firewall rule at the end of a quit"
+                ),
+            }
+        }
+    }
+
+    /// Fires when a person has asked the service to quit (`Shutdown`). Whoever runs the service waits on it beside the
+    /// control listener. A permit is kept, so a request that arrives before the wait begins is not lost.
+    pub fn stop_signal(&self) -> Arc<tokio::sync::Notify> {
+        Arc::clone(&self.stop)
     }
 
     /// The orchestrator, for whoever must shut it down when the service stops.
@@ -589,7 +834,15 @@ impl DnetService {
                     control: Arc::clone(control),
                 });
         // Used now, and again whenever a saved change replaces the orchestrator.
+        let own_servers = self.signals.clone();
         let build = move |state: &DomainState| -> Handle {
+            // The probe detector must not read the tunnel's own server as a device trying this computer's ports (T238).
+            own_servers.set_own_servers(
+                state
+                    .endpoints()
+                    .iter()
+                    .filter_map(|e| e.address().host().parse::<std::net::IpAddr>().ok()),
+            );
             let (effects, profiles, usable) = RealEffects::new(
                 state.profiles().to_vec(),
                 state.endpoints(),
@@ -604,7 +857,7 @@ impl DnetService {
             );
             // Only endpoints that can be used, and profiles they can serve, are known to the engine,
             // so it never chooses one that would fail after a race.
-            let engine = Engine::new(profiles, usable);
+            let engine = Engine::new(profiles, usable).with_race_retry(true);
             orchestrator::spawn(engine, Arc::new(effects), bus.clone(), timing)
         };
         let handle = {
@@ -680,6 +933,12 @@ impl DnetService {
             ))),
             Arc::new(crate::guard_control::WindowsGuard::new(undo)),
         );
+
+        // The window being ended from outside is a quit (T240): this installation's own tray program is the one watched.
+        let service = match crate::app_watch::SystemProcesses::beside_the_service() {
+            Some(processes) => service.with_processes(Arc::new(processes)),
+            None => service,
+        };
 
         // The server downloads this release carries, beside the service in the folder only administrators
         // can change (T150). Absent or unreadable, setting up a server answers that it is not available.
@@ -883,6 +1142,14 @@ impl Service for DnetService {
                 return self.set_kill_switch(*enabled);
             }
             Request::ReleaseGuard => return self.release_guard(),
+            // T219: the tail of the service's own log. Like the guard, it never touches the domain store and never waits for
+            // it: it is needed most when something is wrong (recovery failed, the configuration was refused, the store is
+            // poisoned), which is exactly when the gate and the lock would answer with an error instead of the log. The
+            // caller is already known to be the console user (the class check runs before any request reaches here).
+            Request::GetLog { lines } => return self.get_log(*lines),
+            // T222: what was noticed about an attack on the network. The same standing as the log (the caller is the console
+            // user, the store is not taken or waited for): it is needed most when the network is hostile.
+            Request::GetSignals => return Ok(self.get_signals()),
             _ => {}
         }
         if self.hold_changes {
@@ -899,6 +1166,23 @@ impl Service for DnetService {
 }
 
 impl DnetService {
+    /// What was noticed about an attack on the network (T222), newest first. Never touches the store, and does not need an orchestrator.
+    fn get_signals(&self) -> String {
+        dnet_ipc::signals::encode_signals(&self.signals.list(), &self.signals.health())
+    }
+
+    /// The end of the service's log for the console user (T219): a bounded, cleaned tail (see `logfile::tail`). It reads as the
+    /// service, from the service's own fixed directory; the request names no path. A log that cannot be read is an error that
+    /// says so, never an empty list.
+    fn get_log(&self, lines: u32) -> Result<String, IpcError> {
+        match crate::logfile::tail(&crate::logfile::default_dir(), lines as usize) {
+            Ok(tail) => Ok(serde_json::json!({ "lines": tail }).to_string()),
+            Err(error) => Err(IpcError::InternalError {
+                detail: format!("the log could not be read ({:?})", error.kind()),
+            }),
+        }
+    }
+
     /// What an owner's computer knows about the server `endpoint`, read from the sealed store (T188).
     fn server_facts(
         configurator: &Configurator,
@@ -1247,6 +1531,9 @@ impl DnetService {
                 ))
             }
 
+            Request::Connect { .. } if self.quitting.load(std::sync::atomic::Ordering::SeqCst) => {
+                Err(IpcError::ServiceBusy)
+            }
             Request::Connect {
                 profile, endpoint, ..
             } => match &orchestrator {
@@ -1277,6 +1564,46 @@ impl DnetService {
                     }
                     None => Self::not_available("disconnecting"),
                 }
+            }
+
+            // Quit completely (T214): off, and not left on for the next start, and then the service stops. The tunnel is
+            // taken down, and the firewall guard comes out with it, by the path every stop takes (the orchestrator's
+            // shutdown), which the service runs after this answer: the answer does not wait for it.
+            Request::Shutdown => {
+                tracing::info!("a person asked the service to quit completely");
+                self.quit_completely();
+                Ok(ACCEPTED.to_string())
+            }
+
+            // The window announces itself so that being ended from outside is a quit (T240). Only this installation's own
+            // program is accepted, and only from the console user (the request is a change like any other).
+            Request::WatchApp { pid } => {
+                let Some(processes) = &self.processes else {
+                    return Self::not_available("watching the window");
+                };
+                // A handful of windows is the most there can be; a program asking for more is not a window.
+                if self
+                    .apps
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .pids()
+                    .len()
+                    >= crate::app_watch::MOST_WATCHED
+                {
+                    return Err(IpcError::InvalidRequest {
+                        detail: "too many windows are already being watched".to_owned(),
+                    });
+                }
+                if !processes.adopt(*pid) {
+                    return Err(IpcError::InvalidRequest {
+                        detail: "that process is not this program's own window".to_owned(),
+                    });
+                }
+                self.apps
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .register(*pid);
+                Ok(ACCEPTED.to_string())
             }
 
             // Configuration changes (Phase 9a). Each is refused while a connection is up or being
@@ -1447,11 +1774,13 @@ impl DnetService {
             }
 
             // Answered in `dispatch`, before this function takes the store; here only to keep the match complete.
-            Request::GetGuard | Request::SetKillSwitch { .. } | Request::ReleaseGuard => {
-                Err(IpcError::InternalError {
-                    detail: "this request is answered before the store, not through it".to_owned(),
-                })
-            }
+            Request::GetGuard
+            | Request::SetKillSwitch { .. }
+            | Request::ReleaseGuard
+            | Request::GetLog { .. }
+            | Request::GetSignals => Err(IpcError::InternalError {
+                detail: "this request is answered before the store, not through it".to_owned(),
+            }),
 
             Request::ImportFeed(import) => self.import_feed(import),
             Request::FetchFeed => match &self.check_requester {
@@ -1637,6 +1966,37 @@ mod tests {
     #[test]
     fn with_nothing_connected_the_networks_are_not_watched_and_nothing_is_counted() {
         let svc = service();
+
+        // T222: with nothing noticed the answer is an empty list a client can read, and the request is read-only.
+        let fresh = dnet_ipc::signals::decode_signals(&svc.dispatch(&Request::GetSignals).unwrap())
+            .unwrap();
+        assert_eq!(fresh.signals, vec![]);
+        // Before any watcher has read anything the service says they are starting, never that all is well.
+        assert_eq!(fresh.watchers.len(), 3);
+        assert!(fresh
+            .watchers
+            .iter()
+            .all(|w| w.state == dnet_ipc::signals::HealthState::Starting));
+        assert_eq!(
+            Request::GetSignals.class(),
+            dnet_ipc::protocol::RequestClass::Mutating
+        );
+        // What a detector raises is there to read with no tunnel and no orchestrator, newest first.
+        svc.signals.raise(
+            dnet_core::security_signal::SignalKind::RogueDhcp,
+            dnet_core::security_signal::SignalLevel::Warning,
+            1_000,
+            "a second device is handing out addresses",
+            &[("From", "192.168.1.200")],
+        );
+        let noticed =
+            dnet_ipc::signals::decode_signals(&svc.dispatch(&Request::GetSignals).unwrap())
+                .unwrap();
+        assert_eq!(noticed.signals.len(), 1);
+        assert_eq!(
+            noticed.signals[0].facts,
+            vec![("From".to_owned(), "192.168.1.200".to_owned())]
+        );
 
         let paths = dnet_ipc::netview::decode_paths(&svc.dispatch(&Request::GetPaths).unwrap())
             .expect("the daemon only serves what a client can read");
@@ -2114,6 +2474,183 @@ mod tests {
         );
     }
 
+    // ------------------------------------------------------------------ T240: the window ended from outside
+
+    struct FakeProcesses {
+        ours: bool,
+        ended: Mutex<std::collections::HashMap<u32, crate::app_watch::Exit>>,
+    }
+
+    impl FakeProcesses {
+        fn new(ours: bool) -> Arc<Self> {
+            Arc::new(Self {
+                ours,
+                ended: Mutex::new(std::collections::HashMap::new()),
+            })
+        }
+        fn end(&self, pid: u32, how: crate::app_watch::Exit) {
+            self.ended.lock().unwrap().insert(pid, how);
+        }
+    }
+
+    impl crate::app_watch::Processes for FakeProcesses {
+        fn adopt(&self, _pid: u32) -> bool {
+            self.ours
+        }
+        fn poll(&self, pid: u32) -> Option<crate::app_watch::Exit> {
+            self.ended.lock().unwrap().remove(&pid)
+        }
+    }
+
+    fn later(base: std::time::Instant, secs: u64) -> std::time::Instant {
+        base + std::time::Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn t240_only_this_programs_own_window_can_be_watched() {
+        let watch = Request::WatchApp { pid: 4242 };
+        // A build that cannot look at processes says so.
+        assert!(service().dispatch(&watch).is_err());
+        // A process that is not the installed tray program is refused, and nothing is watched.
+        let svc = service().with_processes(FakeProcesses::new(false));
+        assert!(matches!(
+            svc.dispatch(&watch),
+            Err(IpcError::InvalidRequest { .. })
+        ));
+        assert!(svc.apps.lock().unwrap().pids().is_empty());
+        // The right one is accepted, and asking again is not an error.
+        let svc = service().with_processes(FakeProcesses::new(true));
+        assert_eq!(svc.dispatch(&watch).unwrap(), ACCEPTED);
+        assert_eq!(svc.dispatch(&watch).unwrap(), ACCEPTED);
+        assert_eq!(svc.apps.lock().unwrap().pids(), [4242]);
+        // Only so many are watched: a program that keeps asking is not a window.
+        for pid in 1..=crate::app_watch::MOST_WATCHED as u32 {
+            let _ = svc.dispatch(&Request::WatchApp { pid });
+        }
+        assert!(svc.apps.lock().unwrap().pids().len() <= crate::app_watch::MOST_WATCHED);
+        assert!(matches!(
+            svc.dispatch(&Request::WatchApp { pid: 99_999 }),
+            Err(IpcError::InvalidRequest { .. })
+        ));
+        // It is a change like any other: only the console user may ask.
+        assert_eq!(watch.class(), RequestClass::Mutating);
+    }
+
+    #[test]
+    fn t240_a_window_ended_from_outside_quits_completely_after_the_grace_and_one_that_closed_itself_does_not(
+    ) {
+        use crate::app_watch::Exit;
+        let t = std::time::Instant::now();
+
+        let fake = FakeProcesses::new(true);
+        let svc = service().with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Abnormal);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        assert!(
+            !svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "not at once"
+        );
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 9));
+        assert!(
+            svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "quit after the grace"
+        );
+
+        let fake = FakeProcesses::new(true);
+        let svc = service().with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Clean);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 60));
+        assert!(
+            !svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "a program that closed itself is not a quit"
+        );
+    }
+
+    #[test]
+    fn t240_a_window_that_comes_back_in_the_grace_cancels_the_quit() {
+        use crate::app_watch::Exit;
+        let t = std::time::Instant::now();
+        let fake = FakeProcesses::new(true);
+        let svc = service().with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Abnormal);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        svc.dispatch(&Request::WatchApp { pid: 8 }).unwrap();
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 30));
+        assert!(!svc.quitting.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn t240_the_kill_switch_and_a_log_off_hold_the_quit_back() {
+        use crate::app_watch::Exit;
+        let t = std::time::Instant::now();
+        // The kill switch is on: its job is to hold the line when the program is not there.
+        let (svc, _guard, _) = service_with_kill_switch(Some(r#"{"version":1,"enabled":true}"#));
+        let fake = FakeProcesses::new(true);
+        let svc = svc.with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Abnormal);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 20));
+        assert!(
+            !svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "kill switch on"
+        );
+
+        // Nobody at the console: the window ended because the person logged off, which the connection is meant to survive.
+        let nobody = DnetService::new(
+            DomainState::seeded(),
+            Box::new(|| None),
+            Ok(Recovered::clean_for_tests()),
+        );
+        let fake = FakeProcesses::new(true);
+        let nobody = nobody.with_processes(fake.clone());
+        // `WatchApp` needs the console user, so the program was watched before the log-off: put it in directly.
+        nobody.apps.lock().unwrap().register(7);
+        fake.end(7, Exit::Abnormal);
+        nobody.look_at_the_windows_at(fake.as_ref(), t);
+        nobody.look_at_the_windows_at(fake.as_ref(), later(t, 20));
+        assert!(
+            !nobody.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "no one at the console"
+        );
+    }
+
+    /// T214: the end of a quit takes the guard out whatever the unwind did, keeps the person's setting, and is not done for
+    /// a stop nobody asked a quit of.
+    #[test]
+    fn t214_the_end_of_a_quit_takes_the_guard_out_and_a_plain_stop_does_not() {
+        let (svc, guard, _) = service_with_kill_switch(Some(r#"{"version":1,"enabled":true}"#));
+        *guard.is_in.lock().unwrap() = true;
+        // No quit was asked for: nothing is done.
+        svc.finish_quit();
+        assert!(guard.calls().is_empty(), "{:?}", guard.calls());
+        svc.dispatch(&Request::Shutdown).unwrap();
+        svc.finish_quit();
+        assert_eq!(guard.calls(), ["release"]);
+        assert_eq!(
+            json_of(svc.dispatch(&Request::GetGuard))["kill_switch"],
+            true,
+            "the person's setting stays as it was"
+        );
+    }
+
+    /// T214: once a quit is asked for, nothing may connect, or the connection would be remembered as on again.
+    #[test]
+    fn t214_a_connect_after_a_quit_was_asked_for_is_refused() {
+        let (svc, _, _) = service_with_kill_switch(None);
+        svc.dispatch(&Request::Shutdown).unwrap();
+        let refused = svc.dispatch(&Request::Connect {
+            acknowledge_tier2: false,
+            profile: None,
+            endpoint: None,
+        });
+        assert!(matches!(refused, Err(IpcError::ServiceBusy)), "{refused:?}");
+    }
+
     #[test]
     fn releasing_the_guard_works_whatever_the_setting_and_keeps_the_setting() {
         let (svc, guard, _) = service_with_kill_switch(Some(r#"{"version":1,"enabled":true}"#));
@@ -2266,10 +2803,10 @@ mod tests {
             "session": crate::server_setup::session_printed_by(&prepared.script),
             "amneziawg": { "server_public_key_hex": "d".repeat(64), "listen_port": 51820,
                 "client_address": "10.66.0.2", "prefix_len": 24, "client_public_key_hex": client },
-            "hysteria2": { "server_port": 44443, "server_name": crate::server_setup::DEFAULT_SITE,
+            "hysteria2": { "server_port": 443, "server_name": crate::server_setup::DEFAULT_SITE,
                 "spki_sha256_hex": "e".repeat(64), "auth_password": "auth-secret-0123456789abcdef",
                 "obfs_password": "obfs-secret-0123456789abcdef", "cert_key_algorithm": "ecdsa-p256" },
-            "reality": { "server_port": 8443, "target_domain": crate::server_setup::DEFAULT_SITE,
+            "reality": { "server_port": 443, "target_domain": crate::server_setup::DEFAULT_SITE,
                 "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
                 "short_id": "0123456789abcdef", "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
                 "flow": "xtls-rprx-vision" },
@@ -2294,7 +2831,8 @@ mod tests {
             dnet_ipc::server_setup::decode_prepared(&svc.dispatch(&prepare_amd64()).unwrap())
                 .unwrap();
         assert!(prepared.script.starts_with("#!/bin/sh"));
-        assert_eq!(prepared.ports.len(), 3);
+        // The three carriers' ports and the exit's range (T231).
+        assert_eq!(prepared.ports.len(), 4);
 
         let reply = svc
             .dispatch(&finish("my server", printed(&prepared)))
@@ -3237,6 +3775,58 @@ mod tests {
             let svc = remembering(orchestrated_service(), &file);
             assert!(svc.dispatch(&Request::Disconnect).is_err());
             assert_eq!(remembered(&file), Remembered::Off);
+        }
+
+        /// T214: quitting completely turns the connection off, makes sure it is not remembered as on (so it does not
+        /// come back at the next start), answers first, and then wakes whatever runs the service so that it stops.
+        #[tokio::test(start_paused = true)]
+        async fn t214_quitting_turns_it_off_forgets_it_answers_and_then_asks_the_service_to_stop() {
+            let file = Arc::new(MemoryStateFile::default());
+            let svc = remembering(orchestrated_service(), &file);
+            let stop = svc.stop_signal();
+            svc.dispatch(&Request::Connect {
+                acknowledge_tier2: false,
+                profile: Some(ProfileId::new("hy2-default")),
+                endpoint: None,
+            })
+            .unwrap();
+            until_status(&svc, ConnectionStatus::Connected).await;
+            assert!(matches!(remembered(&file), Remembered::On { .. }));
+
+            let reply = svc.dispatch(&Request::Shutdown).unwrap();
+            assert_eq!(reply, ACCEPTED);
+            // Off and not left on, whatever happens next.
+            assert_eq!(remembered(&file), Remembered::Off);
+            until_status(&svc, ConnectionStatus::Disconnected).await;
+            // The stop is asked for a moment after the answer, not before it.
+            tokio::time::timeout(Duration::from_secs(5), stop.notified())
+                .await
+                .expect("the service was never asked to stop");
+        }
+
+        /// Quitting when nothing is connected is not an error, and still stops the service and forgets "on".
+        #[tokio::test(start_paused = true)]
+        async fn t214_quitting_when_nothing_is_connected_still_stops_the_service() {
+            let file = Arc::new(MemoryStateFile::default());
+            Intent::new(Box::new(Arc::clone(&file)))
+                .remember_on(None)
+                .unwrap();
+            let svc = remembering(orchestrated_service(), &file);
+            let stop = svc.stop_signal();
+            assert_eq!(svc.dispatch(&Request::Shutdown).unwrap(), ACCEPTED);
+            assert_eq!(remembered(&file), Remembered::Off);
+            tokio::time::timeout(Duration::from_secs(5), stop.notified())
+                .await
+                .expect("the service was never asked to stop");
+        }
+
+        /// The request is for the signed-in person only, like every request that changes something.
+        #[test]
+        fn t214_quitting_is_a_request_only_the_signed_in_person_may_make() {
+            assert_eq!(
+                Request::Shutdown.class(),
+                dnet_ipc::protocol::RequestClass::Mutating
+            );
         }
 
         #[tokio::test(start_paused = true)]

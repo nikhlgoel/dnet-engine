@@ -35,6 +35,9 @@ function Status-Line { ((Ctl status) -split "`n" | Select-Object -First 1).Trim(
 function Probe-Once {
     $name = 'leak' + (Get-Random -Maximum 99999999) + '.example.com'
     try { [void][System.Net.Dns]::GetHostAddresses($name) } catch { }
+    # T218: names that are answered with their real address (peer-to-peer programs) are asked through the tunnel, so
+    # they must not show up as a question on the card either.
+    foreach ($listed in 'stun.parsec.app', 'stun.l.google.com') { try { [void][System.Net.Dns]::GetHostAddresses($listed) } catch { } }
     $tcp = New-Object Net.Sockets.TcpClient
     try { $a = $tcp.BeginConnect('1.1.1.1', 443, $null, $null); [void]$a.AsyncWaitHandle.WaitOne(500) } catch { } finally { $tcp.Close() }
     $udp = New-Object Net.Sockets.UdpClient

@@ -3,8 +3,9 @@
   import { onMount } from 'svelte';
   import type { AppState } from '../lib/app.svelte';
   import Consent from '../components/Consent.svelte';
+  import Icon from '../components/Icon.svelte';
   import { brutalWarning, disclosure, en } from '../lib/messages';
-  import type { GuardView, ProfileView } from '../lib/model';
+  import { NOTICE_LEVELS, type GuardView, type NoticeLevel, type ProfileView } from '../lib/model';
 
   let { app }: { app: AppState } = $props();
 
@@ -30,7 +31,22 @@
   let askBrutal = $state(false);
   let brutalError = $state<string | null>(null);
 
-  const connected = $derived((app.look?.switch.on ?? false) === true);
+  let noticeLevel = $state<NoticeLevel | null>(null);
+  let noticeError = $state<string | null>(null);
+
+  async function chooseNotice(level: NoticeLevel): Promise<void> {
+    const before = noticeLevel;
+    noticeLevel = level;
+    const outcome = await app.bridge.setNoticeLevel(level);
+    if (!outcome.ok) {
+      noticeLevel = before;
+      noticeError = outcome.reason;
+    } else {
+      noticeError = null;
+    }
+  }
+
+  const connected = $derived(app.tunnelUp);
   const locked = $derived(connected || !known);
 
   onMount(async () => {
@@ -40,6 +56,12 @@
     } catch (e) {
       // Not knowing the setting is not the same as it being on: say so, and do not offer to change it.
       error = app.reason(e);
+    }
+    try {
+      noticeLevel = await app.bridge.noticeLevel();
+    } catch (e) {
+      // Not knowing is not the same as it being on: the choice is not shown, and not offered.
+      noticeError = app.reason(e);
     }
     try {
       guard = await app.bridge.guard();
@@ -162,7 +184,13 @@
 </script>
 
 <section class="view" aria-labelledby="settings-title">
-  <h1 id="settings-title">{t.title}</h1>
+  <div class="head-row">
+    <h1 id="settings-title">{t.title}</h1>
+    <!-- About is a page, not a setting: an icon beside the title, named for a screen reader and by its tooltip. -->
+    <button type="button" class="icon-btn" aria-label={t.about} title={t.about} onclick={() => app.go('about')}>
+      <Icon name="info" size={20} />
+    </button>
+  </div>
 
   <!-- Said once, at the top, instead of inside every group that cannot be changed while connected. -->
   {#if connected}
@@ -193,6 +221,20 @@
         onchange={(e) => app.setReduceMotion(e.currentTarget.checked)}
       />
     </div>
+    <div class="row">
+      <div class="text">
+        <label class="title" for="intro">{t.intro}</label>
+        <p class="desc" id="intro-help">{t.introHelp}</p>
+      </div>
+      <input id="intro" type="checkbox" role="switch" aria-describedby="intro-help" checked={app.intro} onchange={(e) => app.setIntro(e.currentTarget.checked)} />
+    </div>
+    <div class="row">
+      <div class="text">
+        <label class="title" for="solid">{t.solid}</label>
+        <p class="desc" id="solid-help">{t.solidHelp}</p>
+      </div>
+      <input id="solid" type="checkbox" role="switch" aria-describedby="solid-help" checked={app.solid} onchange={(e) => app.setSolid(e.currentTarget.checked)} />
+    </div>
   </div>
 
   <h2 class="cat">{t.catPrivacy}</h2>
@@ -209,6 +251,26 @@
     {/if}
     {#if error}
       <p class="notice" role="alert">{error}</p>
+    {/if}
+  </div>
+
+  <h2 class="cat">{t.catNotices}</h2>
+  <div class="panel">
+    <div class="row">
+      <div class="text">
+        <label class="title" for="pop-up">{t.popUp}</label>
+        <p class="desc" id="pop-up-help">{t.popUpHelp}</p>
+      </div>
+      {#if noticeLevel !== null}
+        <select id="pop-up" class="control" aria-describedby="pop-up-help" value={noticeLevel} onchange={(e) => void chooseNotice(e.currentTarget.value as NoticeLevel)}>
+          {#each NOTICE_LEVELS as level (level)}
+            <option value={level}>{t.popUpOptions[level]}</option>
+          {/each}
+        </select>
+      {/if}
+    </div>
+    {#if noticeError}
+      <p class="notice" role="alert">{noticeError || t.popUpCould}</p>
     {/if}
   </div>
 
@@ -291,9 +353,6 @@
     </div>
   {/if}
 
-  <div>
-    <button type="button" class="btn" onclick={() => app.go('about')}>{t.about}</button>
-  </div>
 </section>
 
 <Consent
@@ -319,6 +378,37 @@
 />
 
 <style>
+  .head-row {
+    align-items: center;
+  }
+
+  .icon-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    padding: 0;
+    border: 1px solid var(--c-line);
+    border-radius: 50%;
+    background: transparent;
+    color: var(--c-text-2);
+    cursor: pointer;
+    transition:
+      background var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease);
+  }
+
+  .icon-btn:hover {
+    background: var(--c-card);
+    color: var(--c-text);
+  }
+
+  .icon-btn:focus-visible {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 2px;
+  }
+
   .result {
     padding: var(--s-3) var(--s-4);
   }

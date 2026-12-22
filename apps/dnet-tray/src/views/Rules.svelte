@@ -3,9 +3,10 @@
   import type { AppState } from '../lib/app.svelte';
   import DisconnectNote from '../components/DisconnectNote.svelte';
   import PendingChanges from '../components/PendingChanges.svelte';
-  import { en } from '../lib/messages';
+  import { en, fill } from '../lib/messages';
   import type { RuleView } from '../lib/model';
   import type { NewRuleInput } from '../lib/bridge';
+  import { EXAMPLE, filterRules, isFilteringRules, NO_RULE_FILTERS, valueProblem, type ActionFilter, type OriginFilter, type RuleFilters } from '../lib/rules';
 
   let { app }: { app: AppState } = $props();
 
@@ -21,7 +22,7 @@
   let held = $state(false);
   let asked = $state(0);
 
-  const connected = $derived((app.look?.switch.on ?? false) === true);
+  const connected = $derived(app.tunnelUp);
 
   async function load(): Promise<void> {
     try {
@@ -66,6 +67,13 @@
 
   const own = $derived(rules.filter((r) => !r.builtin));
   const builtin = $derived(rules.filter((r) => r.builtin));
+
+  // A filter over the list, and a plain-words check of what is being typed (the service still decides what is valid).
+  let filters = $state<RuleFilters>({ ...NO_RULE_FILTERS });
+  const f = t.filters;
+  const visible = $derived(filterRules([...own, ...builtin], filters));
+  const problem = $derived(valueProblem(kind, value));
+  const showProblem = $derived(problem === null ? '' : t.problems[problem]);
 </script>
 
 <section class="view" aria-labelledby="rules-title">
@@ -93,7 +101,7 @@
         </label>
         <label>
           {t.value}
-          <input class="input" type="text" autocomplete="off" spellcheck="false" bind:value disabled={connected || busy} />
+          <input class="input" type="text" autocomplete="off" spellcheck="false" placeholder={EXAMPLE[kind]} aria-invalid={problem !== null} aria-describedby={problem !== null ? 'rule-problem' : undefined} bind:value disabled={connected || busy} />
         </label>
         <label>
           {t.sendIt}
@@ -102,9 +110,13 @@
             <option value="bypass">{t.bypass}</option>
           </select>
         </label>
-        <button type="submit" class="btn primary" disabled={connected || busy || value.trim() === ''}>{t.addButton}</button>
+        <button type="submit" class="btn primary" disabled={connected || busy || value.trim() === '' || problem !== null}>{t.addButton}</button>
       </div>
-      <p class="help-line">{t.valueHelp}</p>
+      {#if problem !== null}
+        <p id="rule-problem" class="help-line problem" role="status">{showProblem}</p>
+      {:else}
+        <p class="help-line">{t.valueHelp}</p>
+      {/if}
       {#if connected}
         <DisconnectNote {app} />
       {:else}
@@ -120,8 +132,32 @@
       <p class="empty">{t.empty}</p>
     {/if}
 
+    <div class="filterbar" role="search" aria-label={f.label}>
+      <input class="input search" type="search" aria-label={f.search} placeholder={f.placeholder} bind:value={filters.text} />
+      <div class="segmented" role="radiogroup" aria-label={f.label}>
+        {#each ['all', 'mine', 'builtin'] as const as origin (origin)}
+          <label>
+            <input type="radio" name="rule-origin" value={origin} checked={filters.origin === origin} onchange={() => (filters.origin = origin as OriginFilter)} />
+            {f.origin[origin]}
+          </label>
+        {/each}
+      </div>
+      <select class="input action" aria-label={f.action.label} value={filters.action} onchange={(e) => (filters.action = e.currentTarget.value as ActionFilter)}>
+        {#each ['all', 'tunnel', 'bypass', 'other'] as const as a (a)}
+          <option value={a}>{f.action[a]}</option>
+        {/each}
+      </select>
+      <span class="num count">{fill(f.showing, { shown: visible.length, total: rules.length })}</span>
+      {#if isFilteringRules(filters)}
+        <button type="button" class="btn" onclick={() => (filters = { ...NO_RULE_FILTERS })}>{f.clear}</button>
+      {/if}
+    </div>
+
     <div class="panel">
-      <table>
+      {#if visible.length === 0}
+        <p class="empty row">{f.none}</p>
+      {/if}
+      <table class:hidden={visible.length === 0}>
         <thead>
           <tr>
             <th>{t.precedence}</th>
@@ -132,7 +168,7 @@
           </tr>
         </thead>
         <tbody>
-          {#each [...own, ...builtin] as rule (rule.id)}
+          {#each visible as rule (rule.id)}
             <tr>
               <td class="num order">{rule.precedence}</td>
               <td class="match">{describe(rule)}</td>
@@ -221,6 +257,32 @@
 
   .match {
     overflow-wrap: anywhere;
+  }
+
+  .problem {
+    color: var(--c-warn);
+  }
+
+  .filterbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--s-3);
+    margin-bottom: var(--s-3);
+  }
+
+  .search {
+    flex: 1 1 14ch;
+    min-width: 12ch;
+  }
+
+  .count {
+    color: var(--c-text-3);
+    font-size: var(--fs-sm);
+  }
+
+  table.hidden {
+    display: none;
   }
 
   .dim,

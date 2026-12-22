@@ -30,8 +30,12 @@ const WINDOW: &str = "main";
 /// What the tray menu is made of, kept so its text can change as the state does.
 struct TrayParts {
     icon: TrayIcon<Wry>,
+    title: MenuItem<Wry>,
     state: MenuItem<Wry>,
+    detail: MenuItem<Wry>,
     control: MenuItem<Wry>,
+    quit: MenuItem<Wry>,
+    quit_all: MenuItem<Wry>,
 }
 
 /// Everything the tray, the window and the commands share.
@@ -55,6 +59,8 @@ struct Shell {
     text: Mutex<Option<TrayText>>,
     /// Whether the tray's breath (the probing pictures) is running: one at a time, and only while probing.
     breathing: AtomicBool,
+    /// A complete quit or a start of the service is under way: the menu does not offer another meanwhile (T214).
+    lifecycle_busy: AtomicBool,
 }
 
 impl Shell {
@@ -70,6 +76,7 @@ impl Shell {
             tray: Mutex::new(None),
             text: Mutex::new(None),
             breathing: AtomicBool::new(false),
+            lifecycle_busy: AtomicBool::new(false),
         }
     }
 
@@ -97,10 +104,12 @@ fn apply_tray(shell: &Arc<Shell>, text: TrayText) {
         return;
     }
     if let Some(parts) = shell.tray.lock().unwrap().as_ref() {
+        let _ = parts.title.set_text(&text.title);
         let _ = parts.state.set_text(&text.state);
+        let _ = parts.detail.set_text(&text.detail);
         let _ = parts.control.set_text(&text.control);
         let _ = parts.control.set_enabled(text.action != Control::None);
-        let _ = parts.icon.set_tooltip(Some(&text.state));
+        let _ = parts.icon.set_tooltip(Some(&text.tooltip));
         if let Some(picture) = tray_icon::image(text.lamp, 0) {
             let _ = parts.icon.set_icon(Some(picture));
         }
@@ -147,22 +156,46 @@ async fn breathe(shell: Arc<Shell>) {
 
 fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
     let initial = tray::text(None);
+    let title = MenuItem::with_id(app, "title", &initial.title, false, None::<&str>)?;
     let state = MenuItem::with_id(app, "state", &initial.state, false, None::<&str>)?;
+    let detail = MenuItem::with_id(app, "detail", &initial.detail, false, None::<&str>)?;
     let control = MenuItem::with_id(app, "control", &initial.control, false, None::<&str>)?;
     let open = MenuItem::with_id(app, "open", &initial.open, true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", &initial.quit, true, None::<&str>)?;
+    let quit_all = MenuItem::with_id(app, "quit_all", &initial.quit_all, true, None::<&str>)?;
     let separator = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&state, &control, &separator, &open, &quit])?;
+    let separator_two = PredefinedMenuItem::separator(app)?;
+    // What this is and its version, how it stands and the facts of it, then what can be done: the order of a person's
+    // questions. The first three lines are information, not buttons (they cannot be pressed).
+    let menu = Menu::with_items(
+        app,
+        &[
+            &title,
+            &state,
+            &detail,
+            &separator,
+            &control,
+            &open,
+            &separator_two,
+            &quit,
+            &quit_all,
+        ],
+    )?;
 
     let mut builder = TrayIconBuilder::with_id("main")
         .menu(&menu)
         // A left click opens the native menu (R1); nothing about it depends on the web view.
         .show_menu_on_left_click(true)
-        .tooltip(&initial.state)
+        .tooltip(&initial.tooltip)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => open_window(app),
-            // Quitting this app does not touch the service: the connection stays exactly as it was.
+            // Closing this app does not touch the service: the connection stays exactly as it was.
             "quit" => app.exit(0),
+            // Quitting completely: off, the guard out, the service stopped, and a look that nothing is left (T214).
+            "quit_all" => {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move { quit_everything(&app).await });
+            }
             "control" => {
                 let app = app.clone();
                 tauri::async_runtime::spawn(async move { press_control(&app).await });
@@ -178,8 +211,12 @@ fn build_tray(app: &tauri::App, shell: &Arc<Shell>) -> tauri::Result<()> {
     let icon = builder.build(app)?;
     *shell.tray.lock().unwrap() = Some(TrayParts {
         icon,
+        title,
         state,
+        detail,
         control,
+        quit,
+        quit_all,
     });
     Ok(())
 }
@@ -193,11 +230,70 @@ async fn press_control(app: &AppHandle) {
     let outcome = match action {
         Some(Control::Connect) => shell.bridge.stabilize(true, false).await,
         Some(Control::Disconnect) => shell.bridge.stabilize(false, false).await,
+        Some(Control::StartService) => {
+            start_service_from_menu(&shell).await;
+            return;
+        }
         Some(Control::None) | None => return,
     };
     if outcome["ok"] != Value::Bool(true) {
         open_window(app);
     }
+    shell.wake.notify_one();
+}
+
+/// Change the tray's tooltip and which of its items can be pressed, for the length of a start or a quit.
+fn tray_busy(shell: &Shell, tooltip: &str, busy: bool) {
+    if let Some(parts) = shell.tray.lock().unwrap().as_ref() {
+        let _ = parts.icon.set_tooltip(Some(tooltip));
+        let _ = parts.quit.set_enabled(!busy);
+        let _ = parts.quit_all.set_enabled(!busy);
+        if busy {
+            let _ = parts.control.set_enabled(false);
+        }
+    }
+}
+
+/// "Start DNet Engine": the service was stopped (a complete quit) or is not answering. Asking Windows to start it needs no
+/// administrator when the installer granted that to the signed-in person, and asks for one when it did not.
+async fn start_service_from_menu(shell: &Arc<Shell>) {
+    if shell.lifecycle_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tray_busy(shell, "Starting DNet Engine…", true);
+    let _ = crate::lifecycle::start_service(true).await;
+    shell.lifecycle_busy.store(false, Ordering::SeqCst);
+    // The state loop draws what is true now (running, or still not answering).
+    *shell.text.lock().unwrap() = None;
+    shell.wake.notify_one();
+}
+
+/// "Quit completely (back to my normal network)" (T214). The service is asked to turn the connection off, take the guard out and stop;
+/// then this *looks*: the service must be stopped and none of its programs running. A service that would not take the
+/// request is stopped with administrator rights (Windows asks). Only when it is really gone does this program end too, so
+/// a quit that did not work is shown as one that did not work, and the person can try again.
+async fn quit_everything(app: &AppHandle) {
+    let shell = app.state::<Arc<Shell>>().inner().clone();
+    if shell.lifecycle_busy.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    tray_busy(&shell, "Quitting DNet Engine…", true);
+
+    match crate::lifecycle::quit_service(&shell.bridge).await {
+        crate::lifecycle::QuitOutcome::Done => app.exit(0),
+        crate::lifecycle::QuitOutcome::StillRunning(left) => tray_busy(
+            &shell,
+            &format!("The service stopped, but a program of it is still running. {left}"),
+            false,
+        ),
+        crate::lifecycle::QuitOutcome::NotStopped => tray_busy(
+            &shell,
+            "DNet Engine could not be stopped. Try again, or run `dnetctl quit` in a terminal.",
+            false,
+        ),
+    }
+    shell.lifecycle_busy.store(false, Ordering::SeqCst);
+    *shell.text.lock().unwrap() = None;
     shell.wake.notify_one();
 }
 
@@ -285,16 +381,45 @@ fn close_window(app: &AppHandle) {
 /// Ask the service for the state: often while the window is on screen, rarely while only the tray is there,
 /// and at once when the service says something happened. The tray always follows; the window only when shown.
 async fn watch_state(app: AppHandle, shell: Arc<Shell>) {
+    // Opening the program after a complete quit is a wish for it to work: the stopped service is started once, quietly
+    // (no administrator prompt is raised by the program opening by itself).
+    let mut tried_to_start = false;
+    // Tell the service this program's process id (T240), so that ending it from Task Manager is a quit and not a program
+    // left running with the old connection. Again after the service was away (it forgets), and no more than once a minute
+    // when it refuses (an older service does not know the request).
+    let mut announced = false;
+    let mut last_try: Option<std::time::Instant> = None;
     loop {
         let because = shell.last_because();
         match shell.bridge.snapshot(because.as_deref(), now_ms()).await {
             Ok(view) => {
+                if !announced && last_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                    last_try = Some(std::time::Instant::now());
+                    announced =
+                        shell.bridge.watch_app(std::process::id()).await["ok"] == Value::Bool(true);
+                }
                 apply_tray(&shell, tray::text(Some(&view)));
                 if shell.visible.load(Ordering::Relaxed) {
                     let _ = app.emit_to(WINDOW, "dnet:snapshot", &view);
                 }
             }
-            Err(_) => apply_tray(&shell, tray::text(None)),
+            Err(_) => {
+                announced = false;
+                last_try = None;
+                apply_tray(&shell, tray::text(None));
+                if !tried_to_start && !shell.lifecycle_busy.load(Ordering::SeqCst) {
+                    tried_to_start = true;
+                    let stopped = tauri::async_runtime::spawn_blocking(|| {
+                        crate::lifecycle::service_state()
+                            == dnet_view::lifecycle::ServiceState::Stopped
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if stopped {
+                        let _ = crate::lifecycle::start_service(false).await;
+                    }
+                }
+            }
         }
         let wait = poll_interval(shell.visible.load(Ordering::Relaxed));
         tokio::select! {
@@ -339,6 +464,13 @@ async fn follow_events(app: AppHandle, shell: Arc<Shell>) {
 // `dnet_view::Bridge`, which checks what it is given before anything goes to the service.
 
 type Shared<'a> = State<'a, Arc<Shell>>;
+
+/// The version of this build, for the window to show and to notice an upgrade by. It is the version the program was built
+/// with (one number for the whole product: the service, the command line and this window are built together).
+#[tauri::command]
+fn app_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
 
 #[tauri::command]
 fn capabilities(shell: Shared<'_>) -> Value {
@@ -485,6 +617,54 @@ async fn finish_device(
     Ok(shell.bridge.finish_device(&endpoint, &text, &report).await)
 }
 
+/// The owner's friend added to their server over the owner's own `ssh`, without a terminal (T233, ADR-0013). The window names a
+/// server the service holds, pastes the friend's request, and says which user and key file to log in with; the script that runs
+/// is the service's, asked for here, never the page's.
+#[tauri::command]
+async fn add_device_over_ssh(
+    shell: Shared<'_>,
+    endpoint: String,
+    text: String,
+    user: String,
+    key: String,
+) -> Result<Value, String> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // One at a time: a page cannot start a second login to the server while the first is running.
+    static RUNNING: AtomicBool = AtomicBool::new(false);
+    if RUNNING
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return Ok(serde_json::json!({
+            "ok": false, "code": "ServiceBusy",
+            "reason": "A friend is already being added. Wait for it to finish."
+        }));
+    }
+    let outcome = shell
+        .bridge
+        .add_device_over_ssh(
+            &dnet_view::ssh_add::SystemSsh::new(),
+            &endpoint,
+            &text,
+            &user,
+            &key,
+        )
+        .await;
+    RUNNING.store(false, Ordering::Release);
+    Ok(outcome)
+}
+
+/// Key files this computer has that look like the one used to log in to a server: paths only (T233).
+#[tauri::command]
+fn list_ssh_keys() -> Value {
+    let keys = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+        .map(|home| dnet_view::ssh_add::candidate_keys(&home))
+        .unwrap_or_default();
+    serde_json::json!({ "keys": keys })
+}
+
 #[tauri::command]
 async fn add_rule(
     shell: Shared<'_>,
@@ -508,6 +688,87 @@ async fn remove_rule(shell: Shared<'_>, id: String) -> Result<Value, String> {
 #[tauri::command]
 async fn list_components(shell: Shared<'_>) -> Result<Value, String> {
     shell.bridge.components().await
+}
+
+/// How serious a notice must be to pop up as a Windows toast (T223, ADR-0012): `off`, `critical`, `warning` or `notice`.
+#[tauri::command]
+fn get_notice_level() -> Value {
+    serde_json::json!({ "level": dnet_view::notices::Choice::load(&notice_file()).word() })
+}
+
+/// Save that choice. A word that is not one of the four is refused and nothing changes.
+#[tauri::command]
+fn set_notice_level(level: String) -> Result<Value, String> {
+    let Some(choice) = dnet_view::notices::Choice::from_word(&level) else {
+        return Err("That is not a way to choose which notices pop up.".to_owned());
+    };
+    choice
+        .save(&notice_file())
+        .map_err(|_| "The choice could not be saved.".to_owned())?;
+    Ok(serde_json::json!({ "level": choice.word() }))
+}
+
+/// Where the choice is kept: the tray program's own small file, because the tray decides while no window exists.
+fn notice_file() -> std::path::PathBuf {
+    std::env::var_os("APPDATA")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("DNet Engine")
+        .join("notices.json")
+}
+
+/// Read the service's notices every ten seconds and show a Windows toast for what is new and serious enough (T223, ADR-0012).
+/// The decision is `dnet_view::notices` (tested without a window); this only reads, asks it, and shows what it says. A toast
+/// that cannot be shown is not an error: the notice is on the page and the bell.
+async fn watch_notices(app: AppHandle, shell: Arc<Shell>) {
+    use tauri_plugin_notification::NotificationExt;
+
+    let mut watch = dnet_view::notices::NoticeWatch::new();
+    // A failure is said once, when it starts and when it ends, not every ten seconds: the notices are on the page and the bell either way.
+    let mut told = false;
+    let mut toast_told = false;
+    loop {
+        match shell.bridge.signals_list().await {
+            Ok(signals) => {
+                if told {
+                    eprintln!("notices can be read again");
+                    told = false;
+                }
+                let choice = dnet_view::notices::Choice::load(&notice_file());
+                if let Some(toast) = watch.due(&signals, choice, now_ms()) {
+                    let shown = app
+                        .notification()
+                        .builder()
+                        .title(toast.title)
+                        .body(toast.body)
+                        .show();
+                    if let Err(error) = shown {
+                        // Not lost: it is due again at the next reading, and the reason is said once.
+                        if !toast_told {
+                            eprintln!("a notice could not be shown as a notification ({error}); it will be tried again");
+                            toast_told = true;
+                        }
+                        watch.undo_last();
+                    } else {
+                        toast_told = false;
+                    }
+                }
+            }
+            Err(reason) => {
+                if !told {
+                    eprintln!("notices cannot be read, so none can pop up: {reason}");
+                    told = true;
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+    }
+}
+
+/// What the product noticed about an attack on the network, read-only (T222).
+#[tauri::command]
+async fn list_signals(shell: Shared<'_>) -> Result<Value, String> {
+    shell.bridge.signals().await
 }
 
 #[tauri::command]
@@ -686,9 +947,11 @@ pub fn run() {
     };
 
     let app = tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(shell.clone())
         .invoke_handler(tauri::generate_handler![
             capabilities,
+            app_version,
             snapshot,
             activity_backlog,
             stabilize,
@@ -701,9 +964,14 @@ pub fn run() {
             accept_invite,
             prepare_device,
             finish_device,
+            add_device_over_ssh,
+            list_ssh_keys,
             set_endpoint_enabled,
             list_profiles,
             list_components,
+            list_signals,
+            get_notice_level,
+            set_notice_level,
             set_brutal,
             list_rules,
             add_rule,
@@ -744,6 +1012,7 @@ pub fn run() {
             build_tray(app, &shell)?;
             tauri::async_runtime::spawn(watch_state(app.handle().clone(), shell.clone()));
             tauri::async_runtime::spawn(follow_events(app.handle().clone(), shell.clone()));
+            tauri::async_runtime::spawn(watch_notices(app.handle().clone(), shell.clone()));
             // The window opens when a person starts the program (a shortcut, the installer's last page, a second copy
             // asking); only the login start (`--background`) leaves the tray alone.
             if crate::single::shows_window(std::env::args()) {

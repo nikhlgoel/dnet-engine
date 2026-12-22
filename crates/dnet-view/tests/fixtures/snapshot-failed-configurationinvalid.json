@@ -2,10 +2,10 @@
   "activeEndpoint": null,
   "activeProfile": null,
   "failure": {
-    "action": "Fix the problem described above; if you have no server yet, add one. Then try again.",
+    "action": "Fix the setting described above. If you have no server yet, add one under Servers, then try again.",
     "cause": "ConfigurationInvalid",
     "detail": "an endpoint's address is not usable",
-    "title": "The configuration cannot be used"
+    "title": "A setting can't be used"
   },
   "lastBecause": null,
   "paths": {

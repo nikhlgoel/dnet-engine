@@ -61,10 +61,10 @@ afterEach(() => {
 });
 
 describe('the title bar', () => {
-  it('names the window and has the three buttons a window has', async () => {
+  it('has the three buttons a window has, and does not say the name a second time (the plate below does)', async () => {
     mount(fakeChrome());
     const bar = await screen.findByRole('region', { name: 'Window' });
-    expect(bar.textContent).toContain('DNet Engine');
+    expect(bar.textContent?.trim()).toBe('');
     expect(screen.getByRole('button', { name: 'Minimize' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Maximize' })).toBeTruthy();
     expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
@@ -222,6 +222,11 @@ describe('what the page is allowed to ask of the window (ADR-0007 R4)', () => {
   it('no general window permission is granted: only the named commands and listening for events', () => {
     const all = (JSON.parse(read('capabilities/default.json')) as { permissions: string[] }).permissions;
     expect(all.filter((p) => p.startsWith('core:') && !p.startsWith('core:event:'))).toEqual([]);
+  });
+
+  it('the page is given no permission to show a notification: the tray program does, from Rust (ADR-0012)', () => {
+    const all = (JSON.parse(read('capabilities/default.json')) as { permissions: string[] }).permissions;
+    expect(all.filter((p) => p.includes('notification'))).toEqual([]);
   });
 
   it('the window is created without the system frame, so the page draws it', () => {

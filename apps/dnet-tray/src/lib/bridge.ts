@@ -14,11 +14,13 @@ import type {
   GuardView,
   PendingView,
   ProfileView,
+  NoticeLevel,
   RulesView,
+  SignalsView,
   Snapshot,
 } from './model';
 
-export type { ComponentsView, EncryptedDnsSetting, GuardView, PendingView, ProfileView, RulesView };
+export type { ComponentsView, EncryptedDnsSetting, GuardView, NoticeLevel, PendingView, ProfileView, RulesView, SignalsView };
 
 export type Unsubscribe = () => void;
 
@@ -54,7 +56,7 @@ export type ServerKind = 'amd64' | 'arm64';
 export interface PreparedServer {
   arch: ServerKind;
   script: string;
-  ports: { protocol: string; port: number }[];
+  ports: { protocol: string; port: number; lastPort?: number }[];
   /** How long the service keeps the keys waiting for the result. */
   validForMinutes: number;
 }
@@ -101,6 +103,9 @@ export interface NewRuleInput {
 export interface Bridge {
   readonly capabilities: Capabilities;
 
+  /** The version of this build of the program (one number for the service, the command line and this window). */
+  version(): Promise<string>;
+
   /** The latest state, then every change. The first call returns what the service says right now. */
   subscribe(onSnapshot: (s: Snapshot) => void, onActivity: (a: ActivityItem) => void): Unsubscribe;
 
@@ -123,11 +128,21 @@ export interface Bridge {
   acceptInvite(invite: string, label?: string): Promise<Outcome & { id?: string }>;
   /** The owner adds a friend's device to a server: the script to run on it. */
   prepareDevice(endpoint: string, request: string): Promise<Outcome & { prepared?: PreparedDevice }>;
+  /**
+   * The owner's computer adds the friend's device to the server over the owner's own ssh: the script is the service's, the
+   * address is the server's stored one, and what it printed comes back as `report` for `finishDevice` (T233, ADR-0013).
+   */
+  addDeviceOverSsh(endpoint: string, request: string, user: string, key: string): Promise<Outcome & { report?: string }>;
+  /** Key files on this computer that look like the one used to log in to a server: paths only. */
+  sshKeys(): Promise<string[]>;
   /** What that script printed, pasted: the invite to send to the friend. */
   finishDevice(endpoint: string, request: string, report: string): Promise<Outcome & { invited?: InvitedDevice }>;
 
   /** The live map of parts. A service too old to know the request answers `supported: false`. */
   components(): Promise<ComponentsView>;
+
+  /** What was noticed about an attack on the network (T222). A service too old to know the request answers `supported: false`. */
+  signals(): Promise<SignalsView>;
 
   profiles(): Promise<ProfileView[]>;
   /**
@@ -142,6 +157,10 @@ export interface Bridge {
   removeRule(id: string): Promise<Outcome>;
   /** `block: false` is the one-action opt-out; the reply carries the consequence to show. */
   setEncryptedDns(block: boolean): Promise<Outcome & { consequence?: string }>;
+
+  /** How serious a notice must be to pop up as a Windows toast; kept by the tray program (T223). */
+  noticeLevel(): Promise<NoticeLevel>;
+  setNoticeLevel(level: NoticeLevel): Promise<Outcome>;
 
   /** The kill switch: whether it is on, and whether a guard is in the firewall now (T161). */
   guard(): Promise<GuardView>;

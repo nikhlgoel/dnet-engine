@@ -100,6 +100,9 @@ pub struct TunnelPlan {
     /// Present when the connection is a session over carriers (ADR-0008): how to reach the core's control API
     /// and which carriers it holds, so that the carrier can be switched without ending the connection.
     pub session: Option<SessionInfo>,
+    /// How to reach the core's control API: a session's, or, for a connection that carries streams, the one made for it
+    /// (T216). The firewall guard's permit to the core's control port needs one, so a stream connection has one too.
+    pub control: Option<ControlChannel>,
     /// The primary core's configuration. **Contains credentials.**
     config_json: String,
 }
@@ -149,6 +152,11 @@ pub struct SessionInfo {
 }
 
 impl TunnelPlan {
+    /// The loopback port of the core's control API, if it has one.
+    pub fn control_port(&self) -> Option<u16> {
+        self.control.as_ref().map(|c| c.port)
+    }
+
     /// The primary core's configuration, to be written to a file only the service can read.
     pub fn config_json(&self) -> &str {
         &self.config_json
@@ -166,6 +174,7 @@ impl TunnelPlan {
             bypass,
             awg,
             session: None,
+            control: None,
             config_json: "{}".into(),
         }
     }
@@ -246,8 +255,46 @@ pub fn race_origin(credentials: &EndpointCredentials) -> Option<dnet_core::origi
     origin_for(ProfileKind::Hysteria2, credentials)
 }
 
+/// Whether the REALITY carrier of this endpoint carries a person's connections directly, as streams, instead of
+/// carrying the session (T213, ADR-0010).
+///
+/// Over a TCP carrier the session puts a tunnel's packets inside one TCP connection, so each application's TCP
+/// connection is carried inside another one. On a mobile network that melts down under ordinary load: measured on
+/// the owner's computer, name lookups through such a tunnel timed out after ten seconds and the connection was
+/// declared dead about thirty seconds after it came up. Streams have no inner tunnel, so they have no inner timers
+/// fighting the outer ones.
+///
+/// Only a server that made this device its own login on the carrier can do it, so the login is also the proof: a
+/// server set up before that has none, refuses everything else a carrier is asked for, and keeps being used through
+/// the session. Hysteria 2 stays on the session, because its packets ride QUIC datagrams and not a stream.
+pub fn reality_streams(credentials: &EndpointCredentials) -> bool {
+    credentials.reality.is_some()
+        && credentials
+            .session
+            .as_ref()
+            .is_some_and(|s| s.carrier_id.is_some())
+}
+
+/// Whether the Hysteria 2 carrier of this endpoint carries a person's connections directly, as QUIC streams, instead of
+/// carrying the session (T216). The session puts a second TCP stack at each end inside QUIC datagrams: measured on the
+/// owner's Wi-Fi it gave about a quarter of what the Wi-Fi itself gives, while carrying streams is what the protocol was
+/// made for. As for REALITY, only a server that made this device its own login can do it, and that login is the proof.
+pub fn hysteria_streams(credentials: &EndpointCredentials) -> bool {
+    credentials.hysteria2.is_some()
+        && credentials
+            .session
+            .as_ref()
+            .is_some_and(|s| s.hy2_login.is_some())
+}
+
 /// Whether a connection of `kind` to an endpoint with these credentials is a session over carriers.
 pub fn carried_by_session(kind: ProfileKind, credentials: &EndpointCredentials) -> bool {
+    if kind == ProfileKind::VlessReality && reality_streams(credentials) {
+        return false;
+    }
+    if kind == ProfileKind::Hysteria2 && hysteria_streams(credentials) {
+        return false;
+    }
     kind != ProfileKind::AmneziaWg && credentials.session.is_some()
 }
 
@@ -309,21 +356,39 @@ pub fn primary_transport(
     match kind {
         ProfileKind::AmneziaWg => None,
         ProfileKind::Hysteria2 => credentials.hysteria2.as_ref().map(|bundle| {
+            let mut login = bundle.credentials.clone();
+            // The device's own password where the server made one: the shared one is not accepted for streams.
+            if let Some(own) = credentials
+                .session
+                .as_ref()
+                .and_then(|s| s.hy2_login.as_ref())
+            {
+                login.auth_password = own.clone();
+            }
             OwnedTransport::Hysteria2(Hysteria2Transport {
                 settings: Hysteria2Settings {
                     client: hysteria2_client(client),
                     endpoint: bundle.endpoint.clone(),
                 },
-                credentials: bundle.credentials.clone(),
+                credentials: login,
             })
         }),
         ProfileKind::VlessReality => credentials.reality.as_ref().map(|bundle| {
+            let mut login = bundle.credentials.clone();
+            // The device's own login where the server made one: the shared one is not accepted by such a server.
+            if let Some(own) = credentials
+                .session
+                .as_ref()
+                .and_then(|s| s.carrier_id.as_ref())
+            {
+                login.uuid = own.clone();
+            }
             OwnedTransport::VlessReality(RealityTransport {
                 settings: RealitySettings {
                     client: reality_client(client),
                     endpoint: bundle.endpoint.clone(),
                 },
-                credentials: bundle.credentials.clone(),
+                credentials: login,
             })
         }),
     }
@@ -608,12 +673,13 @@ pub fn plan_tunnel_with(
             core: profile.core_binding(),
             bypass,
             awg: None,
+            control: Some(info.control.clone()),
             session: Some(info),
             config_json: to_json(&config),
         });
     }
 
-    let config = generate_primary_core_config(PrimaryCoreInput {
+    let mut config = generate_primary_core_config(PrimaryCoreInput {
         active_profile: profile,
         endpoint_bypass: &bypass,
         rules: &rules,
@@ -623,6 +689,29 @@ pub fn plan_tunnel_with(
     })
     // The generator's errors name what is wrong, not a value (config crate contract).
     .map_err(|e| PlanError::new(format!("the connection could not be configured: {e}")))?;
+
+    // A connection that carries streams has no session, and so no control API of its own; it is given one, because the
+    // firewall guard's permit for the service to reach the core needs a port, and a kill switch that cannot cover a
+    // connection refuses it (found 2026-12-03: with the kill switch on, the connection over REALITY streams failed).
+    let streams = match profile.kind() {
+        ProfileKind::VlessReality => reality_streams(credentials),
+        ProfileKind::Hysteria2 => hysteria_streams(credentials),
+        ProfileKind::AmneziaWg => false,
+    };
+    let control = if !streams {
+        None
+    } else {
+        let control = ControlChannel::fresh()?;
+        let secret = control.secret.for_config();
+        config.experimental = Some(dnet_config::session::Experimental {
+            clash_api: dnet_config::session::ControlApiSection {
+                external_controller: format!("127.0.0.1:{}", control.port),
+                secret,
+                access_control_allow_origin: vec![dnet_config::session::CONTROL_ORIGIN],
+            },
+        });
+        Some(control)
+    };
 
     let awg = match (profile.kind(), &credentials.amneziawg) {
         (ProfileKind::AmneziaWg, Some(a)) => Some(AwgTunnel {
@@ -647,6 +736,7 @@ pub fn plan_tunnel_with(
         bypass,
         awg,
         session: None,
+        control,
         config_json: to_json(&config),
     })
 }
@@ -689,6 +779,12 @@ fn session_config(
         (CarrierKind::Hysteria2, ProfileKind::Hysteria2),
         (CarrierKind::Reality, ProfileKind::VlessReality),
     ] {
+        // REALITY carries streams on such a server: it is a profile of its own, never a second carrier of the session.
+        if (kind == CarrierKind::Reality && reality_streams(credentials))
+            || (kind == CarrierKind::Hysteria2 && hysteria_streams(credentials))
+        {
+            continue;
+        }
         let (Some(transport), Some(port)) = (
             primary_transport(profile_kind, credentials, client),
             server_port(profile_kind, credentials),
@@ -1445,6 +1541,8 @@ mod tests {
             server_public_key: STANDARD.encode([6u8; 32]),
             device_address: Ipv4Addr::new(10, 9, 0, 2),
             session_port: 25182,
+            carrier_id: None,
+            hy2_login: None,
         }
     }
 
@@ -1475,6 +1573,118 @@ mod tests {
             Some(control()),
         )
         .unwrap()
+    }
+
+    #[test]
+    fn a_server_that_gave_the_device_a_carrier_login_is_used_with_streams_over_reality_and_the_session_over_hysteria(
+    ) {
+        let mut creds = with_session();
+        // Without a login: the session over both carriers, as before.
+        assert!(carried_by_session(ProfileKind::VlessReality, &creds));
+        assert!(!reality_streams(&creds));
+        creds.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        assert!(reality_streams(&creds));
+        assert!(!carried_by_session(ProfileKind::VlessReality, &creds));
+        assert!(carried_by_session(ProfileKind::Hysteria2, &creds));
+        assert!(!carried_by_session(ProfileKind::AmneziaWg, &creds));
+    }
+
+    #[test]
+    fn a_reality_connection_with_a_carrier_login_is_planned_as_streams_with_no_session() {
+        let mut creds = with_session();
+        creds.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        let plan = session_plan(ProfileKind::VlessReality, &creds);
+        assert!(plan.session.is_none(), "REALITY streams are not a session");
+        let config = json(&plan);
+        let text = config.to_string();
+        assert!(
+            text.contains("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"),
+            "the device's own login is the one used"
+        );
+        assert!(text.contains("\"vless\""));
+        assert!(
+            config["endpoints"].as_array().is_none_or(Vec::is_empty),
+            "no session endpoint"
+        );
+    }
+
+    #[test]
+    fn t216_hysteria_with_a_login_of_its_own_is_streams_and_the_session_keeps_only_what_is_left() {
+        let mut creds = with_session();
+        assert!(!hysteria_streams(&creds));
+        creds.session.as_mut().unwrap().hy2_login =
+            Some(Secret::new("Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MDEy"));
+        assert!(hysteria_streams(&creds));
+        assert!(!carried_by_session(ProfileKind::Hysteria2, &creds));
+        // REALITY has no login of its own here, so it is still a carrier of a session, and the session no longer offers
+        // Hysteria 2 as a carrier.
+        assert!(carried_by_session(ProfileKind::VlessReality, &creds));
+        let plan = session_plan(ProfileKind::VlessReality, &creds);
+        assert_eq!(
+            plan.session.as_ref().unwrap().carriers,
+            vec![CarrierKind::Reality]
+        );
+        // The Hysteria 2 plan is streams: no session, the device's own password in the configuration.
+        let streams = session_plan(ProfileKind::Hysteria2, &creds);
+        assert!(streams.session.is_none());
+        assert!(json(&streams)
+            .to_string()
+            .contains("Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MDEy"));
+    }
+
+    /// A connection that carries streams has no session, so it is given a control listener of its own: the firewall guard's
+    /// permit to the core needs a port, and without one the kill switch refused the connection (2026-12-03).
+    #[test]
+    fn t216_a_stream_connection_has_a_control_listener_and_the_older_shapes_do_not() {
+        let mut creds = with_session();
+        creds.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        let plan = session_plan(ProfileKind::VlessReality, &creds);
+        let port = plan
+            .control_port()
+            .expect("a stream connection has a control port");
+        let config = json(&plan);
+        let api = &config["experimental"]["clash_api"];
+        assert_eq!(api["external_controller"], format!("127.0.0.1:{port}"));
+        assert!(api["secret"].as_str().is_some_and(|s| s.len() >= 32));
+        // Another connection, another secret.
+        let other = session_plan(ProfileKind::VlessReality, &creds);
+        assert_ne!(
+            json(&other)["experimental"]["clash_api"]["secret"],
+            api["secret"]
+        );
+        // A session keeps its own control; a plan for an endpoint without a session has none, as it always had.
+        assert!(session_plan(ProfileKind::Hysteria2, &with_session())
+            .control_port()
+            .is_some());
+        let legacy = plan_tunnel_with(
+            PlanInputs {
+                profile: &profile(ProfileKind::VlessReality),
+                endpoint: &endpoint("203.0.113.10"),
+                credentials: &credentials(),
+                client: &ClientDefinitions::default(),
+                rules: &builtin_rules(None),
+                fakeip: FakeIpHalf::Low,
+            },
+            None,
+        )
+        .unwrap();
+        assert!(legacy.control_port().is_none());
+    }
+
+    #[test]
+    fn hysteria_on_such_a_server_is_still_a_session_and_offers_no_reality_carrier() {
+        let mut creds = with_session();
+        creds.session.as_mut().unwrap().carrier_id =
+            Some(Secret::new("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"));
+        let plan = session_plan(ProfileKind::Hysteria2, &creds);
+        let info = plan.session.as_ref().expect("a session");
+        assert_eq!(info.carriers, vec![CarrierKind::Hysteria2]);
+        // And without the login both are carriers, as before.
+        let before = session_plan(ProfileKind::Hysteria2, &with_session());
+        assert_eq!(before.session.as_ref().unwrap().carriers.len(), 2);
     }
 
     #[test]

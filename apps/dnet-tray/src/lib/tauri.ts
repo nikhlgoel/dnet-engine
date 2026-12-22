@@ -20,9 +20,12 @@ import type {
   PreparedServer,
 } from './bridge';
 import { brutalWarning } from './messages';
+import { parseVersion } from './whatsnew';
 import {
   parseActivity,
   parseComponents,
+  parseNoticeLevel,
+  parseSignals,
   parseEndpoints,
   parseGuard,
   parsePending,
@@ -67,12 +70,18 @@ function parsePrepared(value: Record<string, unknown>): PreparedServer | null {
   if (arch !== 'amd64' && arch !== 'arm64') return null;
   if (typeof script !== 'string' || script.length === 0 || script.length > 65536) return null;
   if (!Array.isArray(ports) || ports.length === 0 || ports.length > 8) return null;
-  const checked: { protocol: string; port: number }[] = [];
+  const checked: { protocol: string; port: number; lastPort?: number }[] = [];
   for (const p of ports) {
-    const q = p as { protocol?: unknown; port?: unknown };
+    const q = p as { protocol?: unknown; port?: unknown; lastPort?: unknown };
     if (q.protocol !== 'udp' && q.protocol !== 'tcp') return null;
     if (typeof q.port !== 'number' || !Number.isInteger(q.port) || q.port < 1 || q.port > 65535) return null;
-    checked.push({ protocol: q.protocol, port: q.port });
+    if (q.lastPort === undefined) {
+      checked.push({ protocol: q.protocol, port: q.port });
+      continue;
+    }
+    // A range ends above where it starts, at a real port: the service's own rule, checked again on this side of the door.
+    if (typeof q.lastPort !== 'number' || !Number.isInteger(q.lastPort) || q.lastPort <= q.port || q.lastPort > 65535) return null;
+    checked.push({ protocol: q.protocol, port: q.port, lastPort: q.lastPort });
   }
   if (typeof validForMinutes !== 'number' || !Number.isFinite(validForMinutes) || validForMinutes < 1) return null;
   return { arch, script, ports: checked, validForMinutes: Math.floor(validForMinutes) };
@@ -130,6 +139,15 @@ export async function createTauriBridge(): Promise<Bridge> {
 
   return {
     capabilities,
+
+    async version() {
+      try {
+        const v = await invoke('app_version');
+        return typeof v === 'string' && parseVersion(v) !== null ? v : '0.0.0';
+      } catch {
+        return '0.0.0';
+      }
+    },
 
     subscribe(onSnapshot, onActivity) {
       let live = true;
@@ -237,6 +255,21 @@ export async function createTauriBridge(): Promise<Bridge> {
       const prepared = parsePreparedDevice(reply);
       return prepared ? { ok: true as const, prepared } : { ok: false as const, reason: UNEXPECTED };
     },
+    async addDeviceOverSsh(endpoint, request, user, key) {
+      const reply = await call('add_device_over_ssh', { endpoint, text: request, user, key });
+      if (!reply.ok) return reply;
+      const report = reply.report;
+      if (typeof report !== 'string' || report.length === 0 || report.length > 65536) {
+        return { ok: false as const, reason: UNEXPECTED };
+      }
+      return { ok: true as const, report };
+    },
+    async sshKeys() {
+      const reply = (await invoke('list_ssh_keys')) as { keys?: unknown };
+      if (!Array.isArray(reply.keys) || reply.keys.length > 12) return [];
+      // Paths only, each of a sane length and with nothing that could drive a display.
+      return reply.keys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 1024 && !/[\u0000-\u001f\u007f-\u009f]/.test(k));
+    },
     async finishDevice(endpoint, request, report) {
       const reply = await call('finish_device', { endpoint, text: request, report });
       if (!reply.ok) return reply;
@@ -248,6 +281,10 @@ export async function createTauriBridge(): Promise<Bridge> {
 
     async components() {
       return parseComponents(await invoke('list_components'));
+    },
+
+    async signals() {
+      return parseSignals(await invoke('list_signals'));
     },
 
     async profiles() {
@@ -280,6 +317,11 @@ export async function createTauriBridge(): Promise<Bridge> {
       const reply = await call('set_encrypted_dns', { block });
       return reply.ok && typeof reply.consequence === 'string' ? { ok: true as const, consequence: reply.consequence } : reply;
     },
+
+    async noticeLevel() {
+      return parseNoticeLevel(await invoke('get_notice_level'));
+    },
+    setNoticeLevel: (level) => call('set_notice_level', { level }),
 
     async guard() {
       return parseGuard(await invoke('get_guard'));

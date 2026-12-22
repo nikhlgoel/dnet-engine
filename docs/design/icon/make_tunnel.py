@@ -16,6 +16,8 @@ EDGE = "#2f403b"      # the tile's inner edge: a hairline that gives the shape i
 PAPER = "#f1ebdd"
 MID = "#8ea299"       # the middle arch: the tunnel receding
 FAR = "#4d625a"       # the floor
+SPILL = "#3f9a80"     # the floor where the door's light falls: the lamp colour, calmer
+BLACK = "#000000"     # the packet's core, pure black on purpose
 LAMP = {"ok": "#4fdcb0", "probe": "#ecc95e", "warn": "#f5a55c", "fail": "#ff8478", "off": "#7a8d85"}
 
 BASE = 404            # where the arches meet the floor
@@ -48,11 +50,15 @@ def master() -> str:
     body = (
         # the floor: the tunnel has ground to stand on
         f'<rect x="66" y="{BASE + 4}" width="380" height="18" rx="9" fill="{FAR}"/>'
+        # the door's light falls on the floor in front of it: one lit stretch, the door's own width
+        f'<rect x="{256 - door / 2 - 14:g}" y="{BASE + 4}" width="{door + 28}" height="18" rx="9" fill="{SPILL}"/>'
         f'<path d="{arch_path(328, 84)}" fill="none" stroke="{PAPER}" stroke-width="30" stroke-linecap="round" stroke-linejoin="round"/>'
         f'<path d="{arch_path(232, 158)}" fill="none" stroke="{MID}" stroke-width="26" stroke-linecap="round" stroke-linejoin="round"/>'
         f'<path d="{door_path(door, 232)}" fill="{LAMP["ok"]}"/>'
         # one packet of light inside the door
         f'<circle cx="256" cy="{BASE - 62}" r="17" fill="{PAPER}"/>'
+        # and a pure black point in the middle of it: the packet has a core, which also keeps it readable on a pale panel
+        f'<circle cx="256" cy="{BASE - 62}" r="6.5" fill="{BLACK}"/>'
     )
     return tile(body, 112)
 

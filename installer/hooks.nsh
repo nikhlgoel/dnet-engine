@@ -43,6 +43,10 @@
   ; The tray for everyone who signs in. It holds no privilege: the service does the work, and keeps
   ; doing it whether or not the tray is running.
   WriteRegStr HKLM "${DNET_RUN_KEY}" "${PRODUCTNAME}" '"$INSTDIR\${MAINBINARYNAME}.exe" --background'
+  ; For anyone who cannot see the tray icon: one click for the ordinary network, with nothing of DNet Engine running.
+  ; The name it had before 0.2.0 goes, so an upgrade does not leave two.
+  Delete "$SMPROGRAMS\Quit DNet Engine (use my normal network).lnk"
+  CreateShortcut "$SMPROGRAMS\Quit DNet Engine completely.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "--quit"
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
@@ -61,6 +65,8 @@
       Abort
     ${EndIf}
   ${EndIf}
+  Delete "$SMPROGRAMS\Quit DNet Engine completely.lnk"
+  Delete "$SMPROGRAMS\Quit DNet Engine (use my normal network).lnk"
   Delete "$INSTDIR\dnetd.exe"
   Delete "$INSTDIR\dnetctl.exe"
   Delete "$INSTDIR\primary-core.exe"

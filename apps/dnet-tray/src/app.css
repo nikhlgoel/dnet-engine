@@ -9,6 +9,13 @@
 
 html {
   background: var(--c-base);
+  /* Thin scrollbars in the window's own colours, not the system's wide grey ones. */
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--c-text) 28%, transparent) transparent;
+}
+
+::selection {
+  background: color-mix(in srgb, var(--c-accent) 38%, transparent);
 }
 
 body {
@@ -93,15 +100,25 @@ input[type='checkbox'] {
   cursor: pointer;
   font-weight: 500;
   white-space: nowrap;
-  transition: background var(--dur-1) var(--ease);
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease),
+    transform var(--dur-1) var(--ease);
 }
 
 .btn:hover {
   background: var(--c-raised);
+  border-color: var(--c-text-3);
 }
 
 .btn:active {
   background: var(--c-line);
+  transform: translateY(1px);
+}
+
+.btn.primary:hover {
+  background: color-mix(in srgb, var(--c-paper) 90%, var(--c-accent));
+  border-color: color-mix(in srgb, var(--c-paper) 90%, var(--c-accent));
 }
 
 .btn:disabled {
@@ -173,6 +190,7 @@ input[type='checkbox'] {
 
 .view > h1 {
   font: 500 var(--fs-2xl) / var(--lh-tight) var(--font-display);
+  letter-spacing: -0.01em;
 }
 
 .view .lede {
@@ -194,6 +212,9 @@ input[type='checkbox'] {
   border: 1px solid var(--c-line);
   border-radius: var(--r-card);
   background: color-mix(in srgb, var(--c-card) 78%, transparent);
+  box-shadow:
+    var(--edge-light),
+    var(--shadow-card);
   /* `clip`, not `hidden`: hidden makes the group's minimum height zero, and the page's grid then squeezes it
    * and cuts its text off. */
   overflow: clip;
@@ -201,6 +222,15 @@ input[type='checkbox'] {
 
 .panel > * + * {
   border-top: 1px solid var(--c-line);
+}
+
+/* A row you can operate lifts a little when the pointer is on it, so the page answers the hand. */
+.panel > .row {
+  transition: background var(--dur-2) var(--ease);
+}
+
+.panel > .row:hover {
+  background: color-mix(in srgb, var(--c-raised) 45%, transparent);
 }
 
 /* One setting: what it is and why on the left, the control on the right, both centred on the same line. */
@@ -420,6 +450,10 @@ input.toggle:disabled {
 
 .card {
   background: color-mix(in srgb, var(--c-card) 78%, transparent);
+  border: 1px solid var(--c-line);
+  box-shadow:
+    var(--edge-light),
+    var(--shadow-card);
   border-radius: var(--r-card);
   padding: var(--s-4);
   display: grid;
@@ -449,4 +483,19 @@ input.toggle:disabled {
     background: Highlight;
     color: HighlightText;
   }
+}
+
+/* Solid surfaces (Settings → Look): every panel that is normally see-through is filled in, and nothing is blurred.
+ * The selector names the surfaces rather than changing their colours one by one, so a new see-through surface has to
+ * be added here too; a test in tests/components.test.ts reads the sources and fails when one is missing. */
+:root[data-solid] :is(.drawer, .dock nav, .grip) {
+  background: var(--c-raised);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+
+:root[data-solid] :is(.detail-card, .sat, .sat[data-role='carry'], .panel, .card, .more, .pill) {
+  background: var(--c-card);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }

@@ -38,19 +38,9 @@ fn invalid(detail: impl Into<String>) -> IpcError {
 }
 
 /// Characters that must never reach a screen from a peer: controls, and the characters that reorder
-/// or hide text.
-pub(crate) fn is_hostile(c: char) -> bool {
-    c.is_control()
-        || ('\u{202a}'..='\u{202e}').contains(&c)
-        || ('\u{2066}'..='\u{2069}').contains(&c)
-        || matches!(
-            c,
-            '\u{200e}' | '\u{200f}' | '\u{061c}' | '\u{200b}'..='\u{200d}' | '\u{feff}'
-            // Line and paragraph separators (not controls to Unicode, but they break a line), the soft hyphen,
-            // the invisible operators, and the tag characters: all hide or reshape text.
-            | '\u{2028}' | '\u{2029}' | '\u{00ad}' | '\u{2060}'..='\u{2064}' | '\u{e0000}'..='\u{e007f}'
-        )
-}
+/// or hide text. Public so that every place that shows text from outside (a network's name, a line of the service's own log)
+/// asks the same question.
+pub use dnet_core::security_signal::is_hostile;
 
 /// A network name made safe to show: hostile characters removed, trimmed, capped; `None` if empty.
 pub fn clean_name(raw: &str) -> Option<String> {
@@ -409,6 +399,8 @@ pub enum StatsReply {
         endpoint_switches: u32,
         degraded_periods: u32,
         longest_degraded_s: u64,
+        /// What a steady stream of small packets saw through the tunnel (T239). Absent from an older service.
+        stream: Option<dnet_core::stream_quality::StreamSummary>,
     },
 }
 
@@ -416,17 +408,32 @@ pub enum StatsReply {
 pub fn encode_stats(summary: Option<StatsSummary>) -> String {
     match summary {
         None => json!({ "connected": false }).to_string(),
-        Some(s) => json!({
-            "connected": true,
-            "connected_for_s": s.connected_for.as_secs(),
-            "network_changes": s.network_changes,
-            "changes_that_drop_connections": s.changes_that_drop_connections,
-            "method_switches": s.method_switches,
-            "endpoint_switches": s.endpoint_switches,
-            "degraded_periods": s.degraded_periods,
-            "longest_degraded_s": s.longest_degraded.as_secs(),
-        })
-        .to_string(),
+        Some(s) => {
+            let mut value = json!({
+                "connected": true,
+                "connected_for_s": s.connected_for.as_secs(),
+                "network_changes": s.network_changes,
+                "changes_that_drop_connections": s.changes_that_drop_connections,
+                "method_switches": s.method_switches,
+                "endpoint_switches": s.endpoint_switches,
+                "degraded_periods": s.degraded_periods,
+                "longest_degraded_s": s.longest_degraded.as_secs(),
+            });
+            if let (Some(stream), Some(object)) = (s.stream, value.as_object_mut()) {
+                object.insert(
+                    "stream".into(),
+                    json!({
+                        "loss_permille": stream.loss_permille,
+                        "rtt_ms": stream.rtt_ms,
+                        "jitter_ms": stream.jitter_ms,
+                        "samples": stream.samples,
+                        "poor_spells": stream.poor_spells,
+                        "poor_now": stream.poor_now,
+                    }),
+                );
+            }
+            value.to_string()
+        }
     }
 }
 
@@ -476,7 +483,42 @@ pub fn decode_stats(wire: &str) -> Result<StatsReply, IpcError> {
         endpoint_switches: count("endpoint_switches")?,
         degraded_periods: count("degraded_periods")?,
         longest_degraded_s,
+        stream: decode_stream(o)?,
     })
+}
+
+/// The optional through-the-tunnel reading of a `GetStats` reply, read as untrusted input. Absent is fine (an older service);
+/// present but wrong in any field is refused whole, so a half-believed reading is never shown.
+fn decode_stream(
+    o: &serde_json::Map<String, Value>,
+) -> Result<Option<dnet_core::stream_quality::StreamSummary>, IpcError> {
+    let Some(raw) = o.get("stream") else {
+        return Ok(None);
+    };
+    let s = object(raw, "`stream`")?;
+    let int = |key: &str, max: u64| -> Result<u64, IpcError> {
+        s.get(key)
+            .and_then(Value::as_u64)
+            .filter(|n| *n <= max)
+            .ok_or_else(|| invalid(format!("`stream.{key}` is not a plausible number")))
+    };
+    let samples = int("samples", 1_000_000)?;
+    // A minute of probes is the most a reading is drawn from; more than that is not this service's.
+    if samples == 0 || samples > dnet_core::stream_quality::WINDOW as u64 {
+        return Err(invalid("`stream.samples` is not a plausible window"));
+    }
+    Ok(Some(dnet_core::stream_quality::StreamSummary {
+        loss_permille: u16::try_from(int("loss_permille", 1000)?).unwrap_or(1000),
+        // A minute is the longest round trip that is a round trip.
+        rtt_ms: u32::try_from(int("rtt_ms", 60_000)?).unwrap_or(0),
+        jitter_ms: u32::try_from(int("jitter_ms", 60_000)?).unwrap_or(0),
+        samples: u32::try_from(samples).unwrap_or(0),
+        poor_spells: u32::try_from(int("poor_spells", 10_000_000)?).unwrap_or(0),
+        poor_now: s
+            .get("poor_now")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| invalid("`stream.poor_now` is not a flag"))?,
+    }))
 }
 
 #[cfg(test)]
@@ -754,6 +796,7 @@ mod tests {
             endpoint_switches: 0,
             degraded_periods: 1,
             longest_degraded: Duration::from_secs(6),
+            stream: None,
         }
     }
 
@@ -773,8 +816,67 @@ mod tests {
                 endpoint_switches: 0,
                 degraded_periods: 1,
                 longest_degraded_s: 6,
+                stream: None,
             }
         );
+    }
+
+    fn stream() -> dnet_core::stream_quality::StreamSummary {
+        dnet_core::stream_quality::StreamSummary {
+            loss_permille: 33,
+            rtt_ms: 61,
+            jitter_ms: 7,
+            samples: 60,
+            poor_spells: 2,
+            poor_now: true,
+        }
+    }
+
+    #[test]
+    fn the_stream_reading_round_trips_and_its_absence_is_fine() {
+        let mut with = summary();
+        with.stream = Some(stream());
+        let StatsReply::Connected { stream: got, .. } =
+            decode_stats(&encode_stats(Some(with))).unwrap()
+        else {
+            panic!("connected");
+        };
+        assert_eq!(got, Some(stream()));
+        // The reply of a service from before T239 has no `stream` at all.
+        let old = r#"{"connected":true,"connected_for_s":100,"network_changes":0,
+            "changes_that_drop_connections":0,"method_switches":0,"endpoint_switches":0,
+            "degraded_periods":0,"longest_degraded_s":0}"#;
+        let StatsReply::Connected { stream: got, .. } = decode_stats(old).unwrap() else {
+            panic!("connected");
+        };
+        assert_eq!(got, None);
+    }
+
+    #[test]
+    fn a_stream_reading_with_any_wrong_field_is_refused_whole() {
+        let build = |stream: &str| {
+            format!(
+                r#"{{"connected":true,"connected_for_s":100,"network_changes":0,
+                "changes_that_drop_connections":0,"method_switches":0,"endpoint_switches":0,
+                "degraded_periods":0,"longest_degraded_s":0,"stream":{stream}}}"#
+            )
+        };
+        let good = r#"{"loss_permille":10,"rtt_ms":60,"jitter_ms":5,"samples":30,"poor_spells":0,"poor_now":false}"#;
+        assert!(decode_stats(&build(good)).is_ok());
+        for bad in [
+            r#"{"loss_permille":1001,"rtt_ms":60,"jitter_ms":5,"samples":30,"poor_spells":0,"poor_now":false}"#,
+            r#"{"loss_permille":10,"rtt_ms":60001,"jitter_ms":5,"samples":30,"poor_spells":0,"poor_now":false}"#,
+            r#"{"loss_permille":10,"rtt_ms":60,"jitter_ms":60001,"samples":30,"poor_spells":0,"poor_now":false}"#,
+            r#"{"loss_permille":10,"rtt_ms":60,"jitter_ms":5,"samples":0,"poor_spells":0,"poor_now":false}"#,
+            r#"{"loss_permille":10,"rtt_ms":60,"jitter_ms":5,"samples":61,"poor_spells":0,"poor_now":false}"#,
+            r#"{"loss_permille":-1,"rtt_ms":60,"jitter_ms":5,"samples":30,"poor_spells":0,"poor_now":false}"#,
+            r#"{"loss_permille":10,"rtt_ms":60,"jitter_ms":5,"samples":30,"poor_spells":0,"poor_now":"no"}"#,
+            r#"{"loss_permille":10,"rtt_ms":60,"jitter_ms":5,"samples":30,"poor_spells":0}"#,
+            r#""fast""#,
+            r#"[1]"#,
+        ] {
+            assert!(decode_stats(&build(bad)).is_err(), "accepted: {bad}");
+        }
     }
 
     #[test]

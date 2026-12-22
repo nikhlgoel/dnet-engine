@@ -34,7 +34,7 @@ const click = (name: string | RegExp) => fireEvent.click(screen.getByRole('butto
 async function onServers(options: MockOptions = {}): Promise<MockController> {
   const mock = mount(options);
   await screen.findByRole('switch');
-  await fireEvent.click(within(screen.getByRole('navigation')).getByRole('link', { name: 'Servers' }));
+  await fireEvent.click(screen.getByRole('link', { name: 'Servers' }));
   await screen.findByRole('heading', { level: 1, name: 'Servers' });
   return mock;
 }
@@ -140,6 +140,7 @@ describe('adding a friend’s device', () => {
   }
 
   async function toTheScript(): Promise<void> {
+    await click('I would rather do it by hand');
     await paste('Your friend’s request', REQUEST);
     await click('Make the script');
     await screen.findByRole('heading', { name: /Step 2/ });
@@ -163,6 +164,7 @@ describe('adding a friend’s device', () => {
 
   it('refuses text that is not a request, with the service’s reason', async () => {
     await openInvite();
+    await click('I would rather do it by hand');
     await paste('Your friend’s request', 'hello');
     await click('Make the script');
     const alert = await pageAlert();
@@ -223,6 +225,60 @@ describe('adding a friend’s device', () => {
     await click('Add another device');
     await waitFor(() => expect(screen.getByLabelText('Your friend’s request')).toBeTruthy());
     expect((screen.getByLabelText('Your friend’s request') as HTMLTextAreaElement).value).toBe('');
+  });
+
+  // The way it is meant to be done (T233): one form, one button, no terminal.
+  describe('over ssh, in one step', () => {
+    async function addOverSsh(userName = 'ubuntu'): Promise<void> {
+      await paste('Your friend’s request', REQUEST);
+      await paste('User name on your server', userName);
+      await click('Add my friend');
+    }
+
+    it('offers the key files the computer has and asks for nothing about a terminal', async () => {
+      await openInvite();
+      const keys = screen.getByLabelText('Your key file') as HTMLSelectElement;
+      expect(Array.from(keys.options).map((o) => o.text)).toEqual([
+        'C:\\Users\\me\\.ssh\\id_ed25519',
+        'C:\\Users\\me\\Downloads\\ssh-key-2026.key',
+        'Another file…',
+      ]);
+      expect(screen.queryByLabelText('Commands to paste')).toBeNull();
+      expect(await violations()).toEqual([]);
+    });
+
+    it('adds the friend on the server and shows the invite, in one click', async () => {
+      await openInvite();
+      await addOverSsh();
+      const invite = await screen.findByTestId('invite-text');
+      expect(invite.textContent).toBe(INVITE);
+      expect(screen.getByText(/Ravi laptop has the address 10\.9\.0\.3/)).toBeTruthy();
+      expect(screen.queryByLabelText('Commands to paste')).toBeNull();
+    });
+
+    it('says why the server would not take it, and nothing is shown that is not true', async () => {
+      await openInvite({ sshFails: true });
+      await addOverSsh();
+      expect((await pageAlert()).textContent).toContain('did not accept that key');
+      expect(screen.queryByTestId('invite-text')).toBeNull();
+      // The form is still there to try again.
+      expect(screen.getByRole('button', { name: 'Add my friend' })).toBeTruthy();
+    });
+
+    it('refuses a user name that is not one before anything is run', async () => {
+      await openInvite();
+      await addOverSsh('-oProxyCommand=x');
+      expect((await pageAlert()).textContent).toContain('not a user name');
+    });
+
+    it('waits for the one approval and then shows the invite', async () => {
+      await openInvite({ holdChanges: true });
+      await addOverSsh();
+      expect(await screen.findByText(/The friend is added/)).toBeTruthy();
+      expect(screen.queryByTestId('invite-text')).toBeNull();
+      await fireEvent.click(await screen.findByRole('button', { name: /^Approve: Making an invite for the device "Ravi laptop"/ }));
+      expect((await screen.findByTestId('invite-text')).textContent).toBe(INVITE);
+    });
   });
 
   it('can be left for Servers at any step', async () => {

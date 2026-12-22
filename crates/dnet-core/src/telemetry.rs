@@ -169,6 +169,9 @@ pub struct StatsSummary {
     pub degraded_periods: u32,
     /// The longest time the carrying network was poor with no way out, including one still going on.
     pub longest_degraded: Duration,
+    /// What a steady stream of small packets saw through the tunnel (T239); `None` until enough have been sent. Filled in by
+    /// the holder of the readings, not by the counters here.
+    pub stream: Option<crate::stream_quality::StreamSummary>,
 }
 
 impl SessionStats {
@@ -250,6 +253,7 @@ impl SessionStats {
             endpoint_switches: self.endpoint_switches,
             degraded_periods: self.degraded_periods,
             longest_degraded: self.longest_degraded.max(ongoing),
+            stream: None,
         })
     }
 }

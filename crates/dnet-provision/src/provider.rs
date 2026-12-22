@@ -97,7 +97,10 @@ pub enum Protocol {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PortRule {
     pub protocol: Protocol,
+    /// The port, or the first of a range.
     pub port: u16,
+    /// The last port of a range that starts at `port`; `None` for a single port.
+    pub last_port: Option<u16>,
 }
 
 /// What removing a resource came to.

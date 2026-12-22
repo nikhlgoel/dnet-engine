@@ -59,6 +59,11 @@ pub enum Request {
     /// and it carries no endpoint label, address or network name. Same note as `GetPaths`: a service that
     /// predates it answers `InvalidRequest`, which a client reads as "this service cannot say".
     GetComponents,
+    /// What the product noticed about an attack on the network the computer is on (T222, ADR-0011), newest first. A read, but
+    /// it carries addresses (an IP, a hardware address: the owner's own record, the point of it), which no other read does,
+    /// so like `GetLog` it is held to the standard of a change: the interactive console user. It is never sent anywhere. A
+    /// service that predates it answers `InvalidRequest`, which a client reads as "this service cannot say".
+    GetSignals,
     /// Whether the kill switch is on and whether a firewall guard is in now (T161). Read-only; it names no address,
     /// program or account. A service that predates it answers `InvalidRequest`, which a client reads as "this
     /// service cannot say".
@@ -131,6 +136,25 @@ pub enum Request {
     /// for a person whose connection is down and who needs the network back. It removes only the guard's own
     /// rules; removing what is not there is not an error.
     ReleaseGuard,
+    /// Quit completely (T214): the person says they want their ordinary network back and nothing of this program
+    /// running. The service turns the connection off, takes the firewall guard out, forgets that it was left on (so
+    /// it does not connect again at the next start), and stops itself. The reply says it was accepted; the service is
+    /// gone a moment later, so a client that wants to know waits for the control pipe to go away. It can never leave
+    /// traffic blocked, and the person who may send it is the person who may already `Disconnect`.
+    Shutdown,
+    /// The window's own process id, so that the service can tell when the program was ended from outside (Task Manager's "End
+    /// task", a crash) and then quit completely, as if the person had asked to (T240). The service accepts only the id of this
+    /// installation's own `dnet-tray.exe`, and only from the interactive console user, like every change; it is a request to be
+    /// watched, never to act on a process. Asking again for an id already watched is not an error.
+    WatchApp {
+        pid: u32,
+    },
+    /// The tail of the service's own log, for the person at the console (T219): what it decided and why, never what a program
+    /// visited. It is a read, but the log is kept in a folder only administrators can open, so asking for it is held to the
+    /// same standard as a change: the interactive console user. At most [`LOG_LINES_MAX`] lines, 1 or more.
+    GetLog {
+        lines: u32,
+    },
     /// Hand the service signed profile-feed documents it did not fetch itself (an offline import,
     /// ADR-0002 §7). The service runs exactly the checks a fetched document gets; this grants no
     /// privilege, because an import can only install what the signing keys already authorised.
@@ -391,6 +415,10 @@ impl Request {
             | SetEncryptedDnsHandling { .. }
             | SetKillSwitch { .. }
             | ReleaseGuard
+            | Shutdown
+            | WatchApp { .. }
+            | GetLog { .. }
+            | GetSignals
             | ImportFeed(_)
             | FetchFeed
             | PrepareServer { .. }
@@ -1030,6 +1058,22 @@ fn field_str<'v>(value: &'v Value, key: &str) -> Result<&'v str, IpcError> {
         .ok_or_else(|| invalid(format!("`{key}` must be a string")))
 }
 
+/// The most log lines one request may ask for: enough to see a long session, and far below the size of a frame.
+pub const LOG_LINES_MAX: u32 = 2000;
+
+/// A number of log lines: a whole number from 1 to [`LOG_LINES_MAX`].
+fn field_log_lines(value: &Value, key: &str) -> Result<u32, IpcError> {
+    field(value, key)?
+        .as_u64()
+        .filter(|n| (1..=u64::from(LOG_LINES_MAX)).contains(n))
+        .and_then(|n| u32::try_from(n).ok())
+        .ok_or_else(|| {
+            invalid(format!(
+                "`{key}` must be a whole number of lines from 1 to {LOG_LINES_MAX}"
+            ))
+        })
+}
+
 /// A Brutal bandwidth, in Mbit/s: a whole number from 1 to the bound the saved configuration holds.
 /// Zero on either side would half-enable Brutal (CC-04).
 fn field_mbps(value: &Value, key: &str) -> Result<u32, IpcError> {
@@ -1110,6 +1154,7 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
         "GetPaths" => Request::GetPaths,
         "GetStats" => Request::GetStats,
         "GetComponents" => Request::GetComponents,
+        "GetSignals" => Request::GetSignals,
         "GetGuard" => Request::GetGuard,
         "ListEndpoints" => Request::ListEndpoints,
         "ListProfiles" => Request::ListProfiles,
@@ -1228,6 +1273,26 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
             only_fields(&value, &["request"])?;
             Request::ReleaseGuard
         }
+        "Shutdown" => {
+            only_fields(&value, &["request"])?;
+            Request::Shutdown
+        }
+        "WatchApp" => {
+            only_fields(&value, &["request", "pid"])?;
+            Request::WatchApp {
+                pid: field(&value, "pid")?
+                    .as_u64()
+                    .filter(|n| *n >= 1)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| invalid("`pid` must be a whole number of 1 or more"))?,
+            }
+        }
+        "GetLog" => {
+            only_fields(&value, &["request", "lines"])?;
+            Request::GetLog {
+                lines: field_log_lines(&value, "lines")?,
+            }
+        }
         "ImportFeed" => {
             only_fields(&value, &["request", "keys", "feed"])?;
             Request::ImportFeed(FeedImport::new(
@@ -1328,6 +1393,7 @@ pub fn encode_request(request: &Request) -> String {
         Request::GetPaths => "GetPaths",
         Request::GetStats => "GetStats",
         Request::GetComponents => "GetComponents",
+        Request::GetSignals => "GetSignals",
         Request::GetGuard => "GetGuard",
         Request::ListEndpoints => "ListEndpoints",
         Request::ListProfiles => "ListProfiles",
@@ -1347,6 +1413,9 @@ pub fn encode_request(request: &Request) -> String {
         Request::SetEncryptedDnsHandling { .. } => "SetEncryptedDnsHandling",
         Request::SetKillSwitch { .. } => "SetKillSwitch",
         Request::ReleaseGuard => "ReleaseGuard",
+        Request::Shutdown => "Shutdown",
+        Request::WatchApp { .. } => "WatchApp",
+        Request::GetLog { .. } => "GetLog",
         Request::ImportFeed(_) => "ImportFeed",
         Request::FetchFeed => "FetchFeed",
         Request::PrepareServer { .. } => "PrepareServer",
@@ -1409,6 +1478,12 @@ pub fn encode_request(request: &Request) -> String {
         }
         Request::SetKillSwitch { enabled } => {
             object.insert("enabled".into(), Value::Bool(*enabled));
+        }
+        Request::WatchApp { pid } => {
+            object.insert("pid".into(), Value::from(*pid));
+        }
+        Request::GetLog { lines } => {
+            object.insert("lines".into(), Value::from(*lines));
         }
         Request::PrepareServer { arch } => {
             object.insert("arch".into(), Value::String(arch.as_str().to_owned()));

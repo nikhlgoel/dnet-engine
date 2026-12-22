@@ -51,6 +51,12 @@
     animation: through var(--dur-4) var(--ease) calc(var(--dur-intro) - var(--dur-4)) forwards;
   }
 
+  /* The opening outward grows the drawing itself (its width and height), never a flat copy of it scaled up: a scaled
+     layer is rasterised once at its first size and then stretched, which is the blur and the blocks that were seen. */
+  .go .tunnel :global(svg) {
+    animation: grow var(--dur-4) var(--ease) calc(var(--dur-intro) - var(--dur-4)) forwards;
+  }
+
   .go {
     animation: veil var(--dur-3) linear calc(var(--dur-intro) - var(--dur-3)) forwards;
   }
@@ -58,7 +64,13 @@
   @keyframes through {
     to {
       opacity: 0;
-      transform: scale(7);
+    }
+  }
+
+  @keyframes grow {
+    to {
+      width: 1100px;
+      height: 1100px;
     }
   }
 

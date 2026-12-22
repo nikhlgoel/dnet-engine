@@ -8,6 +8,7 @@ import type { Bridge, Capabilities, NewEndpointInput, Outcome } from './bridge';
 import type {
   ActivityItem,
   ComponentsView,
+  SignalsView,
   EncryptedDnsSetting,
   EndpointView,
   FailureCause,
@@ -19,7 +20,9 @@ import type {
   RulesView,
   Snapshot,
 } from './model';
-import { parseComponents, parseGuard, parseSnapshot } from './model';
+import { parseComponents, parseGuard, parseSignals, parseSnapshot } from './model';
+import type { NoticeLevel } from './model';
+import { RELEASES } from './whatsnew';
 
 /** The service's rule for a device's name (`dnet_config::invite::valid_name`). */
 const DEVICE_NAME = /^(?! )[A-Za-z0-9 ._-]{1,32}(?<! )$/;
@@ -32,39 +35,39 @@ export type MockNetworks = 'one' | 'two' | 'three';
 /** What each failure says, in the words the service would send (title, detail, action). */
 export const MOCK_FAILURES: Record<FailureCause, { title: string; detail: string; action: string }> = {
   NoEndpointReachable: {
-    title: 'None of your endpoints are reachable.',
-    detail: 'DNet Engine tried every endpoint you have added and none answered.',
-    action: 'Check that the endpoint server is running and that this network allows connections to it, or add another endpoint.',
+    title: 'Can’t reach your server',
+    detail: 'DNet Engine couldn’t connect to any of your servers from this network, so nothing is going through it right now.',
+    action: 'Check that your server is switched on, or try another network, such as mobile data. If you have a second server, add it under Servers.',
   },
   AllProfilesBlocked: {
-    title: 'This network is blocking every connection method.',
-    detail: 'All three methods were tried and none got through.',
-    action: 'Try a different network, such as mobile data, or check for an update that adds a method this network does not recognise.',
+    title: 'This network is blocking DNet Engine',
+    detail: 'Your server is there, but this network is blocking every way DNet Engine has of talking to it, so nothing can go through.',
+    action: 'Try another network, such as mobile data, or look for an update that adds a new way to connect.',
   },
   CaptivePortalUnsatisfied: {
-    title: 'This network needs you to log in first.',
-    detail: 'It is asking for a sign-in page before it lets anything out.',
-    action: 'Open a browser, complete the network’s sign-in page, then connect again.',
+    title: 'Sign in to this network first',
+    detail: 'This network is holding all traffic until you sign in on its web page, which also stops DNet Engine from connecting.',
+    action: 'Open a browser, finish the network’s sign-in page, then turn DNet Engine on again.',
   },
   InsufficientPrivilege: {
-    title: 'DNet Engine needs administrator rights.',
-    detail: 'Its background service is not running with the permission it needs.',
-    action: 'Start the DNet Engine service as the system or as an administrator, then try again.',
+    title: 'DNet Engine needs administrator permission',
+    detail: 'The background service doesn’t have the permission it needs to change network settings, so it won’t start a connection.',
+    action: 'Restart the DNet Engine service as an administrator, or reinstall DNet Engine, then try again.',
   },
   CoreFailedPersistently: {
-    title: 'A component keeps failing to start.',
-    detail: 'It stopped 5 times in a row, so DNet Engine has given up on it for now.',
-    action: 'Open the activity list to read what it last said, then restart the service.',
+    title: 'Part of DNet Engine keeps stopping',
+    detail: 'The main connection engine stopped several times in a row, so DNet Engine has stopped restarting it to avoid a loop.',
+    action: 'Open Activity to read what it said, then restart the service. If it keeps happening, report the problem.',
   },
   NoUsablePath: {
-    title: 'No usable network connection.',
-    detail: 'This computer has no network that can reach the internet.',
-    action: 'Connect to a network, then try again.',
+    title: 'No internet connection DNet Engine can use',
+    detail: 'None of this computer’s connections to the internet can be used. DNet Engine needs one that gives an IPv4 address.',
+    action: 'Connect to Wi-Fi or mobile data, then try again.',
   },
   ConfigurationInvalid: {
-    title: 'Configuration is invalid: the endpoint address is empty.',
-    detail: 'Nothing was changed on this computer.',
-    action: 'Check the endpoint’s address and connection details, or add the endpoint again.',
+    title: 'A setting can’t be used',
+    detail: 'The server’s address is empty. Nothing was changed on this computer.',
+    action: 'Check the server’s address and connection details, or add the server again.',
   },
 };
 
@@ -147,6 +150,14 @@ export function rawSnapshot(sc: Scenario, nowMs: number): unknown {
           endpointSwitches: 0,
           degradedPeriods: bad ? 1 : 0,
           longestDegradedS: bad ? 40 : 0,
+          stream: {
+            lossPermille: bad ? 52 : 0,
+            rttMs: bad ? 140 : 61,
+            jitterMs: bad ? 38 : 6,
+            samples: 60,
+            poorSpells: bad ? 1 : 0,
+            poorNow: bad,
+          },
         }
       : { connected: false },
     lastBecause: null,
@@ -164,10 +175,18 @@ export interface MockOptions {
   endpoints?: EndpointView[];
   /** Pretend the person has already been through first run. */
   disclosed?: boolean;
+  /** The version the mock reports; the newest release by default. */
+  version?: string;
   /** Start with aggressive speed mode (Brutal) on for the Hysteria 2 method. */
   brutalOn?: boolean;
   /** Pretend the service is too old to list its parts (it does not know `GetComponents`). */
   noComponents?: boolean;
+  /** Pretend the service is too old to report notices (it does not know `GetSignals`). */
+  noSignals?: boolean;
+  /** Start with a couple of notices, as a design preview of what an attack on the network looks like. */
+  withNotices?: boolean;
+  /** Start with one watcher unable to see (the firewall would not report attempts at closed ports), as a design preview. */
+  blindWatcher?: boolean;
   /** The kill switch's starting point (T161). `supported: false` pretends the service is too old to know it. */
   guard?: Partial<GuardView>;
   /** Pretend this build has no list of server downloads, so setting a server up is unavailable. */
@@ -175,6 +194,8 @@ export interface MockOptions {
   /** Hold a new server until it is approved, as the installed service does (T160). Off by default here, so the
    * rest of the window can be developed without approving each server first. */
   holdChanges?: boolean;
+  /** The server refuses the owner's key when a friend is added over ssh (T233). */
+  sshFails?: boolean;
 }
 
 export interface MockController extends Bridge {
@@ -205,6 +226,18 @@ export function createMockBridge(options: MockOptions = {}): MockController {
     { id: 'e1', label: 'endpoint-1', address: '203.0.113.9:44443', enabled: true, health: 'Healthy' },
   ];
   let dns: EncryptedDnsSetting = { block: true, needsDisclosure: options.disclosed !== true };
+  let noticeLevel: NoticeLevel = 'warning';
+  const ALL_RUNNING = options.blindWatcher === true
+    ? [
+        { watcher: 'Router', state: 'Running', note: '' },
+        { watcher: 'Dhcp', state: 'Running', note: '' },
+        { watcher: 'Probes', state: 'Degraded', note: 'most of a scan will go unseen' },
+      ]
+    : [
+    { watcher: 'Router', state: 'Running', note: '' },
+    { watcher: 'Dhcp', state: 'Running', note: '' },
+    { watcher: 'Probes', state: 'Running', note: '' },
+  ];
   let guardState: GuardView =
     options.guard?.supported === false
       ? { supported: false, killSwitch: false, guardIn: null }
@@ -268,6 +301,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
 
   return {
     capabilities,
+    version: async () => options.version ?? RELEASES[0]?.version ?? '0.0.0',
     scenario,
 
     set(next) {
@@ -339,8 +373,9 @@ export function createMockBridge(options: MockOptions = {}): MockController {
           script: `#!/bin/sh\n# mock setup script for ${arch}\necho "DNET-BOOTSTRAP-REPORT {}"\n`,
           ports: [
             { protocol: 'udp', port: 51820 },
-            { protocol: 'udp', port: 44443 },
-            { protocol: 'tcp', port: 8443 },
+            { protocol: 'udp', port: 443 },
+            { protocol: 'tcp', port: 443 },
+            { protocol: 'udp', port: 32768, lastPort: 60999 },
           ],
           validForMinutes: 360,
         },
@@ -393,6 +428,17 @@ export function createMockBridge(options: MockOptions = {}): MockController {
         prepared: { name, script: `#!/bin/sh\n# mock script: add ${name}\necho "DNET-DEVICE-REPORT {}"\n`, validForMinutes: 360 },
       };
     },
+    async addDeviceOverSsh(endpoint, request, user, key) {
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$/.test(user)) return refuse('that is not a user name');
+      if (!/^[A-Za-z]:\\|^\//.test(key)) return refuse('give the full path of the key file');
+      if (options.sshFails === true) return refuse('the server did not accept that key for the user "' + user + '"');
+      const prepared = await this.prepareDevice(endpoint, request);
+      if (!prepared.ok) return prepared;
+      return { ok: true, report: 'DNET-DEVICE-REPORT {}' };
+    },
+    async sshKeys() {
+      return ['C:\\Users\\me\\.ssh\\id_ed25519', 'C:\\Users\\me\\Downloads\\ssh-key-2026.key'];
+    },
     async finishDevice(endpoint, request, report) {
       const name = /"name":"([^"]{1,32})"/.exec(request)?.[1] ?? '';
       const key = `${endpoint}:${name}`;
@@ -444,6 +490,41 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       if (enabled && !target.enabled) return applyOrHold(`Turning on the server "${target.label}"`, apply);
       apply();
       return { ok: true };
+    },
+
+    async signals(): Promise<SignalsView> {
+      if (options.noSignals === true) return parseSignals({ supported: false, signals: [], watchers: [] });
+      if (options.withNotices !== true) return parseSignals({ supported: true, signals: [], watchers: ALL_RUNNING });
+      return parseSignals({
+        supported: true,
+        watchers: ALL_RUNNING,
+        signals: [
+          {
+            id: 2,
+            kind: 'GatewayImpersonation',
+            level: 'Critical',
+            firstAtUnixMs: now() - 90_000,
+            lastAtUnixMs: now() - 20_000,
+            count: 3,
+            title: 'Another device is answering for your router',
+            facts: [
+              { label: 'Router address', value: '192.168.1.1' },
+              { label: 'Remembered hardware address', value: 'aa:bb:cc:00:00:01' },
+              { label: 'Now claimed by', value: 'aa:bb:cc:00:00:99' },
+            ],
+          },
+          {
+            id: 1,
+            kind: 'InboundProbe',
+            level: 'Notice',
+            firstAtUnixMs: now() - 600_000,
+            lastAtUnixMs: now() - 600_000,
+            count: 1,
+            title: 'A device on this network tried several ports on this computer',
+            facts: [{ label: 'From', value: '192.168.1.77' }],
+          },
+        ],
+      });
     },
 
     async components(): Promise<ComponentsView> {
@@ -547,6 +628,14 @@ export function createMockBridge(options: MockOptions = {}): MockController {
             consequence:
               'Rules for sites and domains will not apply to traffic from programs that use their own encrypted lookups. Those programs will be routed by address only.',
           };
+    },
+
+    async noticeLevel() {
+      return noticeLevel;
+    },
+    async setNoticeLevel(level) {
+      noticeLevel = level;
+      return { ok: true };
     },
 
     async guard() {

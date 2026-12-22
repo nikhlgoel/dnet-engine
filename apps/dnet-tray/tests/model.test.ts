@@ -99,3 +99,37 @@ describe('parseSnapshot', () => {
     expect(parseSnapshot(raw('ok'), 12345).receivedAtMs).toBe(12345);
   });
 });
+
+describe('the stream reading in the counts (T239)', () => {
+  const withStream = (stream: unknown): Record<string, unknown> => {
+    const r = raw('ok');
+    (r.stats as Record<string, unknown>).stream = stream;
+    return r;
+  };
+  const good = { lossPermille: 33, rttMs: 61, jitterMs: 7, samples: 60, poorSpells: 2, poorNow: true };
+
+  it('is read when it is there, and is null when the service sends none', () => {
+    const s = parseSnapshot(withStream(good), 0);
+    expect(s.stats.connected && s.stats.stream).toEqual(good);
+    const none = raw('ok');
+    delete (none.stats as Record<string, unknown>).stream;
+    const o = parseSnapshot(none, 0);
+    expect(o.stats.connected && o.stats.stream).toBeNull();
+  });
+
+  it('is refused whole when any field is wrong, so a half-believed reading is never drawn', () => {
+    for (const bad of [
+      { ...good, lossPermille: 1001 },
+      { ...good, lossPermille: -1 },
+      { ...good, rttMs: 60_001 },
+      { ...good, jitterMs: 'fast' },
+      { ...good, samples: null },
+      { ...good, poorNow: 'yes' },
+      { lossPermille: 1 },
+      'fast',
+      [1],
+    ]) {
+      expect(() => parseSnapshot(withStream(bad), 0), JSON.stringify(bad)).toThrow(ModelError);
+    }
+  });
+});

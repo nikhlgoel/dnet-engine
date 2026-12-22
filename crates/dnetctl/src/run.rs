@@ -307,6 +307,8 @@ pub async fn run<C: Connector>(
         }
         Command::KillSwitch { on: None } => Some(Request::GetGuard),
         Command::GuardRelease => Some(Request::ReleaseGuard),
+        Command::Quit => Some(Request::Shutdown),
+        Command::Logs { lines } => Some(Request::GetLog { lines: *lines }),
         Command::AddRule {
             kind,
             value,
@@ -395,7 +397,9 @@ pub async fn run<C: Connector>(
         }
         Command::Paths => paths(&mut connection, invocation.json, sink).await,
         Command::Components => components(&mut connection, invocation.json, sink).await,
+        Command::Signals => signals(&mut connection, invocation.json, sink).await,
         Command::Stats => stats(&mut connection, invocation.json, sink).await,
+        Command::Logs { lines } => logs(&mut connection, lines, invocation.json, sink).await,
         Command::Connect { wait, .. } => {
             let request = request.expect("built above for a connect");
             connect(&mut connection, request, wait, &invocation, sink).await
@@ -572,6 +576,16 @@ pub async fn run<C: Connector>(
                     if enabled { "on" } else { "off" },
                     render::plain(effect)
                 ))
+            })
+            .await
+        }
+        Command::Quit => {
+            let request = request.expect("built above for quitting");
+            change(&mut connection, &request, &invocation, sink, |reply| {
+                (reply.get("accepted").and_then(Value::as_bool) == Some(true)).then(|| {
+                    "DNet Engine is quitting: the connection is off, the guard is out, and the service is stopping."
+                        .to_owned()
+                })
             })
             .await
         }
@@ -759,6 +773,42 @@ async fn paths<S: AsyncRead + AsyncWrite + Unpin>(
     }
 }
 
+async fn signals<S: AsyncRead + AsyncWrite + Unpin>(
+    connection: &mut Connection<S>,
+    json: bool,
+    sink: &mut dyn Sink,
+) -> i32 {
+    match ask(connection, &Request::GetSignals).await {
+        Err(e) => problem(sink, &e),
+        Ok(Answer::Refused(r)) if too_old(&r) => {
+            sink.err("dnetctl: this service is older than dnetctl and cannot report what it noticed; update the service.");
+            exit::REFUSED
+        }
+        Ok(Answer::Refused(r)) => refusal(sink, &r),
+        Ok(Answer::Done(value)) => {
+            if json {
+                sink.out(&pretty(&value));
+                return exit::OK;
+            }
+            match dnet_ipc::signals::decode_signals(&value.to_string()) {
+                Ok(reply) => {
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+                    sink.out(&render::signals(&reply, now));
+                    exit::OK
+                }
+                Err(_) => problem(
+                    sink,
+                    &ClientError::Malformed(
+                        "what was noticed is not in a form this client understands".to_string(),
+                    ),
+                ),
+            }
+        }
+    }
+}
+
 async fn components<S: AsyncRead + AsyncWrite + Unpin>(
     connection: &mut Connection<S>,
     json: bool,
@@ -788,6 +838,50 @@ async fn components<S: AsyncRead + AsyncWrite + Unpin>(
                     sink,
                     &ClientError::Malformed(
                         "the parts are not in a form this client understands".to_string(),
+                    ),
+                ),
+            }
+        }
+    }
+}
+
+/// `dnetctl logs`: the tail of the service's own log. The log is in a folder only administrators can open; the service reads
+/// it and hands over a bounded, cleaned tail to the person at the console (T219). Every line is cleaned again here before it
+/// is printed, since the text came over a channel and is shown to a person.
+async fn logs<S: AsyncRead + AsyncWrite + Unpin>(
+    connection: &mut Connection<S>,
+    lines: u32,
+    json: bool,
+    sink: &mut dyn Sink,
+) -> i32 {
+    match ask(connection, &Request::GetLog { lines }).await {
+        Err(e) => problem(sink, &e),
+        Ok(Answer::Refused(r)) if too_old(&r) => {
+            sink.err("dnetctl: this service is older than dnetctl and cannot show its log; update the service.");
+            exit::REFUSED
+        }
+        Ok(Answer::Refused(r)) => refusal(sink, &r),
+        Ok(Answer::Done(value)) => {
+            if json {
+                sink.out(&pretty(&value));
+                return exit::OK;
+            }
+            match value.get("lines").and_then(Value::as_array) {
+                Some(list) => {
+                    if list.is_empty() {
+                        sink.out("The service's log is empty.");
+                    }
+                    for line in list {
+                        if let Some(text) = line.as_str() {
+                            sink.out(&render::plain(text));
+                        }
+                    }
+                    exit::OK
+                }
+                None => problem(
+                    sink,
+                    &ClientError::Malformed(
+                        "the log is not in a form this client understands".to_string(),
                     ),
                 ),
             }

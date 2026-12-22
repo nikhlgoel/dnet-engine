@@ -87,6 +87,8 @@ struct Stub {
     stats: Mutex<Result<String, IpcError>>,
     /// What `GetComponents` answers.
     components: Mutex<Result<String, IpcError>>,
+    /// What `GetSignals` answers.
+    signals: Mutex<Result<String, IpcError>>,
     /// What `ListPending` answers.
     pending: Mutex<String>,
     /// Whether the client of the in-memory connection holds an elevated token, as the server sees it.
@@ -114,6 +116,23 @@ impl Stub {
                 &[],
                 Duration::ZERO,
                 0,
+            ))),
+            signals: Mutex::new(Ok(dnet_ipc::signals::encode_signals(
+                &[],
+                &[
+                    (
+                        dnet_core::security_signal::Watcher::Router,
+                        dnet_core::security_signal::Health::Running,
+                    ),
+                    (
+                        dnet_core::security_signal::Watcher::Dhcp,
+                        dnet_core::security_signal::Health::Running,
+                    ),
+                    (
+                        dnet_core::security_signal::Watcher::Probes,
+                        dnet_core::security_signal::Health::Running,
+                    ),
+                ],
             ))),
             pending: Mutex::new(r#"{"pending":[]}"#.to_string()),
             client_elevated: Mutex::new(false),
@@ -221,6 +240,7 @@ impl Service for Stub {
             Request::GetPaths => self.paths.lock().unwrap().clone(),
             Request::GetStats => self.stats.lock().unwrap().clone(),
             Request::GetComponents => self.components.lock().unwrap().clone(),
+            Request::GetSignals => self.signals.lock().unwrap().clone(),
             Request::GetGuard => Ok(r#"{"kill_switch":true,"guard_in":false}"#.to_string()),
             Request::SetKillSwitch { enabled } => self.change.lock().unwrap().clone().map(|()| {
                 if *enabled {
@@ -672,6 +692,7 @@ async fn the_session_is_counted_plainly() {
             endpoint_switches: 0,
             degraded_periods: 0,
             longest_degraded: Duration::ZERO,
+            stream: None,
         },
     )));
     let (code, shown) = go(&["stats"], &stub).await;
@@ -1508,6 +1529,27 @@ async fn the_kill_switch_reports_a_guard_the_firewall_could_not_be_asked_about()
 }
 
 #[tokio::test(start_paused = true)]
+async fn quit_says_what_it_does_and_a_reply_that_is_not_an_acceptance_is_not_reported_as_one() {
+    let (code, shown) = go_with(
+        &["quit"],
+        &Scripted(frame::encode(r#"{"accepted":true}"#).unwrap()),
+        pending(),
+    )
+    .await;
+    assert_eq!(code, exit::OK, "{}", shown.err());
+    assert!(shown.out().contains("is quitting"), "{}", shown.out());
+    assert!(shown.out().contains("guard is out"), "{}", shown.out());
+    let (code, shown) = go_with(
+        &["quit"],
+        &Scripted(frame::encode("{}").unwrap()),
+        pending(),
+    )
+    .await;
+    assert_eq!(code, exit::UNEXPECTED, "{}", shown.out());
+    assert!(shown.out().is_empty(), "{}", shown.out());
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_kill_switch_reply_that_is_not_what_was_promised_is_not_reported_as_success() {
     for (args, reply) in [
         (vec!["kill-switch", "status"], "{}"),
@@ -2260,4 +2302,94 @@ async fn a_change_the_service_holds_back_is_reported_with_how_to_approve_it() {
         "{}",
         shown.err()
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn what_was_noticed_is_listed_newest_first_with_its_details() {
+    use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel};
+    let stub = Stub::new(vec![]);
+    *stub.signals.lock().unwrap() = Ok(dnet_ipc::signals::encode_signals(
+        &[SecuritySignal {
+            id: 2,
+            kind: SignalKind::GatewayImpersonation,
+            level: SignalLevel::Warning,
+            first_at_unix_ms: 1,
+            last_at_unix_ms: 1,
+            count: 3,
+            title: "Another device is answering for your router".into(),
+            facts: vec![("Claimed by".into(), "aa:bb:cc:dd:ee:ff".into())],
+        }],
+        &[],
+    ));
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_eq!(code, exit::OK, "{}", shown.err());
+    let out = shown.out();
+    assert!(out.contains("[Warning]"), "{out}");
+    assert!(out.contains("(seen 3 times)"), "{out}");
+    assert!(out.contains("Claimed by: aa:bb:cc:dd:ee:ff"), "{out}");
+    assert!(out.contains("nothing was sent to anyone"), "{out}");
+
+    let idle = Stub::new(vec![]);
+    let (code, shown) = go(&["signals"], &idle).await;
+    assert_eq!(code, exit::OK);
+    assert!(
+        shown.out().contains("Nothing suspicious"),
+        "{}",
+        shown.out()
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_service_that_predates_signals_is_told_to_update_and_a_garbled_answer_is_not_shown() {
+    let stub = Stub::new(vec![]);
+    *stub.signals.lock().unwrap() = Err(IpcError::InvalidRequest {
+        detail: "unknown request \"GetSignals\"".into(),
+    });
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_eq!(code, exit::REFUSED);
+    assert!(
+        shown.err().contains("update the service"),
+        "{}",
+        shown.err()
+    );
+
+    *stub.signals.lock().unwrap() = Ok(r#"{"signals":"no"}"#.to_string());
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_ne!(code, exit::OK);
+    assert!(shown.out().is_empty(), "{}", shown.out());
+}
+
+#[tokio::test(start_paused = true)]
+async fn nothing_noticed_is_not_said_while_a_watcher_is_blind_or_stopped() {
+    use dnet_core::security_signal::{Health, Watcher};
+    let stub = Stub::new(vec![]);
+    *stub.signals.lock().unwrap() = Ok(dnet_ipc::signals::encode_signals(
+        &[],
+        &[
+            (Watcher::Router, Health::Running),
+            (Watcher::Dhcp, Health::Stopped("it stopped unexpectedly")),
+            (
+                Watcher::Probes,
+                Health::Degraded("closed-port scans will mostly go unseen"),
+            ),
+        ],
+    ));
+    let (code, shown) = go(&["signals"], &stub).await;
+    assert_eq!(code, exit::OK, "{}", shown.err());
+    let out = shown.out();
+    assert!(
+        out.contains(
+            "NOT watching the device that handed out this address: it stopped unexpectedly"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("only in part: closed-port scans will mostly go unseen"),
+        "{out}"
+    );
+    assert!(
+        !out.contains("Nothing suspicious has been noticed"),
+        "{out}"
+    );
+    assert!(out.contains("does not mean nothing happened"), "{out}");
 }

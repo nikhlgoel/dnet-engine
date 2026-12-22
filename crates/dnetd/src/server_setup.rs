@@ -178,6 +178,7 @@ impl ServerSetup {
                 }
                 .to_owned(),
                 port: rule.port,
+                last_port: rule.last_port,
             })
             .collect();
         Prepared {
@@ -316,13 +317,13 @@ mod tests {
                 "client_address": "10.66.0.2", "prefix_len": 24, "client_public_key_hex": client,
             },
             "hysteria2": {
-                "server_port": 44443, "server_name": DEFAULT_SITE, "spki_sha256_hex": "e".repeat(64),
+                "server_port": 443, "server_name": DEFAULT_SITE, "spki_sha256_hex": "e".repeat(64),
                 "auth_password": "auth-secret-0123456789abcdef",
                 "obfs_password": "obfs-secret-0123456789abcdef",
                 "cert_key_algorithm": "ecdsa-p256",
             },
             "reality": {
-                "server_port": 8443, "target_domain": DEFAULT_SITE,
+                "server_port": 443, "target_domain": DEFAULT_SITE,
                 "public_key": "jNXHt1yRo0vDuchQlIP6Z0ZvjT3KtzVI-T4E7RoLJS0",
                 "short_id": "0123456789abcdef", "uuid": "bf000d23-0752-40b4-affe-68f7707a9661",
                 "flow": "xtls-rprx-vision",
@@ -392,7 +393,7 @@ mod tests {
     }
 
     #[test]
-    fn prepare_gives_a_script_for_the_kind_of_server_and_the_three_ports() {
+    fn prepare_gives_a_script_for_the_kind_of_server_and_its_ports() {
         let setup = setup();
         let amd = setup.prepare(ServerKind::Amd64, 100).unwrap();
         assert_eq!(amd.arch, ServerKind::Amd64);
@@ -401,9 +402,18 @@ mod tests {
         let ports: Vec<_> = amd
             .ports
             .iter()
-            .map(|p| (p.protocol.as_str(), p.port))
+            .map(|p| (p.protocol.as_str(), p.port, p.last_port))
             .collect();
-        assert_eq!(ports, [("udp", 51820), ("udp", 44443), ("tcp", 8443)]);
+        assert_eq!(
+            ports,
+            [
+                ("udp", 51820, None),
+                ("udp", 443, None),
+                ("tcp", 443, None),
+                // The exit's range, as one rule: the person must not be told to open only its first port.
+                ("udp", 32768, Some(60999)),
+            ]
+        );
         assert_eq!(amd.valid_for_s, WAIT_S);
         let arm = setup.prepare(ServerKind::Arm64, 100).unwrap();
         assert!(arm.script.contains("primary-core-linux-arm64") && arm.script.contains("aarch64"));
@@ -468,7 +478,7 @@ mod tests {
         let endpoint = Endpoint::new(
             id,
             "my server",
-            EndpointAddress::new("203.0.113.10", 44443).unwrap(),
+            EndpointAddress::new("203.0.113.10", 443).unwrap(),
             EndpointOrigin::Manual,
             key.credential_ref(),
         )

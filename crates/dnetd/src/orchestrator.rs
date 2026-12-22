@@ -125,6 +125,18 @@ pub trait Effects: Send + Sync + 'static {
     /// One check that the carrying profile still moves traffic.
     fn live_check(&self, profile: &ProfileId) -> impl Future<Output = LiveCheck> + Send;
 
+    /// What the live check just made of the tunnel's round trip, once: `Some(Some(time))` a sliver came back after that
+    /// long, `Some(None)` a check got no answer, `None` nothing to say (T221). The default says nothing.
+    fn take_tunnel_sample(&self) -> Option<Option<Duration>> {
+        None
+    }
+
+    /// Whether to send a steady stream of small probes through the tunnel while connected (T239). Off by default, so the
+    /// stand-ins in tests never open a socket.
+    fn stream_probe_enabled(&self) -> bool {
+        false
+    }
+
     /// One health probe of `endpoint`.
     fn probe_endpoint(
         &self,
@@ -552,8 +564,14 @@ impl<E: Effects> Actor<E> {
     fn connect(&mut self, profile: Option<ProfileId>) {
         // A new connect starts a new story: the previous session's events are not replayed to it.
         self.bus.begin_session();
-        self.engine
-            .step(Input::Environment(self.effects.environment()), now());
+        let mut environment = self.effects.environment();
+        // What was believed about the last moment's network says nothing about this one: the reading that decides it is
+        // made next, beside the endpoints (`reach`), and the engine is told again before it blames anything. Trusting the
+        // remembered belief here ended every later connect before that reading, so a network that wanted a login once
+        // (a session that expired while the computer slept) could never be left behind: "sign in to this network first"
+        // until the service restarted (found by the owner, 2026-12-21).
+        environment.captive_portal = false;
+        self.engine.step(Input::Environment(environment), now());
         self.step(Input::Connect { profile }, true);
     }
 
@@ -677,13 +695,21 @@ impl<E: Effects> Actor<E> {
     /// Watch a connection that has just come up: live checks, and health probes of its endpoint.
     /// It ends by itself when the attempt it belongs to is replaced.
     fn start_monitor(&self, profile: ProfileId, endpoint: EndpointId) {
-        let (effects, reports, current, timing) = (
+        let (effects, reports, current, timing, telemetry) = (
             Arc::clone(&self.effects),
             self.reports.clone(),
             Arc::clone(&self.current),
             self.timing,
+            self.telemetry.clone(),
         );
         let attempt = self.attempt;
+        if self.effects.stream_probe_enabled() {
+            tokio::spawn(crate::stream_probe::run(
+                self.telemetry.clone(),
+                Arc::clone(&self.current),
+                attempt,
+            ));
+        }
         let probe_every = (timing.endpoint_probe_every.as_millis()
             / timing.live_check_every.as_millis().max(1))
         .max(1) as u64;
@@ -698,6 +724,13 @@ impl<E: Effects> Actor<E> {
                 // The check first: when it fails, the effects look at the network as part of it (is it
                 // a portal whose session ended?), and the environment must be read after that.
                 let check = effects.live_check(&profile).await;
+                // A check can straddle a reconnect: only the monitor of the attempt still current may write a reading, so the
+                // old tunnel's silence or speed is not recorded into the new session.
+                if current.load(Ordering::SeqCst) == attempt {
+                    if let Some(sample) = effects.take_tunnel_sample() {
+                        telemetry.record_tunnel(sample);
+                    }
+                }
                 let mut inputs = vec![
                     Input::Environment(effects.environment()),
                     Input::LiveCheck(check),
@@ -980,6 +1013,8 @@ mod tests {
         reach_delay: Mutex<Duration>,
         /// Looking at the endpoints also finds a captive portal (as the real effects do).
         portal_found_by_reach: AtomicBool,
+        /// The check beside the endpoints reads the network again and finds no portal: the belief from before is dropped.
+        network_open_after_reach: AtomicBool,
         /// Health probes of this endpoint fail.
         failing_endpoint: Mutex<Option<EndpointId>>,
         /// The watch handed to the orchestrator when a tunnel comes up, if the test wants one.
@@ -1080,6 +1115,7 @@ mod tests {
                 reach_answer: Mutex::new(Reach::Reachable),
                 reach_delay: Mutex::new(Duration::ZERO),
                 portal_found_by_reach: AtomicBool::new(false),
+                network_open_after_reach: AtomicBool::new(false),
                 failing_endpoint: Mutex::new(None),
                 watch: Mutex::new(None),
                 movable: AtomicBool::new(false),
@@ -1112,6 +1148,9 @@ mod tests {
             self.record("reach");
             if self.portal_found_by_reach.load(Ordering::SeqCst) {
                 self.environment.lock().unwrap().captive_portal = true;
+            }
+            if self.network_open_after_reach.load(Ordering::SeqCst) {
+                self.environment.lock().unwrap().captive_portal = false;
             }
             vec![*self.reach_answer.lock().unwrap(); endpoints.len()]
         }
@@ -2035,6 +2074,66 @@ mod tests {
         let failed = until(&rig.handle, |s| s.status == ConnectionStatus::Failed).await;
 
         assert_eq!(failed.failure, Some(FailureCause::CaptivePortalUnsatisfied));
+    }
+
+    /// The owner's bug (2026-12-21): the laptop woke from hibernation, the network's login had expired, a live check failed and
+    /// the portal was recognised; the person signed in again, and DNet Engine still said "sign in to this network first" for
+    /// ever. A connect read the remembered belief first and stopped there, so the network was never read again and the belief
+    /// never cleared. A connect starts a new reading: what was believed of the last moment must not stop it.
+    #[tokio::test(start_paused = true)]
+    async fn a_belief_that_the_network_wants_a_login_does_not_stop_a_new_connect_before_the_network_is_read_again(
+    ) {
+        let rig = rig();
+        rig.script.environment.lock().unwrap().captive_portal = true;
+        rig.script
+            .network_open_after_reach
+            .store(true, Ordering::SeqCst);
+        rig.script
+            .races
+            .lock()
+            .unwrap()
+            .push_back(Some(selected("hy2-default")));
+
+        rig.handle.connect(None).unwrap();
+        let connected = until(&rig.handle, |s| {
+            matches!(
+                s.status,
+                ConnectionStatus::Connected | ConnectionStatus::Failed
+            )
+        })
+        .await;
+
+        assert_eq!(
+            connected.status,
+            ConnectionStatus::Connected,
+            "failed with {:?}: a stale belief must not stop a connect",
+            connected.failure
+        );
+        assert!(
+            rig.script.calls().iter().any(|c| c == "reach"),
+            "the network was read again"
+        );
+    }
+
+    /// The other half: a network that still wants a login is still reported as one, because the reading at connect says so.
+    #[tokio::test(start_paused = true)]
+    async fn a_network_that_still_wants_a_login_is_still_blamed_after_it_is_read_again() {
+        let rig = rig();
+        rig.script.environment.lock().unwrap().captive_portal = true;
+        rig.script
+            .portal_found_by_reach
+            .store(true, Ordering::SeqCst);
+        *rig.script.reach_answer.lock().unwrap() = Reach::Unreachable;
+        rig.script.races.lock().unwrap().push_back(Some((
+            RaceDecision::NoneUsable,
+            vec![(id("hy2-default"), ProfileProbe::HandshakeFailed)],
+        )));
+
+        rig.handle.connect(None).unwrap();
+        let failed = until(&rig.handle, |s| s.status == ConnectionStatus::Failed).await;
+
+        assert_eq!(failed.failure, Some(FailureCause::CaptivePortalUnsatisfied));
+        assert!(rig.script.calls().iter().any(|c| c == "reach"));
     }
 
     // ---------------------------------------------------------------- what clients see

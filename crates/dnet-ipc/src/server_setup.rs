@@ -51,7 +51,10 @@ pub const MAX_VALID_FOR_S: u64 = 86_400;
 pub struct PortToOpen {
     /// `udp` or `tcp`.
     pub protocol: String,
+    /// The port, or the first of a range.
     pub port: u16,
+    /// The last port of a range (always above `port`); `None` for a single port. The exit's UDP range (T231) is the one range.
+    pub last_port: Option<u16>,
 }
 
 /// What `PrepareServer` answers with.
@@ -74,7 +77,10 @@ pub fn encode_prepared(prepared: &Prepared) -> String {
     let ports: Vec<Value> = prepared
         .ports
         .iter()
-        .map(|p| json!({ "protocol": p.protocol, "port": p.port }))
+        .map(|p| match p.last_port {
+            Some(last) => json!({ "protocol": p.protocol, "port": p.port, "last_port": last }),
+            None => json!({ "protocol": p.protocol, "port": p.port }),
+        })
         .collect();
     let mut object = Map::new();
     object.insert("arch".into(), json!(prepared.arch.as_str()));
@@ -120,9 +126,20 @@ pub fn decode_prepared(wire: &str) -> Result<Prepared, IpcError> {
             .and_then(|p| u16::try_from(p).ok())
             .filter(|p| *p != 0)
             .ok_or_else(|| invalid("a port is not between 1 and 65535"))?;
+        // Absent is a single port; present must be a port above the first (a range of one, or backwards, is not promised).
+        let last_port = match entry.get("last_port") {
+            None => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .and_then(|p| u16::try_from(p).ok())
+                    .filter(|last| *last > port)
+                    .ok_or_else(|| invalid("a port range does not end above where it starts"))?,
+            ),
+        };
         ports.push(PortToOpen {
             protocol: protocol.to_owned(),
             port,
+            last_port,
         });
     }
     let valid_for_s = o

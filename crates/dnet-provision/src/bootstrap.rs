@@ -174,15 +174,29 @@ pub struct Ports {
     pub amneziawg_udp: u16,
     pub hysteria2_udp: u16,
     pub reality_tcp: u16,
+    /// Let the people who use this server be reached by a friend's program (a remote desktop, a game, a call) as a home router
+    /// that is not strict about it would: the server accepts UDP from anywhere on the ports its exit uses, so a friend on a mobile
+    /// network whose carrier is strict (it only lets a program be reached by an address it has spoken to) can still reach a
+    /// person who is on this server. Costs: any stranger can send a packet to a port of someone's live connection, as with any
+    /// such router; only a connection that is open answers. On by default; off for a server that should be as closed as a
+    /// strict router. The cloud's own firewall must allow the range too: [`UDP_EXIT_RANGE`].
+    pub open_exit: bool,
 }
 
+/// The ports the server's exit uses for a person's UDP (the kernel's own range for programs' sockets). Opened in the cloud's firewall
+/// and, with the exit open, in the machine's.
+pub const UDP_EXIT_RANGE: (u16, u16) = (32768, 60999);
+
 impl Default for Ports {
-    /// The ports the harness endpoint and the client's tests use.
+    /// The ports a server is made with: the two carriers on 443, the one number a restrictive network (a college, an office) lets
+    /// out: TCP 443 for the method that looks like an ordinary secure site, UDP 443 for the one that looks like QUIC. 8443 and 44443
+    /// were the harness's, and a network that lets only 80 and 443 out blocks both: found in review, 2026-12-17 (T231).
     fn default() -> Self {
         Self {
             amneziawg_udp: 51820,
-            hysteria2_udp: 44443,
-            reality_tcp: 8443,
+            hysteria2_udp: 443,
+            reality_tcp: 443,
+            open_exit: true,
         }
     }
 }
@@ -190,20 +204,24 @@ impl Default for Ports {
 impl Ports {
     /// The firewall rules the provider opens for these ports.
     pub fn rules(&self) -> Vec<PortRule> {
-        vec![
-            PortRule {
+        let single = |protocol, port| PortRule {
+            protocol,
+            port,
+            last_port: None,
+        };
+        let mut rules = vec![
+            single(Protocol::Udp, self.amneziawg_udp),
+            single(Protocol::Udp, self.hysteria2_udp),
+            single(Protocol::Tcp, self.reality_tcp),
+        ];
+        if self.open_exit {
+            rules.push(PortRule {
                 protocol: Protocol::Udp,
-                port: self.amneziawg_udp,
-            },
-            PortRule {
-                protocol: Protocol::Udp,
-                port: self.hysteria2_udp,
-            },
-            PortRule {
-                protocol: Protocol::Tcp,
-                port: self.reality_tcp,
-            },
-        ]
+                port: UDP_EXIT_RANGE.0,
+                last_port: Some(UDP_EXIT_RANGE.1),
+            });
+        }
+        rules
     }
 }
 
@@ -533,6 +551,18 @@ DEVICES="$STATE/primary/devices.json"
 python3 "$BIN/dnet-devices" sync "$DEVICES" "$STATE/primary/server.json" @@SESSION_KEYS@@
 SESSION_PEERS=$(python3 "$BIN/dnet-devices" peers "$DEVICES")
 SESSION_DEVICES=$(python3 "$BIN/dnet-devices" json "$DEVICES")
+# The REALITY carrier's users (T213): the shared login, which the rules above let reach the session and nothing else,
+# and one login for each device, which may carry ordinary connections. Taking a device off the server takes its login
+# off with it; a leaked shared login is no more than it was before (a door to a session that needs a device key).
+DEVICE_USERS=$(python3 "$BIN/dnet-devices" users "$DEVICES")
+REALITY_USERS=$(printf '        { "name": "dnet", "uuid": "%s", "flow": "xtls-rprx-vision" }' "$REALITY_UUID")
+if [ -n "$DEVICE_USERS" ]; then REALITY_USERS="$REALITY_USERS,
+$DEVICE_USERS"; fi
+# The same for Hysteria 2 (T216): the shared password only the session may use, and one password for each device.
+DEVICE_HY2=$(python3 "$BIN/dnet-devices" hy2-users "$DEVICES")
+HY2_USERS=$(printf '        { "name": "dnet", "password": "%s" }' "$HY2_AUTH")
+if [ -n "$DEVICE_HY2" ]; then HY2_USERS="$HY2_USERS,
+$DEVICE_HY2"; fi
 
 # ---- the primary core's server configuration: checked by the core itself before anything starts.
 # It is derived from the keys above and the devices in this script, so it is rewritten every time and
@@ -548,7 +578,9 @@ cat > "$STATE/primary/server.json.new" <<CONFIG_EOF
       "listen": "::",
       "listen_port": @@HY2_PORT@@,
       "obfs": { "type": "salamander", "password": "$HY2_OBFS" },
-      "users": [ { "name": "dnet", "password": "$HY2_AUTH" } ],
+      "users": [
+$HY2_USERS
+      ],
       "tls": {
         "enabled": true,
         "server_name": "@@HY2_SNI@@",
@@ -561,7 +593,9 @@ cat > "$STATE/primary/server.json.new" <<CONFIG_EOF
       "tag": "reality-in",
       "listen": "::",
       "listen_port": @@REALITY_PORT@@,
-      "users": [ { "name": "dnet", "uuid": "$REALITY_UUID", "flow": "xtls-rprx-vision" } ],
+      "users": [
+$REALITY_USERS
+      ],
       "tls": {
         "enabled": true,
         "server_name": "@@REALITY_TARGET@@",
@@ -594,10 +628,10 @@ $SESSION_PEERS
     "final": "direct",
     "rules": [
       { "inbound": [ "hy2-in", "reality-in" ], "ip_cidr": [ "127.0.0.1/32" ], "port": [ @@SESSION_PORT@@ ], "network": [ "udp" ], "action": "route", "outbound": "direct" },
-      { "inbound": [ "hy2-in", "reality-in" ], "action": "reject" },
-      { "inbound": [ "session-in" ], "ip_cidr": [ "@@SESSION_ORIGIN@@/32" ], "port": [ @@ORIGIN_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@ORIGIN_PORT@@ },
-      { "inbound": [ "session-in" ], "action": "resolve", "strategy": "prefer_ipv4" },
-      { "inbound": [ "session-in" ], "ip_is_private": true, "action": "reject" }
+      { "inbound": [ "hy2-in", "reality-in" ], "auth_user": [ "dnet" ], "action": "reject" },
+      { "inbound": [ "session-in", "reality-in", "hy2-in" ], "ip_cidr": [ "@@SESSION_ORIGIN@@/32" ], "port": [ @@ORIGIN_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@ORIGIN_PORT@@ },
+      { "inbound": [ "session-in", "reality-in", "hy2-in" ], "action": "resolve", "strategy": "prefer_ipv4" },
+      { "inbound": [ "session-in", "reality-in", "hy2-in" ], "ip_is_private": true, "action": "reject" }
     ]
   }
 }
@@ -676,6 +710,19 @@ cat > "$BIN/dnet-net-up" <<'NET_EOF'
 #!/bin/sh
 set -eu
 if command -v sysctl >/dev/null 2>&1; then sysctl -qw net.ipv4.ip_forward=1; fi
+# A person's `ping` through the tunnel is forwarded by the core as an ICMP echo it sends itself, as an ordinary
+# account, which the kernel allows only for the groups in this range. Some provider images close it ("1 0", nobody),
+# and then every ping through the tunnel timed out while everything else worked (found on the first real server, T208).
+# Opening it lets any account send an echo and nothing more; it gives no privilege and no other kind of packet.
+if command -v sysctl >/dev/null 2>&1; then sysctl -qw net.ipv4.ping_group_range="0 2147483647" 2>/dev/null || true; fi
+# The TCP method carries a person's real-time packets (a remote desktop, a call) inside the same stream as their downloads, so
+# whatever the server's TCP stack queues for a download delays them too. BBR keeps that queue short where the default (cubic)
+# fills it: measured on the first real server, T218, the median delay of a small packet during a download went from 250 ms
+# to 152 ms through the TCP method. Used only where the kernel has it, and never fails the unit if it does not.
+if command -v sysctl >/dev/null 2>&1; then
+  command -v modprobe >/dev/null 2>&1 && modprobe tcp_bbr 2>/dev/null || true
+  if sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null || true; fi
+fi
 if command -v iptables >/dev/null 2>&1; then
   # Another tool holding the firewall's lock (a package, another firewall manager) is waited for, for every rule below,
   # the three ports included: on the older kind of iptables it would otherwise fail this unit at boot, and the
@@ -686,6 +733,15 @@ if command -v iptables >/dev/null 2>&1; then
   allow udp @@AWG_PORT@@
   allow udp @@HY2_PORT@@
   allow tcp @@REALITY_PORT@@
+  # A friend's program (a remote desktop, a call) can reach a person on this server only if the exit accepts what a stranger
+  # sends to the port the person's connection uses, as a home router that is not strict would. With this off, only the address a
+  # connection has already spoken to can answer it, and a friend on a mobile network whose carrier is strict cannot get through.
+  # Never from the tunnel's own side (a device in the tunnel must not reach the server's sockets this way: iptables takes one
+  # `-i` per rule, so the machine's own loopback is let through too, which is harmless); and only what an open connection's socket
+  # is there to receive.
+  if [ "@@OPEN_EXIT@@" = "1" ]; then
+    iptables -C INPUT ! -i awg0 -p udp --dport @@EXIT_FIRST@@:@@EXIT_LAST@@ -j ACCEPT 2>/dev/null       || iptables -I INPUT 1 ! -i awg0 -p udp --dport @@EXIT_FIRST@@:@@EXIT_LAST@@ -j ACCEPT
+  fi
   IFACE=$(ip -4 route show default | awk '{print $5; exit}')
   if [ -n "$IFACE" ]; then
     iptables -t nat -C POSTROUTING -s @@TUN_SERVER@@/@@TUN_PREFIX@@ -o "$IFACE" -j MASQUERADE 2>/dev/null \
@@ -760,9 +816,19 @@ if command -v iptables >/dev/null 2>&1; then
     rule jump INPUT -i awg0 -j DNET-INPUT
     rule jump INPUT ! -i lo -p udp --dport @@SESSION_PORT@@ -j DROP
     # Every stranger's connection to the REALITY door that does not hold the key makes the server call the cover site
-    # once, as the account whose exit is capped. A device keeps one connection to the door, so a few a second from one
-    # address is more than it needs, and a flood from one address is stopped here instead of using up the cap.
-    rule jump INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality --hashlimit-mode srcip --hashlimit-above 5/second --hashlimit-burst 20 -j DROP
+    # once, as the account whose exit is capped. A device that has a login of its own opens a connection to the door for
+    # each connection it makes (a page can open dozens at once), and several friends can share one address (a mobile
+    # network), so the limit is 50 a second with a burst of 200 from one address: above what people do, and a flood from
+    # one address is still stopped here instead of using up the cap.
+    # The door's limit lives in a chain of its own that is emptied and rebuilt on every run, so a changed limit replaces
+    # the old one instead of being added beside it (an earlier version of this rule sat in INPUT itself, and a second run
+    # of the script left both: the stricter one kept dropping). Those earlier forms are taken out first.
+    for old in "5/second --hashlimit-burst 20" "50/second --hashlimit-burst 200"; do
+      while iptables -D INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality --hashlimit-mode srcip --hashlimit-above $old -j DROP 2>/dev/null; do :; done
+    done
+    fresh DNET-DOOR
+    rule iptables -A DNET-DOOR -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality --hashlimit-mode srcip --hashlimit-above 50/second --hashlimit-burst 200 -j DROP
+    rule jump INPUT -p tcp --dport @@REALITY_PORT@@ -j DNET-DOOR
 
     # The account the carriers run as makes the connections of the session's exit. What it may reach is decided
     # before anything is refused: replies (a client may sit on a private address), this machine's own session port
@@ -816,7 +882,12 @@ if command -v iptables >/dev/null 2>&1; then
       rule ip6tables -A DNET-OUT6 -m conntrack --ctstate NEW -j DNET-CAP-OUT6
       rule jump6 OUTPUT -m owner --uid-owner dnet -j DNET-OUT6
       rule jump6 INPUT ! -i lo -p udp --dport @@SESSION_PORT@@ -j DROP
-      rule jump6 INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality6 --hashlimit-mode srcip --hashlimit-above 5/second --hashlimit-burst 20 -j DROP
+      for old in "5/second --hashlimit-burst 20" "50/second --hashlimit-burst 200"; do
+        while ip6tables -D INPUT -p tcp --dport @@REALITY_PORT@@ -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality6 --hashlimit-mode srcip --hashlimit-above $old -j DROP 2>/dev/null; do :; done
+      done
+      fresh6 DNET-DOOR6
+      rule ip6tables -A DNET-DOOR6 -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality6 --hashlimit-mode srcip --hashlimit-above 50/second --hashlimit-burst 200 -j DROP
+      rule jump6 INPUT -p tcp --dport @@REALITY_PORT@@ -j DNET-DOOR6
     fi
 
     # The jumps that carry the protection must exist now. `rule` only notes a rule it could not make, so look: a server
@@ -987,7 +1058,7 @@ Requires=dnet-net.service
 [Service]
 # The part of the server that faces the internet and parses what strangers send. It binds ports above 1024,
 # makes no tunnel device (the session runs inside the core), and writes nothing, so it needs no privilege
-# at all: no capabilities, no new ones, a read-only system, no home, no devices, only IP and local sockets, and
+# at all: no capabilities, no new ones, a read-only system, no home, no devices, only IP and local sockets, the one capability that binds port 443, and
 # netlink (read-only without a capability) for the session's route watching.
 User=dnet
 Group=dnet
@@ -1001,8 +1072,11 @@ PrivateDevices=yes
 ProtectKernelTunables=yes
 ProtectKernelModules=yes
 ProtectControlGroups=yes
-CapabilityBoundingSet=
-AmbientCapabilities=
+# The one capability, and only for this unit: the carriers are on port 443 (the one port a restrictive network lets out),
+# and binding a port below 1024 needs it. Found by putting them there on the first real server, T231: "bind: permission
+# denied", and the whole core down until it was granted.
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+AmbientCapabilities=CAP_NET_BIND_SERVICE
 # AF_NETLINK is needed, read-only: the session inside the core watches the machine's routes through it, and without it
 # the core stops at start with "subscribe route updates: address family not supported by protocol" (found by running
 # this script in the lab, T200). With no capabilities, a netlink socket can read routes and change nothing.
@@ -1093,6 +1167,38 @@ if command -v sshd >/dev/null 2>&1 && sshd -T 2>/dev/null | grep -qi '^passworda
   echo "WARNING: this server lets people log in to ssh with a password. Turn that off (PasswordAuthentication no in /etc/ssh/sshd_config, then restart ssh) and use only your key file." >&2
 fi
 
+# ---- the server checks itself, so the person does not have to: the questions they would otherwise ask by hand (T231).
+# A failure is named on the error stream and stops here, before the report, so a report only ever comes from a server that
+# is listening where the report says it is. Nothing here changes anything.
+listening() { # protocol (t or u), port
+  _tries=0
+  until ss -l"$1"n 2>/dev/null | awk '{print $4}' | grep -Eq ":$2\$"; do
+    _tries=$((_tries + 1))
+    if [ "$_tries" -gt 20 ]; then return 1; fi
+    sleep 0.5
+  done
+}
+if need ss; then
+  listening t @@REALITY_PORT@@ || { echo "dnet: nothing is listening on tcp @@REALITY_PORT@@; see: journalctl -u dnet-primary.service" >&2; exit 7; }
+  listening u @@HY2_PORT@@ || { echo "dnet: nothing is listening on udp @@HY2_PORT@@; see: journalctl -u dnet-primary.service" >&2; exit 7; }
+  listening u @@AWG_PORT@@ || { echo "dnet: nothing is listening on udp @@AWG_PORT@@; see: journalctl -u dnet-awg.service" >&2; exit 7; }
+fi
+if [ "@@OPEN_EXIT@@" = "1" ] && need iptables; then
+  iptables -C INPUT ! -i awg0 -p udp --dport @@EXIT_FIRST@@:@@EXIT_LAST@@ -j ACCEPT 2>/dev/null \
+    || { echo "dnet: the firewall rule that lets a friend's program reach you is missing; see: journalctl -u dnet-net.service" >&2; exit 7; }
+fi
+# The site the REALITY method imitates must answer from this server with TLS 1.3 and HTTP/2: other handshakes are passed to it,
+# and a site that does not answer makes the imitation fail. A warning, not a failure: it can be a moment's trouble, and nothing
+# else here depends on it.
+if need openssl && need timeout; then
+  _site=$(echo | timeout 10 openssl s_client -connect "@@REALITY_TARGET@@:443" -servername "@@REALITY_TARGET@@" -tls1_3 -alpn h2 2>/dev/null || true)
+  case "$_site" in
+    *"ALPN protocol: h2"*) ;;
+    *) echo "WARNING: this server could not reach @@REALITY_TARGET@@ with TLS 1.3 and HTTP/2, the site the TCP method imitates. Check that the server can reach the internet on port 443; the TCP method may fail until it can." >&2 ;;
+  esac
+fi
+echo "dnet: the server is listening where the report says, and the checks above passed." >&2
+
 # ---- the report: public material, and the shared secrets the client has to hold
 AWG_PUB="$AWG_PUB" HY2_SPKI="$HY2_SPKI" HY2_AUTH="$HY2_AUTH" HY2_OBFS="$HY2_OBFS" CERT_ALG="$CERT_ALG" \
 REALITY_PUBLIC="$REALITY_PUBLIC" REALITY_SHORT="$REALITY_SHORT" REALITY_UUID="$REALITY_UUID" \
@@ -1154,6 +1260,9 @@ pub fn script(plan: &BootstrapPlan) -> Result<String, BootstrapError> {
         ("AWG_PORT", plan.ports.amneziawg_udp.to_string()),
         ("HY2_PORT", plan.ports.hysteria2_udp.to_string()),
         ("REALITY_PORT", plan.ports.reality_tcp.to_string()),
+        ("OPEN_EXIT", u8::from(plan.ports.open_exit).to_string()),
+        ("EXIT_FIRST", UDP_EXIT_RANGE.0.to_string()),
+        ("EXIT_LAST", UDP_EXIT_RANGE.1.to_string()),
         ("HY2_SNI", plan.hysteria2_server_name.clone()),
         ("REALITY_TARGET", plan.reality_target.as_str().to_owned()),
         ("CLIENT_PUB", plan.awg_client_public_hex.clone()),
@@ -1231,6 +1340,12 @@ struct DeviceWire {
     address: Ipv4Addr,
     /// The device key the server was given: ties this report to the script that made it.
     public_key: String,
+    /// The device's own login on the REALITY carrier, from a server that makes them (T213).
+    #[serde(default)]
+    carrier_id: Option<String>,
+    /// The device's own login on the Hysteria 2 carrier (T216).
+    #[serde(default)]
+    hy2_login: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -1326,6 +1441,10 @@ pub struct BootstrapReport {
     session_port: u16,
     session_server_address: Ipv4Addr,
     session_devices: Vec<(Ipv4Addr, String)>,
+    /// The first device's own carrier login: the device the client is making credentials for.
+    first_carrier_id: Option<Secret>,
+    /// The first device's own Hysteria 2 login (T216).
+    first_hy2_login: Option<Secret>,
     primary_sha256: String,
     primary_version: String,
     awg_sha256: String,
@@ -1447,9 +1566,25 @@ impl BootstrapReport {
             return Err(ReportError::Invalid("session devices"));
         }
         let mut session_devices = Vec::with_capacity(s.devices.len());
-        for device in s.devices {
+        let mut first_carrier_id = None;
+        let mut first_hy2_login = None;
+        for (i, device) in s.devices.into_iter().enumerate() {
             if !is_base64_key(&device.public_key) {
                 return Err(ReportError::Invalid("session device key"));
+            }
+            if let Some(id) = &device.carrier_id {
+                if id.len() != 36 || uuid::Uuid::try_parse(id).is_err() {
+                    return Err(ReportError::Invalid("a device's carrier login"));
+                }
+            }
+            if let Some(login) = &device.hy2_login {
+                if !crate::devices::is_hy2_login(login) {
+                    return Err(ReportError::Invalid("a device's Hysteria 2 login"));
+                }
+            }
+            if i == 0 {
+                first_carrier_id = device.carrier_id.clone().map(Secret::new);
+                first_hy2_login = device.hy2_login.clone().map(Secret::new);
             }
             session_devices.push((device.address, device.public_key));
         }
@@ -1474,6 +1609,8 @@ impl BootstrapReport {
             session_port: s.port,
             session_server_address: s.server_address,
             session_devices,
+            first_carrier_id,
+            first_hy2_login,
             primary_sha256: wire.cores.primary_core.sha256,
             primary_version: wire.cores.primary_core.version,
             awg_sha256: wire.cores.amneziawg.sha256,
@@ -1556,6 +1693,8 @@ impl BootstrapReport {
                     server_public_key: self.session_server_public_key.clone(),
                     device_address: *address,
                     session_port: self.session_port,
+                    carrier_id: self.first_carrier_id.clone(),
+                    hy2_login: self.first_hy2_login.clone(),
                 }),
             amneziawg: Some(AmneziaWgCredentials {
                 client_private_key: PrivateKey::new(keys.private_hex()),

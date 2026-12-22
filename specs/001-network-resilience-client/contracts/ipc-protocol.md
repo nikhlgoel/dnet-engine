@@ -33,7 +33,7 @@ The privilege boundary lives here. `dnet-tray` is unprivileged; `dnetd` is Local
 | Class | Requests | Authorization |
 |---|---|---|
 | **Read-only** | `GetVersion`, `GetState`, `GetSession`, `GetPaths`, `GetStats`, `GetComponents`, `GetGuard`, `ListEndpoints`, `ListProfiles`, `ListRules`, `GetDiagnostics`, `ListPending` | Authenticated caller |
-| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
+| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `Shutdown`, `WatchApp`, `GetLog`, `GetSignals`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
 | **Approval** | `ApproveChange` | An **elevated** client in the console session (any account: a standard user who types an administrator's credentials into the Windows prompt runs the approver as that administrator) |
 | **Stream** | `Subscribe` | Authenticated caller |
 
@@ -139,6 +139,39 @@ client shows as "this service cannot say", never as an empty list.
   more than 32 networks, a trace over 64 readings, a latency over a day, loss outside 0 to 1, more
   than one carrying network, or stats that contradict themselves).
 
+### `GetSignals → { signals }` (T222, ADR-0011)
+
+What the product noticed about an attack on the network the computer is on, newest first, for the person to read.
+**Additive** (an older service answers `InvalidRequest` "unknown request": a client says it cannot report, never "nothing
+was noticed"). **It carries addresses** (an IP, a hardware address: the owner's own record, the point of the feature), unlike
+the other reads, so like `GetLog` it is in the **Mutating** class: the interactive console user only (a different signed-in
+account, a remote session or another process of the same user is refused), answered before the store is taken so it works
+when the store does not. The product never sends it anywhere. Nothing answers or acts on the device a signal names
+(ADR-0011 §2). Found by the security review of T222 (2026-12-13); the first version had it read-only.
+
+```jsonc
+{ "signals": [
+  { "id": 7, "kind": "GatewayImpersonation", "level": "Warning",
+    "first_at_unix_ms": 1730000000000, "last_at_unix_ms": 1730000030000, "count": 3,
+    "title": "Another device is answering for your router",
+    "facts": [["Router's address", "192.168.1.1"], ["Now claimed by", "aa:bb:cc:00:00:99"]] } ] }
+```
+
+- The reply also carries **`"watchers": [ { "watcher": "Router"|"Dhcp"|"Probes", "state": "Starting"|"Running"|"Degraded"|"Stopped", "note": "…" } ]`**: what each
+  watcher can see. A list of notices is only worth reading beside it: a client must not say "nothing was noticed" unless every
+  watcher is `Running`. `note` is a fixed sentence from the service (cleaned and at most 120 characters), and a `Degraded` or
+  `Stopped` watcher with no note is refused by the decoder. At most 8 watchers, none twice.
+- `kind` is one of `GatewayImpersonation`, `RogueDhcp`, `InboundProbe`; `level` one of `Info`, `Notice`, `Warning`,
+  `Critical`. A closed list: a new kind is a task and a review, not a string.
+- **Bounds, enforced by the service when it records and again by every decoder:** at most 200 signals (and, whatever the
+  words, at most 512 KiB of reply: the oldest are left out, never the newest), 12 facts each, a
+  title of at most 120 characters, a label of 40 and a value of 200; hostile and control characters removed on both
+  ends by one shared rule (`dnet_core::security_signal::is_hostile`; the words can come from the network); ids strictly decreasing (newest first); `first_at_unix_ms` no later than
+  `last_at_unix_ms`; `count` at least 1; an empty title or label is refused.
+- **No flood.** The same kind with the same title **and the same subject (its first detail)** inside one minute of the last sighting is that signal seen again
+  (`count` and `last_at_unix_ms` move, the level only ever rises), not a new row. When the log is full, room is made by
+  letting go of the least serious, then the oldest, so a flood of minor sightings cannot push out a serious one.
+
 ### `ListEndpoints → { endpoints }` and `ListRules → { rules, encrypted_dns }` (T146, T100)
 
 Read-only. The window draws exactly these fields, and `dnet-view` copies only these out of the reply.
@@ -221,6 +254,50 @@ that predates it answers `InvalidRequest` "unknown request", which a client show
   as it runs (and again when asked), so `changed_ago_ms` is the real age to within a second, whether or not anyone asked.
   A state that flips and flips back inside one second is not seen.
 
+### Quit completely: `Shutdown` (T214)
+
+`Shutdown` -> `{ "accepted": true }`. Class **Mutating** (the signed-in person, like `Disconnect`). The service turns the
+connection off, forgets that it was left on (so it does not connect again at the next start), and, a moment after answering,
+stops itself by the path the system's own stop takes: the tunnel comes down, the firewall guard comes out, and the
+transport programs end. It never leaves traffic blocked. The answer means *accepted*: the control pipe goes away with the
+service, so a client that wants to know it has stopped watches the service (`sc query`) and the programs, as the tray does.
+It cannot be refused for a connection that is up or being made (it is what ends them). The person who may send it may already
+`Disconnect`, so it gives no one more than they had.
+
+### The window ended from outside: `WatchApp` (T240)
+
+`WatchApp { "pid": <whole number, 1 or more> }` -> `{ "accepted": true }`. Class **Mutating** (the signed-in person). The window
+program tells the service its own process id. The service accepts only the id of **this installation's own `dnet-tray.exe`** (the
+one beside the service's program; the path is read from the process, not claimed by the client) and keeps a handle to it; any other
+id is an `InvalidRequest`, and a build that cannot look at processes answers "not available". Asking again for an id already
+watched is not an error. When that process ends with **a non-zero exit code** (ended from Task Manager, crashed) and no other window
+has announced itself within 8 seconds, the service does what `Shutdown` does. It does not, and says so in its log, when the kill
+switch is on (its job is to hold the line while the program is not there), when a quit is already under way, or when nobody is signed
+in at the console (a log-off or shutdown ends the window too, and the connection is meant to survive that). A window that closes
+itself (exit code 0) never causes a quit. The request grants nothing to act on a process: it only asks to be watched.
+
+### The service's log: `GetLog` (T219)
+
+`GetLog { "lines": N }` -> `{ "lines": [ "…", … ] }`, `N` a whole number from 1 to 2000 (anything else, a missing or extra field, is
+`InvalidRequest`). Class **Mutating**: it is a read, but the log lives in a folder only administrators can open, so the service
+reads it as itself and hands the tail to the interactive console user and no one else (a caller who is not that user is refused
+by the class check, as for any change). **It is answered before the domain store and its gate, like `GetGuard`**: it takes no
+lock and is not refused while recovery has failed or the configuration was refused, which is exactly when it is needed.
+
+The reply holds the last `N` lines, oldest first, from the current file and the one before it if the current one is short. Each
+file is opened **once**, as itself (a reparse point, link or junction is not followed and is refused; a directory or anything
+that is not an ordinary file is refused; hard links cannot be told apart and are not), and only its last megabyte is read, the
+first line of a cut read being dropped as a half line. Each line has every hostile character (`netview::is_hostile`: controls,
+bidirectional and zero-width characters, separators, tags) made into `?` and is cut to 300 characters with an ellipsis; the whole
+is held to 400 KB (the oldest lines go first), which is at most about 820 KB as JSON, inside a frame (1 MiB). A log that is not
+there is an empty list; one that cannot be read is an `InternalError`, never an empty list.
+
+What the log holds is what the service logs: decisions and reasons, errors, **the address of the person's server, the gateway
+and host-route addresses it sets, and requests it refused with the caller's session and account identifiers**; never a credential
+and never where the person goes on the network (see `logfile`). It also holds history from before the current console user
+signed in (the log is the machine's, not the user's). The person who may ask already sees the decisions through `GetState` and
+`Subscribe`; this adds the history across restarts, which `events` does not keep.
+
 ### The kill switch: `GetGuard`, `SetKillSwitch`, `ReleaseGuard` (T161, IPC-30; ADR-0006 §5a)
 
 The person's choice to keep a firewall guard in while a connection is up, and the way to take it out. All three are
@@ -262,7 +339,9 @@ shows as "this service cannot say" and offers nothing for.
 
 ```jsonc
 { "request": "PrepareServer", "arch": "amd64" }     // or "arm64"
-   // -> { "arch": "amd64", "script": "<text>", "ports": [{"protocol":"udp","port":51820}, ...], "valid_for_s": 21600 }
+   // -> { "arch": "amd64", "script": "<text>", "ports": [{"protocol":"udp","port":51820}, ...,
+   //        {"protocol":"udp","port":32768,"last_port":60999}], "valid_for_s": 21600 }
+   //    `last_port` is optional (T231): present only on a range, always above `port`; a client refuses a reply where it is not.
 { "request": "FinishServer", "label": "my server", "host": "203.0.113.10", "report": "<pasted text>" }
    // -> { "endpoint": "<uuid>" }
 ```

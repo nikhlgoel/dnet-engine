@@ -464,7 +464,7 @@ async fn the_lists_refuse_what_is_not_a_list() {
 #[tokio::test]
 async fn what_the_build_can_do_is_said_plainly() {
     let caps = Bridge::new(echo_ok(json!({}))).capabilities();
-    assert_eq!(caps, json!({ "provisioning": false, "updates": true }));
+    assert_eq!(caps, json!({ "provisioning": false, "updates": false }));
 }
 
 /// The sign-in page the window opens is the operating system's own probe address, which a portal sends a browser
@@ -480,7 +480,7 @@ async fn the_login_page_is_the_systems_own_probe_address_and_nothing_the_network
     assert_eq!(out, json!({ "ok": true }));
     assert_eq!(
         *opened.borrow(),
-        ["http://www.msftconnecttest.com/connecttest.txt"]
+        ["http://www.msftconnecttest.com/redirect"]
     );
 }
 
@@ -670,8 +670,9 @@ fn prepared_reply() -> Value {
         "script": "#!/bin/sh\necho hi\n",
         "ports": [
             { "protocol": "udp", "port": 51820 },
-            { "protocol": "udp", "port": 44443 },
-            { "protocol": "tcp", "port": 8443 },
+            { "protocol": "udp", "port": 443 },
+            { "protocol": "tcp", "port": 443 },
+            { "protocol": "udp", "port": 32768, "last_port": 60999 },
         ],
         "valid_for_s": 3600,
     })
@@ -692,8 +693,9 @@ async fn setting_up_a_server_asks_for_a_script_for_the_kind_of_server() {
         out["ports"],
         json!([
             { "protocol": "udp", "port": 51820 },
-            { "protocol": "udp", "port": 44443 },
-            { "protocol": "tcp", "port": 8443 },
+            { "protocol": "udp", "port": 443 },
+            { "protocol": "tcp", "port": 443 },
+            { "protocol": "udp", "port": 32768, "lastPort": 60999 },
         ])
     );
     assert_eq!(out["validForMinutes"], json!(60));
@@ -1203,10 +1205,160 @@ async fn releasing_the_guard_says_it_is_out_only_when_the_service_says_so() {
 }
 
 #[tokio::test]
+async fn quitting_everything_is_accepted_only_when_the_service_says_so_and_asks_for_nothing_else() {
+    let link = echo_ok(json!({ "accepted": true }));
+    let seen = link.seen.clone();
+    let out = Bridge::new(link).quit_everything().await;
+    assert_eq!(out["ok"], json!(true), "{out}");
+    assert_eq!(*seen.lock().unwrap(), vec![Request::Shutdown]);
+    // A reply that is not an acceptance is not taken as one, and a refusal shows the service's words whole.
+    assert_eq!(
+        Bridge::new(echo_ok(json!({}))).quit_everything().await["ok"],
+        json!(false)
+    );
+    let words = "the connection could not be stopped";
+    let link = FakeLink::new(move |_| refusal("InternalError", words));
+    let out = Bridge::new(link).quit_everything().await;
+    assert_eq!(
+        (out["ok"].clone(), out["reason"].clone()),
+        (json!(false), json!(words))
+    );
+}
+
+#[tokio::test]
 async fn a_guard_that_will_not_come_out_shows_the_services_words_whole() {
     let words = "the guard could not be taken out: access denied. Run `dnetctl guard-release` from an elevated prompt, or restart the DNet Engine service";
     let link = FakeLink::new(move |_| refusal("InternalError", words));
     let out = Bridge::new(link).release_guard().await;
     assert_eq!(out["ok"], json!(false));
     assert_eq!(out["reason"], json!(words));
+}
+
+// ------------------------------------------------------------------ T222: what was noticed
+
+fn two_signals() -> Value {
+    use dnet_core::security_signal::{SecuritySignal, SignalKind, SignalLevel};
+    let signals = vec![
+        SecuritySignal {
+            id: 4,
+            kind: SignalKind::GatewayImpersonation,
+            level: SignalLevel::Critical,
+            first_at_unix_ms: 1_730_000_000_000,
+            last_at_unix_ms: 1_730_000_030_000,
+            count: 3,
+            title: "Another device is answering for your router".into(),
+            facts: vec![
+                ("Router's address".into(), "192.168.1.1".into()),
+                (
+                    "Remembered hardware address".into(),
+                    "aa:bb:cc:00:00:01".into(),
+                ),
+                ("Now claimed by".into(), "aa:bb:cc:00:00:99".into()),
+            ],
+        },
+        SecuritySignal {
+            id: 2,
+            kind: SignalKind::InboundProbe,
+            level: SignalLevel::Notice,
+            first_at_unix_ms: 1_729_999_000_000,
+            last_at_unix_ms: 1_729_999_000_000,
+            count: 1,
+            title: "A device on this network tried several ports on this computer".into(),
+            facts: vec![("From".into(), "192.168.1.77".into())],
+        },
+    ];
+    serde_json::from_str(&dnet_ipc::signals::encode_signals(&signals, &[])).unwrap()
+}
+
+#[tokio::test]
+async fn what_was_noticed_reaches_the_window_in_its_own_words_and_in_order() {
+    let wire = two_signals();
+    let link = FakeLink::new(move |_| done(wire.clone()));
+    let out = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(out["supported"], json!(true));
+    let list = out["signals"].as_array().unwrap();
+    assert_eq!(list.len(), 2);
+    assert_eq!(
+        list[0]["id"],
+        json!(4),
+        "newest first, as the service sent it"
+    );
+    assert_eq!(list[0]["level"], json!("Critical"));
+    assert_eq!(list[0]["count"], json!(3));
+    assert_eq!(list[0]["facts"][2]["label"], json!("Now claimed by"));
+    assert_eq!(list[1]["kind"], json!("InboundProbe"));
+}
+
+/// An older service has no such request: that is "not supported", and never "nothing was noticed".
+#[tokio::test]
+async fn an_older_service_is_not_shown_as_having_noticed_nothing() {
+    let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
+    let old = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(old["supported"], json!(false));
+    assert_eq!(old["signals"], json!([]));
+
+    let link = FakeLink::new(|_| done(json!({ "signals": [], "watchers": [] })));
+    let empty = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(empty["supported"], json!(true));
+    assert_eq!(empty["signals"], json!([]));
+}
+
+#[tokio::test]
+async fn an_unreadable_notice_list_is_an_error_that_repeats_nothing() {
+    let link = FakeLink::new(|_| refusal("InternalError", "the pipe broke; SENTINEL"));
+    assert!(Bridge::new(link).signals().await.is_err());
+    for broken in [
+        json!({}),
+        json!({ "signals": "SENTINEL", "watchers": [] }),
+        json!({ "signals": [{ "id": 1, "kind": "SENTINEL", "level": "Info", "first_at_unix_ms": 1,
+                 "last_at_unix_ms": 1, "count": 1, "title": "t", "facts": [] }], "watchers": [] }),
+    ] {
+        let link = FakeLink::new(move |_| done(broken.clone()));
+        let err = Bridge::new(link).signals().await.unwrap_err();
+        assert!(!err.contains("SENTINEL"), "{err}");
+    }
+}
+
+/// What each watcher can see reaches the window beside the notices, so "nothing noticed" is never shown without it.
+#[tokio::test]
+async fn what_each_watcher_can_see_reaches_the_window() {
+    use dnet_core::security_signal::{Health, Watcher};
+    let wire: Value = serde_json::from_str(&dnet_ipc::signals::encode_signals(
+        &[],
+        &[
+            (Watcher::Router, Health::Running),
+            (
+                Watcher::Probes,
+                Health::Degraded("most of a scan will go unseen"),
+            ),
+        ],
+    ))
+    .unwrap();
+    let link = FakeLink::new(move |_| done(wire.clone()));
+    let out = Bridge::new(link).signals().await.unwrap();
+    assert_eq!(
+        out["watchers"][0],
+        json!({ "watcher": "Router", "state": "Running", "note": "" })
+    );
+    assert_eq!(out["watchers"][1]["state"], json!("Degraded"));
+    assert_eq!(
+        out["watchers"][1]["note"],
+        json!("most of a scan will go unseen")
+    );
+    // A service too old to know the request has no watchers to speak of, and says so.
+    let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
+    assert_eq!(
+        Bridge::new(link).signals().await.unwrap()["watchers"],
+        json!([])
+    );
+}
+
+/// The toast reader says why it read nothing, instead of seeming to have no notices.
+#[tokio::test]
+async fn the_toast_reader_reports_why_it_could_not_read() {
+    let link = FakeLink::new(|_| done(json!({ "signals": "SENTINEL" })));
+    let err = Bridge::new(link).signals_list().await.unwrap_err();
+    assert!(!err.contains("SENTINEL"), "{err}");
+    let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
+    assert!(Bridge::new(link).signals_list().await.is_err());
 }

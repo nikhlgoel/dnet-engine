@@ -102,6 +102,7 @@ fn run() -> anyhow::Result<()> {
     // The orchestrator spawns its tasks when the service is built, so a runtime must be current.
     let _entered = runtime.enter();
     let service = crate::build_service();
+    let quit = service.stop_signal();
     runtime.block_on(async {
         tokio::select! {
             result = dnet_ipc::server::run_control_listener(crate::listening(&service)) => {
@@ -112,6 +113,9 @@ fn run() -> anyhow::Result<()> {
             _ = shutdown_rx.recv() => {
                 tracing::info!("stop requested by the SCM");
             }
+            _ = quit.notified() => {
+                tracing::info!("stop requested by the person (quit completely)");
+            }
         }
         // Bringing a tunnel down can take a while; say so, so the SCM does not take it for a hang.
         let _ = report(
@@ -121,6 +125,7 @@ fn run() -> anyhow::Result<()> {
         );
         // The orchestrator in use now: a configuration change replaces it.
         crate::shutdown_orchestrator(service.orchestrator_handle()).await;
+        service.finish_quit();
     });
 
     report(

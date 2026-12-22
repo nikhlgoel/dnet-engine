@@ -55,6 +55,15 @@ type ReadySignal = Arc<Mutex<Option<oneshot::Sender<()>>>>;
 /// Longest output line kept, in bytes. The rest of a longer line is read and dropped.
 const MAX_LINE_BYTES: usize = 8 * 1024;
 
+/// The name of the environment variable that makes a core's output reach the service log (T212). Off unless someone sets it
+/// on the service on purpose, because what a core prints can include the places a person is connecting to (FR-035).
+pub const CORE_OUTPUT_ENV: &str = "DNET_LOG_CORE_OUTPUT";
+
+/// Whether the variable's value switches core output on: set and not empty or `0`.
+fn core_output_wanted(value: Option<&std::ffi::OsStr>) -> bool {
+    value.is_some_and(|v| !v.is_empty() && v != "0")
+}
+
 /// Forward one output stream to tracing, firing the readiness signal on the marker.
 ///
 /// The stream is read to its end whatever it holds. A reader that stopped early (at a line that is
@@ -70,13 +79,27 @@ fn forward_output<R>(
 ) where
     R: AsyncRead + Unpin + Send + 'static,
 {
+    let verbose = core_output_wanted(std::env::var_os(CORE_OUTPUT_ENV).as_deref());
+    if verbose {
+        static SAID: std::sync::Once = std::sync::Once::new();
+        SAID.call_once(|| {
+            tracing::warn!(
+                "{CORE_OUTPUT_ENV} is set: what the transport programs print, which can name the places a person connects to, is going into this log"
+            );
+        });
+    }
     tokio::spawn(async move {
         let on_line = |bytes: &[u8]| {
             let line = String::from_utf8_lossy(bytes.strip_suffix(b"\r").unwrap_or(bytes));
             // `trace`, not `debug`: what a core prints includes the places the user is connecting
             // to, and `debug` is what gets switched on when something needs diagnosing. Those
             // names must not reach a log by that route (FR-035); asking for `trace` is deliberate.
-            tracing::trace!(?core, stream, "{line}");
+            if verbose {
+                // Switched on deliberately (see `CORE_OUTPUT_ENV`) to see why a tunnel died: the core's own words.
+                tracing::warn!(?core, stream, "core output: {line}");
+            } else {
+                tracing::trace!(?core, stream, "{line}");
+            }
             if marker.as_deref().is_some_and(|m| line.contains(m)) {
                 if let Some(tx) = signal
                     .lock()
@@ -300,6 +323,21 @@ impl RunningCore {
                 self.core
             ))),
         }
+    }
+}
+
+#[cfg(test)]
+mod output_switch_tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn core_output_reaches_the_log_only_when_asked_for() {
+        assert!(!core_output_wanted(None));
+        assert!(!core_output_wanted(Some(OsStr::new(""))));
+        assert!(!core_output_wanted(Some(OsStr::new("0"))));
+        assert!(core_output_wanted(Some(OsStr::new("1"))));
+        assert!(core_output_wanted(Some(OsStr::new("yes"))));
     }
 }
 

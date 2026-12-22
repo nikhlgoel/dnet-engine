@@ -245,32 +245,41 @@ The drawer states: "Counted on this computer. Nothing here compares with not usi
 
 ---
 
-## 8. Navigation: the dock
+## 8. Navigation: the dock and the top bar
 
-A floating pill, bottom centre, five stations on a dotted line: **Status · Endpoints · Rules · Activity ·
-Settings**. The current one has a filled outline and a dot above it; the others show an icon and a
-label (labels fold to the current one only below 760 px). It replaces the left sidebar for these reasons:
-it costs about 56 px of height instead of 188 px of width; the core stays exactly centred; and thumb-reach
-and pointer-reach are the same wherever the window is dragged.
+**The dock** is a short rounded bar, bottom centre, with exactly three stations: **Activity** on the left, **Status**
+in the middle (an icon only, larger, lifted out of the top edge and ringed in the colour of the state), **Settings** on
+the right. The bar is a grid of `1fr auto 1fr`, so Status is exactly in the middle of the bar and the bar exactly in the
+middle of the window. There is no handle, no fold and no hover state that changes what is in it: a bar whose contents
+move is a bar that cannot be hit without looking. The current side station has a dot under it.
 
-Considered and rejected: a **radial menu** round the core (poor keyboard and screen-reader behaviour, and
-it would fight the networks for the same space); an **edge scrubber** of dots (labels hidden until hover,
-which fails keyboard and touch); a **hamburger** (hides the only navigation). The dock is a real
-`<nav>` of links: tab order is left to right, the current page is `aria-current="page"`, and `Ctrl+K`
-duplicates it.
+**The top bar** holds the plate on the left and, on the right, **Servers** and **Rules** (icon and word; the word goes
+below 700 px) and the heartbeat. They are places you go to now and then, so they are one step away but not in the
+way. The pages that belong to Servers (the guide, joining, the invite) keep it lit.
+
+**The orb is the switch.** Pressing it turns the connection on or off; it is a real button with `role="switch"` and the
+label "Stabilize this connection", so the keyboard and a screen reader have it too. A line under the headline says what
+it is doing now (in words) and what pressing it does ("Click the orb to turn off"). There is no second switch.
+
+Considered and rejected: a **radial menu** round the core (poor keyboard and screen-reader behaviour, and it would
+fight the networks for the same space); an **edge scrubber** of dots (labels hidden until hover, which fails keyboard and
+touch); a **hamburger** (hides the only navigation); a dock that **folds out** Servers and Rules on hover (tried,
+2026-11-16: the bar changes width under the pointer, a handle is needed to keep it open, and the owner rejected it).
+The dock is a real `<nav>` of three links; the top bar's two are a labelled group of links; `Ctrl+K` duplicates both.
 
 ---
 
 ## 9. The name and the title bar
 
-The title bar carries **no text**: a native title of "DNet Engine" in a bar is the plainest possible
-statement of a name, and it is the thing the owner found "way too simple". Instead:
+The title bar carries **no text and no rule under it**: it is an empty strip to drag by. The name appears
+**once**, as the plate at the top left of the page.
 
-- **Plate.** At the top left, "DNET" is set in a 5 × 7 dot matrix (64 dots) with a small tracked
-  "ENGINE" beside it. On first open the dots light in sequence (≈ 0.6 s, once; none under reduced
-  motion). Clicking it opens About, the one place vendor names appear (`lint-branding`).
-- **Heartbeat.** At the top right, "Live · updated 1 s ago": the freshness of the reading (§12).
+- **Plate.** "DNET" is set in a 5 x 7 dot matrix (64 dots) with a small tracked "ENGINE" beside it. On first
+  open the dots light in sequence (about 0.6 s, once; none under reduced motion). Clicking it opens About, the
+  one place vendor names appear (`lint-branding`).
+- **Heartbeat.** At the top right, "Live, updated 1 s ago": the freshness of the reading (§12).
 - The wordmark is the product's working name and changes only with the release name (ADR-0006 P6).
+- **About** is also reachable from Settings, as an info icon beside the page's title (not a word at the bottom).
 
 ---
 
@@ -383,15 +392,22 @@ Seven causes, seven distinct messages, one action each (SC-020). On failure the 
 the state word becomes the cause as a sentence (20 px), the detail follows, and the action is the one
 primary button.
 
-| Cause | Message | Action |
+| Cause | Title (what a person reads) | Action |
 |---|---|---|
-| `NoEndpointReachable` | "None of your endpoints are reachable." | Check endpoints / add another |
-| `AllProfilesBlocked` | "This network is blocking every connection method." | Retry / update profiles |
-| `CaptivePortalUnsatisfied` | "This network needs you to log in first." | Open login page |
-| `InsufficientPrivilege` | "DNet Engine needs administrator rights." | How to grant them |
-| `CoreFailedPersistently` | "A component keeps failing to start." | View diagnostics |
-| `NoUsablePath` | "No usable network connection." | Show adapter state |
-| `ConfigurationInvalid` | "Configuration is invalid: {detail}." | Open the offending setting |
+| `NoEndpointReachable` | "Can't reach your server" | Check that the server is on, or try another network |
+| `AllProfilesBlocked` | "This network is blocking DNet Engine" | Try another network, or update |
+| `CaptivePortalUnsatisfied` | "Sign in to this network first" | Finish the network's sign-in page, then turn it on again |
+| `InsufficientPrivilege` | "DNet Engine needs administrator permission" | Restart the service as administrator |
+| `CoreFailedPersistently` | "Part of DNet Engine keeps stopping" | Read Activity, restart the service |
+| `NoUsablePath` | "No internet connection DNet Engine can use" | Connect to Wi-Fi or mobile data |
+| `ConfigurationInvalid` | "A setting can't be used" | Fix the setting named in the detail |
+
+The words are the service's own (`dnet_core::failure::explain`, with a golden file per cause that the window tests
+against). They are written for someone who has never heard of an endpoint: no "endpoint", no "profile", no "carrier".
+The window shows the **title** and one line, and keeps *what happened* and *what to try* behind a single arrow
+("Why, and what to try") in a card that stays as the person left it when the same failure is sent again. While the
+service is trying again the switch stays **on and enabled** and says "Trying again", so a person can always turn it
+off; the figure is the cube.
 
 **Voice.** Plain, active, present tense, concrete numbers; says what changed and why; never "Oops", an
 exclamation mark, or "protected / secure / private / anonymous" (ADR-0006 §3). Protocol names as named;
@@ -541,3 +557,29 @@ Settings). What moves, and why it may:
 
 Durations are tokens (`--dur-4`, `--dur-intro`, `--ping`); nothing else in the window names a duration. Every animation
 is a transform or an opacity, so none costs layout.
+
+---
+
+## 24. What the window shows follows the line (T211)
+
+- **The figure is driven by the reading, not by a loop.** The pace of the beam follows the measured delay, the dots dim
+  and the figure steadies in proportion to loss and jitter, and a reading that has gone stale slows and greys it. With
+  no reading it idles. Under reduced motion it still changes shape, but does not move.
+- **Diagnostics drawer.** Translucent, opens from the arrow beside the four measures, closes on a second press or on a
+  press anywhere outside it, and opens again afterwards.
+- **Activity.** Filters by kind (problems, networks, connection), by time (10 minutes, an hour, all) and by text; each
+  kind shows its count; 20 lines at a time with "Show more"; Pause freezes the list so it does not move under the
+  pointer. Filtering never changes a word that is shown.
+- **Rules.** Filters by origin (mine, built in), action and text; a value that cannot be a rule is said so in plain
+  words next to the field, with an example as the placeholder, and is not sent.
+- **Settings > Look.** Opening animation and solid surfaces (every see-through panel filled in, nothing blurred; a test
+  fails if a new see-through panel is not covered), beside theme and reduce motion. All are
+  remembered in the window's own storage; none is sent to the service.
+
+## 25. Colour: green is a state, not a theme (T211, round two)
+
+The surfaces are a cool slate (dark `#161a23`, light `#f4f5f9`), the action colour is warm paper, and there is **one**
+accent, a blue (`--c-accent`), for where you are and what opens (the dot under the current station, the underline on
+the current top-bar link) and as the figure's second voice (its far side and the traffic being carried, while
+connected). The lamp colours are unchanged and mean state only; **green means connected and nothing else**. Every
+pair is checked for contrast in both themes by `tests/design.test.ts`.

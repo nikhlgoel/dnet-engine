@@ -28,6 +28,7 @@ When documents disagree, this is the order of precedence:
 | [`archive/DNet-Engine-Research.md`](archive/DNet-Engine-Research.md) | Original blueprint. **Unverified** — its citation list does not support its claims. Context, not truth |
 | [`DNet-engine-research-v2.md`](DNet-engine-research-v2.md) | Updated record of the architectural pivots. Consistent with the Constitution, except its Tier 1 wording, which is corrected inline |
 | [`Research-Critique.md`](Research-Critique.md) | The critique that produced decisions D1–D10 and findings C1–C14. **Supersedes both** where they disagree |
+| [`performance-research.md`](performance-research.md) | What decides speed, delay and jitter, measured on one line, and what to change in order (T227) |
 | `Steps.docx` | Original Spec Kit and harness workflow guide |
 
 ## Conventions

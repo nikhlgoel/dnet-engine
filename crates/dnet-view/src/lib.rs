@@ -23,11 +23,14 @@
 pub mod approver;
 pub mod bridge;
 pub mod events;
+pub mod lifecycle;
 pub mod link;
 pub mod lists;
+pub mod notices;
 pub mod outcome;
 pub mod session;
 pub mod snapshot;
+pub mod ssh_add;
 pub mod text;
 pub mod tray;
 

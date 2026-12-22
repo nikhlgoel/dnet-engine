@@ -53,7 +53,7 @@
 
   const guide = $derived(guideId ? GUIDES[guideId] : null);
   const step = $derived<Step | null>(guide ? (guide.steps[index] ?? null) : null);
-  const connected = $derived((app.look?.switch.on ?? false) === true);
+  const connected = $derived(app.tunnelUp);
   const block = $derived(prepared ? wrapForPaste(prepared.script) : '');
   const connectCommand = $derived(sshCommand(address.trim(), user.trim(), keyFile.trim()));
   const permissionFix = $derived(keyPermissionFix(keyFile.trim()));

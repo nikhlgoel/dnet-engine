@@ -123,6 +123,15 @@ pub fn stats_connected() -> Value {
             "degraded_periods": 1, "longest_degraded_s": 6 })
 }
 
+/// The same, from a service that also sends a steady stream of small packets through the tunnel and reports what came back (T239):
+/// 3.3% lost in the last minute, a poor spell going on.
+pub fn stats_connected_with_stream() -> Value {
+    let mut v = stats_connected();
+    v["stream"] = json!({ "loss_permille": 33, "rtt_ms": 61, "jitter_ms": 7, "samples": 60,
+                          "poor_spells": 2, "poor_now": true });
+    v
+}
+
 pub fn stats_not_connected() -> Value {
     json!({ "connected": false })
 }

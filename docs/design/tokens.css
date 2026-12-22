@@ -5,7 +5,8 @@
  * Every pair of colours below is checked against WCAG 2.2 (docs/design/design-system.md §4) and the
  * check is repeated live on docs/design/preview.html. Change a value only together with that check.
  *
- * Reading the palette:  ink (the surfaces) · paper (the one action colour) · lamps (state, and only state).
+ * Reading the palette:  ink (the surfaces: a cool slate) · paper (the one action colour) · accent (a cool blue: where you are, what opens) ·
+ * lamps (state, and only state: green means connected and nothing else).
  * Dark is the default; the light theme follows the system setting unless data-theme says otherwise.
  */
 
@@ -63,22 +64,23 @@
 /* ---- dark: the default ---------------------------------------------------------------------- */
 :root,
 :root[data-theme="dark"] {
-  --c-base: #1b2523;
-  --c-card: #222e2b;
-  --c-raised: #2a3834;
-  --c-line: #34453f; /* separators: decoration, not a control edge */
-  --c-line-strong: #71897e; /* the edge of anything you can operate (3:1, WCAG 1.4.11) */
-  --c-text: #eef3f0;
-  --c-text-2: #b8c7c0;
-  --c-text-3: #9bafa7;
+  --c-base: #161a23;
+  --c-card: #1e232e;
+  --c-raised: #272d3a;
+  --c-line: #333a4a; /* separators: decoration, not a control edge */
+  --c-line-strong: #7482a0; /* the edge of anything you can operate (3:1, WCAG 1.4.11) */
+  --c-text: #eef1f7;
+  --c-text-2: #bec7d6;
+  --c-text-3: #a0acc0;
   --c-paper: #f1ebdd; /* the action colour: filled buttons and the switch */
-  --c-on-paper: #14201c;
+  --c-on-paper: #15181f;
   --c-focus: #f1ebdd;
+  --c-accent: #86a5ff; /* the second voice: where you are, what you can open, the figure's carried traffic */
   --c-ok: #4fdcb0; /* connected */
   --c-probe: #ecc95e; /* probing */
   --c-warn: #f5a55c; /* degraded */
   --c-fail: #ff8478; /* failed */
-  --c-scrim: rgb(5 8 8 / 0.62);
+  --c-scrim: rgb(6 8 14 / 0.62);
   --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.5);
   --shadow-dock: 0 8px 28px rgb(0 0 0 / 0.14);
 }
@@ -86,50 +88,53 @@
 /* ---- light: bone paper and ink, not white ---------------------------------------------------- */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --c-base: #f7f5ef;
-    --c-card: #fdfcf9;
+    --c-base: #f4f5f9;
+    --c-card: #fcfcfe;
     --c-raised: #ffffff;
-    --c-line: #e6e2d8;
-    --c-line-strong: #7e8c85;
-    --c-text: #16221e;
-    --c-text-2: #4a5a53;
-    --c-text-3: #566660;
-    --c-paper: #14201c;
-    --c-on-paper: #f7f5ef;
-    --c-focus: #14201c;
+    --c-line: #e0e3ec;
+    --c-line-strong: #7a869c;
+    --c-text: #151a26;
+    --c-text-2: #454e63;
+    --c-text-3: #566074;
+    --c-paper: #15181f;
+    --c-on-paper: #f4f5f9;
+    --c-focus: #15181f;
+    --c-accent: #3b5bdb;
     --c-ok: #0a7556;
     --c-probe: #7a5c00;
     --c-warn: #a24e00;
     --c-fail: #b3261e;
-    --c-scrim: rgb(20 32 28 / 0.36);
-    --shadow-dialog: 0 24px 64px rgb(20 32 28 / 0.22);
-    --shadow-dock: 0 8px 28px rgb(20 32 28 / 0.12);
+    --c-scrim: rgb(21 26 38 / 0.36);
+    --shadow-dialog: 0 24px 64px rgb(21 26 38 / 0.22);
+    --shadow-dock: 0 8px 28px rgb(21 26 38 / 0.12);
   }
 }
 
 :root[data-theme="light"] {
-  --c-base: #f7f5ef;
-  --c-card: #fdfcf9;
+  --c-base: #f4f5f9;
+  --c-card: #fcfcfe;
   --c-raised: #ffffff;
-  --c-line: #e6e2d8;
-  --c-line-strong: #7e8c85;
-  --c-text: #16221e;
-  --c-text-2: #4a5a53;
-  --c-text-3: #566660;
-  --c-paper: #14201c;
-  --c-on-paper: #f7f5ef;
-  --c-focus: #14201c;
+  --c-line: #e0e3ec;
+  --c-line-strong: #7a869c;
+  --c-text: #151a26;
+  --c-text-2: #454e63;
+  --c-text-3: #566074;
+  --c-paper: #15181f;
+  --c-on-paper: #f4f5f9;
+  --c-focus: #15181f;
+  --c-accent: #3b5bdb;
   --c-ok: #0a7556;
   --c-probe: #7a5c00;
   --c-warn: #a24e00;
   --c-fail: #b3261e;
-  --c-scrim: rgb(20 32 28 / 0.36);
-  --shadow-dialog: 0 24px 64px rgb(20 32 28 / 0.22);
-  --shadow-dock: 0 8px 28px rgb(20 32 28 / 0.12);
+  --c-scrim: rgb(21 26 38 / 0.36);
+  --shadow-dialog: 0 24px 64px rgb(21 26 38 / 0.22);
+  --shadow-dock: 0 8px 28px rgb(21 26 38 / 0.12);
 }
 
 /* Soft backgrounds for a state, derived so they can never drift from the lamp colour. */
 :root {
+  --c-accent-bg: color-mix(in srgb, var(--c-accent) 14%, var(--c-card));
   --c-ok-bg: color-mix(in srgb, var(--c-ok) 12%, var(--c-card));
   --c-probe-bg: color-mix(in srgb, var(--c-probe) 12%, var(--c-card));
   --c-warn-bg: color-mix(in srgb, var(--c-warn) 12%, var(--c-card));
@@ -142,6 +147,17 @@
   --ambient-strength: 6%;
   --dot-grid: color-mix(in srgb, var(--c-text) 8%, transparent);
   --dot-grid-step: 22px;
+}
+
+/* Depth and atmosphere, derived from the surface colours so that both themes get them and nothing can drift: a hairline of light
+ * on the top edge of a raised surface and a soft shadow under it (a card reads as an object, not a drawing), a fine grain on the
+ * ground (a flat fill looks like a mock-up; a faint grain looks like a made thing), and a vignette that settles the corners. */
+:root {
+  --edge-light: inset 0 1px 0 color-mix(in srgb, var(--c-text) 6%, transparent);
+  --shadow-card: 0 1px 2px color-mix(in srgb, var(--c-scrim) 45%, transparent), 0 8px 22px color-mix(in srgb, var(--c-scrim) 22%, transparent);
+  --vignette: radial-gradient(120% 95% at 50% 38%, transparent 58%, color-mix(in srgb, var(--c-scrim) 55%, transparent) 100%);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --grain-opacity: 0.05;
 }
 
 /* ---- reduced motion: nothing moves; state is carried by shape and words --------------------- */
@@ -168,6 +184,7 @@
     --c-paper: ButtonText;
     --c-on-paper: ButtonFace;
     --c-focus: Highlight;
+    --c-accent: Highlight;
     --c-ok: CanvasText;
     --c-probe: CanvasText;
     --c-warn: CanvasText;

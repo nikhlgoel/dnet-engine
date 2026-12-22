@@ -374,6 +374,10 @@ impl Inviting {
             &facts.credentials,
             added.address,
             request.public_key(),
+            dnet_config::invite::DeviceLogins {
+                carrier_id: added.carrier_id.as_deref(),
+                hy2_login: added.hy2_login.as_deref(),
+            },
         )
         .map_err(|e| DevicesError::Invite(e.to_string()))?;
         let invite_text = invite
@@ -435,6 +439,8 @@ mod tests {
                 server_public_key: b64(5),
                 device_address: dnet_config::session::session_device_address(0),
                 session_port: dnet_config::session::SESSION_PORT,
+                carrier_id: None,
+                hy2_login: None,
             }),
             ..EndpointCredentials::default()
         }

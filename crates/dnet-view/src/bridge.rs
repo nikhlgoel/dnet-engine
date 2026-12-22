@@ -35,11 +35,13 @@ impl<L: Link> Bridge<L> {
     }
 
     /// What this build can do, so the window shows a feature it lacks as unavailable and never fakes it.
-    /// Setting up a server (T093 and a provider) does not exist yet. Checking for updated connection methods
-    /// does, and the service answers plainly when this build has no trust anchor for it.
+    /// Setting up a server (T093 and a provider) does not exist yet. Checking for updated connection methods is **off**:
+    /// this build carries no trust anchor for the signed feed (T066d, the owner's key ceremony), so the service answers "not
+    /// available in this build yet", and a button that can only say so is a setting for show (found in review, 2026-12-21).
+    /// Turn it on in the build that carries the anchor.
     #[must_use]
     pub fn capabilities(&self) -> Value {
-        json!({ "provisioning": false, "updates": true })
+        json!({ "provisioning": false, "updates": false })
     }
 
     // ------------------------------------------------------------------ questions
@@ -110,6 +112,40 @@ impl<L: Link> Bridge<L> {
                         "The service's list of parts was not what was expected.".to_owned()
                     })
             }
+        }
+    }
+
+    /// What the product noticed about an attack on the network (T222). An older service that does not know the request
+    /// is `supported: false` (never shown as "nothing noticed"); any other refusal, and anything the strict decoder
+    /// refuses, is an error that repeats nothing.
+    pub async fn signals(&self) -> Result<Value, String> {
+        match self.link.call(Request::GetSignals).await {
+            Err(error) => Err(error.to_string()),
+            Ok(Reply::Refused(refusal))
+                if refusal.code == "InvalidRequest"
+                    && refusal.detail.contains("unknown request") =>
+            {
+                Ok(lists::signals_unsupported())
+            }
+            Ok(Reply::Refused(refusal)) => Err(refusal_text(&refusal.detail)),
+            Ok(Reply::Done(value)) => dnet_ipc::signals::decode_signals(&value.to_string())
+                .map(|reply| lists::signals(&reply))
+                .map_err(|_| "The service's list of notices was not what was expected.".to_owned()),
+        }
+    }
+
+    /// The notices as typed values, for the tray program's own use (a toast), not the window's view-model. An error says why
+    /// nothing could be read (the service cannot be asked, is too old, or sent something this program refuses), so the caller can
+    /// say so once instead of showing nothing and seeming to have none; nothing is raised from a reading that could not be made.
+    pub async fn signals_list(
+        &self,
+    ) -> Result<Vec<dnet_core::security_signal::SecuritySignal>, String> {
+        match self.link.call(Request::GetSignals).await {
+            Err(error) => Err(error.to_string()),
+            Ok(Reply::Refused(refusal)) => Err(refusal_text(&refusal.detail)),
+            Ok(Reply::Done(value)) => dnet_ipc::signals::decode_signals(&value.to_string())
+                .map(|reply| reply.signals)
+                .map_err(|_| "the service's list of notices was not what was expected".to_owned()),
         }
     }
 
@@ -236,7 +272,10 @@ impl<L: Link> Bridge<L> {
                 "arch": prepared.arch.as_str(),
                 "script": prepared.script,
                 "ports": prepared.ports.iter()
-                    .map(|p| json!({ "protocol": p.protocol, "port": p.port }))
+                    .map(|p| match p.last_port {
+                        Some(last) => json!({ "protocol": p.protocol, "port": p.port, "lastPort": last }),
+                        None => json!({ "protocol": p.protocol, "port": p.port }),
+                    })
                     .collect::<Vec<_>>(),
                 "validForMinutes": prepared.valid_for_s / 60,
             }))
@@ -502,6 +541,31 @@ impl<L: Link> Bridge<L> {
                 }
             },
         )
+    }
+
+    /// Quit completely (T214): ask the service to turn the connection off, take the guard out and stop. Said to be
+    /// accepted only when the service says so; whether it has stopped is for the caller to watch, because the control
+    /// pipe goes away with it.
+    pub async fn quit_everything(&self) -> Value {
+        from_reply(self.link.call(Request::Shutdown).await, |reply| {
+            if reply.get("accepted").and_then(Value::as_bool) == Some(true) {
+                Ok(json!({}))
+            } else {
+                Err("The service did not say that it is quitting.".to_owned())
+            }
+        })
+    }
+
+    /// Tell the service this program's own process id, so that being ended from outside (Task Manager's End task, a crash) is a
+    /// quit and not a program left running with the old connection (T240). Asking again is not an error; a service that does
+    /// not know the request, or refuses it, is a refusal the caller may leave unanswered: the window works without it.
+    pub async fn watch_app(&self, pid: u32) -> Value {
+        let wire = json!({ "request": "WatchApp", "pid": pid });
+        let request = match decode_request(&wire.to_string()) {
+            Ok(request) => request,
+            Err(why) => return refused(&why.to_string(), "Refused"),
+        };
+        from_reply(self.link.call(request).await, |_| Ok(json!({})))
     }
 
     /// Take the firewall guard out now. Said to be out only when the service says nothing is in.

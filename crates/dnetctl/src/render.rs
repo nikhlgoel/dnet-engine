@@ -328,6 +328,87 @@ pub fn components(reply: &dnet_ipc::componentview::ComponentsReply, now_unix_ms:
     lines.join("\n")
 }
 
+/// The `GetSignals` answer: what was noticed about an attack on the network, newest first, each with the details a person
+/// would want later. Words come from the network, so each is printed through [`whole`].
+pub fn signals(reply: &dnet_ipc::signals::SignalsReply, now_unix_ms: u64) -> String {
+    use dnet_core::security_signal::{SignalLevel, Watcher};
+    use dnet_ipc::signals::HealthState;
+
+    let list = &reply.signals;
+    // What notices is only worth trusting if it is working: a watcher that is starting, blind or stopped is said before
+    // anything else, and "nothing suspicious" is only said when every one of them is running.
+    let name = |w: Watcher| match w {
+        Watcher::Router => "the router's hardware address",
+        Watcher::Dhcp => "the device that handed out this address",
+        Watcher::Probes => "connection attempts the firewall refused",
+    };
+    let not_running: Vec<String> = reply
+        .watchers
+        .iter()
+        .filter(|w| w.state != HealthState::Running)
+        .map(|w| match w.state {
+            HealthState::Starting => format!("Not yet watching {}: just started.", name(w.watcher)),
+            HealthState::Degraded => format!(
+                "Watching {} only in part: {}.",
+                name(w.watcher),
+                whole(&w.note)
+            ),
+            _ => format!("NOT watching {}: {}.", name(w.watcher), whole(&w.note)),
+        })
+        .collect();
+    let mut lines: Vec<String> = not_running;
+    if list.is_empty() {
+        // All clear only when every watcher is listed and running: a reply that leaves one out says nothing about it.
+        let every_watcher_runs = [Watcher::Router, Watcher::Dhcp, Watcher::Probes]
+            .iter()
+            .all(|id| {
+                reply
+                    .watchers
+                    .iter()
+                    .any(|w| w.watcher == *id && w.state == HealthState::Running)
+            });
+        lines.push(if every_watcher_runs {
+            "Nothing suspicious has been noticed on this network.".to_string()
+        } else {
+            "Nothing has been noticed, which does not mean nothing happened: see above.".to_string()
+        });
+        return lines.join(
+            "
+",
+        );
+    }
+    lines.push(format!(
+        "{} noticed, newest first. These are only what was seen on this computer; nothing was sent to anyone.",
+        list.len()
+    ));
+    for s in list {
+        let level = match s.level {
+            SignalLevel::Info => "Info",
+            SignalLevel::Notice => "Notice",
+            SignalLevel::Warning => "Warning",
+            SignalLevel::Critical => "Critical",
+        };
+        let seconds = now_unix_ms.saturating_sub(s.last_at_unix_ms) / 1000;
+        let times = if s.count > 1 {
+            format!(" (seen {} times)", s.count)
+        } else {
+            String::new()
+        };
+        lines.push(format!(
+            "[{level}] {}  {}{times}",
+            age(seconds),
+            whole(&s.title)
+        ));
+        for (label, value) in &s.facts {
+            lines.push(format!("    {}: {}", whole(label), whole(value)));
+        }
+    }
+    lines.join(
+        "
+",
+    )
+}
+
 /// `text` with whatever could drive the terminal or disguise other text replaced by `?`, and nothing cut.
 fn whole(text: &str) -> String {
     text.chars()
@@ -453,6 +534,7 @@ pub fn stats(reply: &StatsReply) -> String {
         endpoint_switches,
         degraded_periods,
         longest_degraded_s,
+        stream,
     } = reply
     else {
         return "Nothing is connected, so nothing is being counted.".to_string();
@@ -477,6 +559,19 @@ pub fn stats(reply: &StatsReply) -> String {
             duration(*longest_degraded_s)
         )
     });
+    if let Some(s) = stream {
+        // A steady stream of small packets sent through the tunnel (T239): loss, round trip and jitter as a call or a game feels them.
+        lines.push(format!(
+            "Through the tunnel:     {}.{} % lost, {} ms round trip, {} ms jitter ({} probes){}",
+            s.loss_permille / 10,
+            s.loss_permille % 10,
+            s.rtt_ms,
+            s.jitter_ms,
+            s.samples,
+            if s.poor_now { ", poor right now" } else { "" },
+        ));
+        lines.push(format!("Stream poor spells:     {}", s.poor_spells));
+    }
     lines.push(
         "Counted on this computer since the connection came up. These are counts of what \
          happened, not a comparison with not using DNet Engine."
@@ -888,6 +983,7 @@ mod tests {
             endpoint_switches: 0,
             degraded_periods: 1,
             longest_degraded_s: 6,
+            stream: None,
         });
         assert!(text.contains("3 h 12 min"), "{text}");
         assert!(text.contains("2 (1 under a Tier 2 profile"), "{text}");

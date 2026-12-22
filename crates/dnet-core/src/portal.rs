@@ -105,7 +105,10 @@ pub fn classify(probe: Probe, response: &Response) -> PortalState {
     };
     match *status {
         200 if body.trim() == probe.expected_body() => PortalState::Open,
-        // A redirect is how most portals send a browser to their login page.
+        // A redirect is how most portals send a browser to their login page, but only one that goes somewhere else is
+        // evidence of one. A network (or a server) that only upgrades the probe to https, or adds or drops a `www.`, is not
+        // asking anyone to sign in, and reading it as a portal would show "sign in to this network" on a network that works.
+        300..=399 if redirects_to_itself(probe, location.as_deref()) => PortalState::Inconclusive,
         300..=399 => PortalState::Intercepted {
             login: location.as_deref().and_then(login_url),
         },
@@ -116,6 +119,27 @@ pub fn classify(probe: Probe, response: &Response) -> PortalState {
         // Everything else (a server error, an empty 204, an odd code) proves nothing.
         _ => PortalState::Inconclusive,
     }
+}
+
+/// Whether a `Location` leads to the probe's own site: the same host, with or without a leading `www.`, over either scheme.
+fn redirects_to_itself(probe: Probe, location: Option<&str>) -> bool {
+    let Some(url) = location.and_then(login_url) else {
+        return false;
+    };
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+        .unwrap_or("");
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    // The default port only: a portal on another port is somewhere else.
+    let host = match authority.rsplit_once(':') {
+        Some((host, "80" | "443")) => host,
+        Some(_) => return false,
+        None => authority,
+    };
+    let bare = |h: &str| h.strip_prefix("www.").unwrap_or(h).to_owned();
+    bare(host) == bare(probe.host())
 }
 
 /// Combine the two probes into one reading. If **either** came back unchanged the network is open:
@@ -179,10 +203,14 @@ pub fn login_url(raw: &str) -> Option<String> {
     Some(url.to_owned())
 }
 
-/// Where to send a person who has to sign in when the network did not say: the probe address itself,
-/// which a portal redirects a browser away from.
+/// Where to send a person who has to sign in: the address Windows itself opens for the purpose. A portal redirects a browser
+/// that asks for it to its login page; a network that is not a portal answers it with an ordinary page. (The probe's own
+/// file, `connecttest.txt`, is no use here: on a network that is already open it shows only the words "Microsoft Connect Test".)
 pub fn fallback_login_url(probe: Probe) -> String {
-    format!("http://{}{}", probe.host(), probe.path())
+    match probe {
+        Probe::ConnectTest => format!("http://{}/redirect", probe.host()),
+        Probe::Ncsi => format!("http://{}/", probe.host()),
+    }
 }
 
 #[cfg(test)]
@@ -392,7 +420,7 @@ mod tests {
     fn when_the_network_does_not_say_where_to_sign_in_the_probe_address_is_offered() {
         assert_eq!(
             fallback_login_url(Probe::ConnectTest),
-            "http://www.msftconnecttest.com/connecttest.txt"
+            "http://www.msftconnecttest.com/redirect"
         );
         assert!(login_url(&fallback_login_url(Probe::Ncsi)).is_some());
     }
@@ -411,5 +439,73 @@ mod tests {
                 probe.host()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod same_site_redirects {
+    use super::*;
+
+    fn redirect(to: &str) -> Response {
+        Response::Http {
+            status: 301,
+            location: Some(to.to_owned()),
+            body: String::new(),
+        }
+    }
+
+    /// A network that only upgrades the probe to https, or moves it between `www.` and the bare name, is not a portal.
+    #[test]
+    fn a_redirect_to_the_probes_own_site_is_not_a_portal() {
+        for to in [
+            "https://www.msftconnecttest.com/connecttest.txt",
+            "http://msftconnecttest.com/connecttest.txt",
+            "https://msftconnecttest.com:443/connecttest.txt",
+            "HTTP://WWW.MSFTCONNECTTEST.COM/redirect",
+        ] {
+            assert_eq!(
+                classify(Probe::ConnectTest, &redirect(to)),
+                PortalState::Inconclusive,
+                "{to}"
+            );
+        }
+    }
+
+    /// Anything that leads somewhere else is still a portal, including look-alikes of the probe's name.
+    #[test]
+    fn a_redirect_to_another_site_still_is() {
+        for to in [
+            "http://login.campus.example/portal?x=1",
+            "http://msftconnecttest.com.evil.example/",
+            "http://evilmsftconnecttest.com/",
+            "http://www.msftconnecttest.com:8080/login",
+            "http://192.168.1.1/login",
+        ] {
+            assert!(
+                matches!(
+                    classify(Probe::ConnectTest, &redirect(to)),
+                    PortalState::Intercepted { login: Some(_) }
+                ),
+                "{to}"
+            );
+        }
+        // Without a Location it cannot be told to be the same site: a redirect to nowhere is still a redirect.
+        let none = Response::Http {
+            status: 302,
+            location: None,
+            body: String::new(),
+        };
+        assert_eq!(
+            classify(Probe::ConnectTest, &none),
+            PortalState::Intercepted { login: None }
+        );
+    }
+
+    #[test]
+    fn the_login_address_offered_is_the_one_windows_opens() {
+        assert_eq!(
+            fallback_login_url(Probe::ConnectTest),
+            "http://www.msftconnecttest.com/redirect"
+        );
     }
 }

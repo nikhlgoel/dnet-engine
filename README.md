@@ -84,7 +84,8 @@ application repeats this and requires it to be acknowledged.
 ## Status
 
 Early. The engine, a window, a guided server setup and a Windows installer exist and are tested; they have not yet run
-together across a real network, and no release has been published. "Tested" below means tests, a simulated hostile
+together across a test matrix of real networks. A first **pre-release** is published on the
+[Releases page](https://github.com/nikhlgoel/dnet-engine/releases). "Tested" below means tests, a simulated hostile
 network and, where it says so, a clean Windows machine; it never means a live network.
 
 | Part | State |
@@ -135,11 +136,11 @@ authoritative, dated delivery status.
 - **A server of your own.** None is provided; see above.
 - **Administrator rights to install.** The service runs as the system account. Day-to-day use needs none.
 
-**There is no download yet.** No release has been published: the installer builds and has been
-installed and removed on a clean Windows machine, but the checks that need a real network have not
-been run ([Status](#status)). Until a release exists, the only way to run it is to build it, below.
-When one does, it will be on the repository's Releases page with its SHA-256 and a build attestation
-([`docs/release-signing.md`](docs/release-signing.md)).
+**Download:** the installer is on the [Releases page](https://github.com/nikhlgoel/dnet-engine/releases) with its SHA-256 and a
+build attestation ([`docs/release-signing.md`](docs/release-signing.md)). Windows calls the publisher unknown, because the
+project signs with its own key; check the file first, then choose *More info* → *Run anyway*. It is a pre-release: the checks
+that need several real networks have not been run ([Status](#status)). Once the package is in the Windows Package Manager
+repository, `winget install DNetEngine.DNetEngine` ([`docs/winget.md`](docs/winget.md)).
 
 ## Building and testing
 

@@ -29,11 +29,8 @@ for s in sizes:
     entries.append(struct.pack("<BBBBHHII", 0 if s >= 256 else s, 0 if s >= 256 else s, 0, 0, 1, 32, len(b), offset + len(data)))
     data += b
 (ICONS / "icon.ico").write_bytes(head + b"".join(entries) + data)
-# the tray's frames, 64 px
-for name in ("off", "down", "ok", "warn", "fail"):
-    render(f"tray-{name}.svg", 64, TRAY / f"{name}.png")
-for k in range(12):
-    render(f"tray-probe-{k:02d}.svg", 64, TRAY / f"probe-{k:02d}.png")
+# The tray's pictures are NOT made here any more: since 0.2.0 they are colour orbs, written by make_tray_orbs.py. Rendering the old
+# doorway frames here would overwrite them.
 # the website's icon: the small mark, as vector
 (REPO / "site" / "favicon.svg").write_text((K / "svg" / "small.svg").read_text(encoding="utf-8"), encoding="utf-8")
 print("assets written:", sorted(p.name for p in TRAY.glob("*.png")))

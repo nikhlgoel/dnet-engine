@@ -35,10 +35,8 @@
 
 <section class="titlebar" aria-label={t.label}>
   <!-- svelte-ignore a11y_no_static_element_interactions -->
-  <div class="drag" data-drag onmousedown={press}>
-    <span class="mark" aria-hidden="true"></span>
-    <span class="name">{t.title}</span>
-  </div>
+  <!-- Only the empty bar to grab: the name is set once, in the plate below (one DNet Engine, not two). -->
+  <div class="drag" data-drag onmousedown={press}></div>
   <div class="controls">
     <button type="button" class="ctl" aria-label={t.minimize} onclick={() => void chrome.minimize()}>
       <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.2">
@@ -70,7 +68,6 @@
     height: var(--hit);
     flex: none;
     background: var(--c-base);
-    border-bottom: 1px solid var(--c-line);
     user-select: none;
   }
 
@@ -78,24 +75,8 @@
     flex: 1;
     display: flex;
     align-items: center;
-    gap: var(--s-2);
     min-width: 0;
-    padding: 0 var(--s-3);
     cursor: default;
-  }
-
-  .mark {
-    width: var(--s-2);
-    height: var(--s-2);
-    border-radius: var(--r-pill);
-    background: var(--c-ok);
-  }
-
-  .name {
-    font: var(--fs-xs) / var(--lh-tight) var(--font-display);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--c-text-2);
   }
 
   .controls {

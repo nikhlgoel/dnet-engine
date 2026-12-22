@@ -24,6 +24,39 @@ You need Windows 10 (version 1809 or later) or Windows 11, 64-bit, and an admini
 words in full), and your Windows version. `dnetctl events` in a terminal prints the recent history; do not send the
 invite itself or screenshots of it.
 
+**What speed to expect (measured on a real network, 2026-11-16):** the program can carry about as much as the path from
+your network to the server can. On a mobile hotspot that blocks UDP, the only method that works is the TCP one; with a
+login of your own on the server (ask for a fresh invite if you were added earlier) it stayed up and gave about 28 to 32
+Mbit/s, which is what that phone's line could carry to the server in that hour (a plain ssh connection to the same server
+gave the same). Without one it was unreliable and gave 0 to 11 Mbit/s. Where UDP works (Hysteria 2) it can use more of your
+line. The speed also depends on how far you are from the server. Tell the owner which network you were on.
+
+On the same Wi-Fi, Hysteria 2 (UDP) also carries connections directly when you have a login of your own on the server: 49 to
+59 Mbit/s in a test where your Wi-Fi alone gave 35 to 44 and the older way gave 3 to 9. **Ask for a fresh invite** if you were added
+before December 2026, or you will get the older, slower way.
+
+**To stop using it completely** (for example if you think it slows your network and you do not need it): click the tray icon
+and choose **Quit completely (back to my normal network)**, or open the Start menu and click **Quit DNet Engine completely**.
+Nothing of DNet Engine is left running afterwards (the background service and its programs stop too), and your network is
+exactly what it is without it. Opening DNet Engine again starts it again. **Close (stay connected)** only
+closes the icon and the window: the connection keeps running.
+
+**Remote desktop and other programs that connect two computers directly (Parsec, AnyDesk, TeamViewer, RustDesk, Tailscale,
+games and calls).** These need each side to learn an address the other can reach. Through DNet Engine that address is the
+server's, and the names these programs use to find it are answered with their real address (so it stays the same for every
+peer). Measured in the lab: a computer using DNet Engine and an ordinary one reached each other directly, and so did two
+computers both using the same server, on both methods, with nothing lost at the low rate tried. **Two things to know:**
+a program that finds its helper server by a name that is not recognised will still say it cannot connect (tell the owner
+which program, so its name can be added); and Windows' own Remote Desktop needs the other computer's own address, which
+no VPN-style tool gives you across two different networks (use Tailscale or ZeroTier alongside, they work through it).
+**Before a Parsec session, run `Check-RemoteTools.ps1` on both computers: it checks what Parsec needs and names the Parsec error a
+failure would show (6101: its servers, 6024 and 6034: UDP and its STUN server, 6112: IPv6, 6023: reaching each other).** **To check whether a direct connection works between you and the other person, run `Test-PeerLink.ps1`
+(`testing\real-network`) on both computers at the same time and type each other's address.** It takes a minute and says
+plainly "direct connection works" or does not.
+The names these programs use to find each other (any `stun` or `turn` server, and the programs' own domains) are asked of Cloudflare's
+resolver through the tunnel, so Cloudflare sees those names, and the network you are on does not. A rule you add for a name
+still wins.
+
 **Do not rely on it for:**
 - **Exams and other supervised software.** Proctoring and lockdown programs commonly refuse to run next to a VPN, or
   react to one. Turn DNet Engine off (the switch on Status) before you start one. This program does not hide itself from
@@ -55,6 +88,13 @@ copy: keep it. Do **not** send it to anyone: it holds your keys. Friends get the
 `-Add` writes the invite to `Documents\DNet invites\`. Send that one file to that one friend. It never prints the
 invite, it holds your server's access details (not your keys, not theirs), and a removed friend stops working at once
 without touching anyone else. The server holds at most 8 devices, yours included.
+
+**A friend added before 2026-11-16 should be given a new invite.** The servers now give each device its own login for the
+TCP method, which is what lets ordinary connections travel directly instead of inside another connection (the cause of
+the tunnel dying on phone tethers). A friend who was added earlier keeps working exactly as before, through the slower
+route, until they have one. Run `Add-Friend.ps1 -Add` again for the same request: the server recognises the device, changes nothing
+else, and the new invite carries their login. They paste it in as before. A device removed from the server loses its
+login with it.
 
 **What the servers are.** Both are Oracle Cloud machines in Mumbai.
 

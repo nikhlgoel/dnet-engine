@@ -10,10 +10,201 @@ the short version.
 
 ## [Unreleased]
 
-**No release has been published.** Everything below is in the repository and tested there, in a simulated
-hostile network, a Windows lab and, where it says so, a clean Windows machine. None of it has run on a real
-network yet; the checks that need one are listed in [`docs/owner-gates.md`](docs/owner-gates.md), and a first
-release waits for them.
+## [0.2.2] - 2026-12-22
+
+**The first release, published as a pre-release.** Everything below is in the repository and tested there, in a simulated
+hostile network, a Windows lab and, where it says so, a clean Windows machine; it has been run on the author's own computers
+and servers, but not across a test matrix of real networks. The checks that need one are listed in
+[`docs/owner-gates.md`](docs/owner-gates.md).
+
+### Loss and poor spells that mean something
+
+The window's **Loss** and **Stability** used to read 0 however the connection felt, because they measured only the first step of the path (your router or phone), once every ten seconds. While you are connected, DNet Engine now sends one tiny packet a second through the tunnel to a public STUN server (Cloudflare's, then Google's if that one does not answer) and counts the answers: the Loss number is the share of those lost in the last minute, and a poor spell is counted when about 5% or more are lost. Each packet is 20 bytes with a random number in it and nothing about you or your computer, so the server learns only the address your connection leaves from, as it would from any program you use. Until ten packets have been sent, and with an older service, Loss shows the old figure and says it is for this network and not through the tunnel. `dnetctl stats` shows the same two lines. One packet a second sees steady loss, not one lost frame.
+
+### No false alarm about your own server
+
+The Notices page no longer says "a device on this network tried several ports on this computer" when the address is one of your own servers. After the connection was dropped and made again a few times in a minute, the server's last packets arrived at ports that were already closed, Windows refused them, and the notice counted them as someone trying doors. Packets from the servers you have set up are now left out of that count; anything from any other address is still noticed.
+
+### Remote desktop and games: the picture no longer freezes in bursts
+
+- **A remote-desktop session connected through DNet but the picture froze and caught up.** The tunnel kept room for only 64 packets per connection and silently dropped the rest of a burst. A video keyframe is 100 to 300 packets sent at once, so most of each one was lost on its way out of the computer that is sharing its screen. The room is now 512 packets. Measured before the change: bursts of 100 packets lost 23 % and bursts of 200 lost 51 % going up, with 0 % loss for bursts of 64 or fewer. **Both computers need the new installer** (the sharing computer is the one that matters most). Not yet re-measured on the real path.
+
+### Remote tools that find each other by hole punching work through the tunnel again
+
+- **A remote-desktop tool failed with "-6024" and "-6023" while DNet was on.** It sends everything from one network port: its name-server requests, its connection attempts to the other computer, and attempts to that computer's home-network addresses. The tunnel keeps one connection per port, and a single packet for a home-network address (`192.168.x.x`, `10.x.x.x`, `172.16-31.x.x`) ended it, so the answer to the next request was lost. Those addresses are now kept off the tunnel altogether, as the "private ranges stay local" rule always said. The same goes for `100.64.x.x`, the range phone networks and some hotspots use. **Needs the new installer on both computers.** Measured by hand first (one port, one request every 0.4 s, one packet per round to a private address: 0 of 6 answers before the change); not yet seen with a real remote-desktop program after it.
+
+### Notices about attacks on the network: someone answering for your router
+
+- **A Notices page** with a bell in the top bar, and `dnetctl signals`, for what DNet Engine notices that looks like someone on
+  the network trying something with your computer: what it was, how serious, when, how many times, and the details (an address,
+  say) to keep or to hand to someone. It says plainly that nothing is ever sent to the other device (see
+  `docs/adr/0011-public-wifi-active-defense.md`, which also records that DNet Engine will never answer or act against another
+  device).
+- **The first thing it notices: another device answering for your router.** The usual public Wi-Fi attack. DNet Engine reads
+  your computer's own table of which hardware address answers for the router (it sends nothing) and, if that changes, says so
+  with both addresses: a Warning for one change, Critical when two devices keep taking turns. A replaced router also looks like
+  a change, which is why one change is only a Warning. It cannot see an attacker who copies the router's address exactly, or a
+  fake access point with the same name. Seen working in the lab with a simulated change; not yet on a real network.
+- **And a device trying your computer's ports.** Your firewall already refuses these; DNet Engine listens to the firewall's own
+  account of what it refused and, when one device has tried ten different ports in a minute (or a few of the ports used for remote
+  access and file sharing), says so, with the address, the ports, and that every attempt was refused. Nothing is sent back to
+  that device. A flood of attempts can hide a scan, and an address can be forged, so it says what was seen and not who. Seen
+  working in the lab; not yet on a real network.
+- **A Windows pop-up for notices that matter.** The tray program shows a notice as a Windows notification when it is serious
+  enough (Settings: never, only serious ones, looks like an attempt and serious (the default), or anything unusual), at most
+  one every 30 seconds and the same kind not again for ten minutes unless it is worse. It always says nothing was sent to the
+  other device. Not yet seen on screen: it needs the installed build.
+- **And a change of the device handing out addresses** on the same Wi-Fi, as a Notice. The weakest of the three: a failover
+  pair looks the same, and it cannot see a rogue server that answered first.
+
+### Fixes after a week of real use
+
+- **"Sign in to this network first" no longer sticks.** If the network wanted a login again after your computer slept or hibernated, DNet
+  Engine remembered that and refused every new connect, even after you had signed in and the network worked in your browser. A new
+  connect now reads the network afresh before it decides anything.
+- **Ending DNet Engine from Task Manager now puts your network back.** The tray icon used to vanish while the old connection stayed
+  on, and reopening showed it still connected. Now ending the program by force is treated as "Quit completely": the connection
+  goes off and your ordinary network is back, and opening the program starts it again. It does not do this while the kill switch is on,
+  or when you log off.
+- **The status panel shows only networks that are there**, adds a **Ping** figure measured through the tunnel (what a game or a call feels),
+  and its numbers ease into place instead of jumping. **New icons** say what each page is (a cog for Settings, a shield for Status,
+  a clock for Activity, a server for Servers, a fork for Rules). The "Check for updates" button is gone from this build, because
+  it could only say it was not available.
+
+### Adding a friend takes one step, not ten
+
+- **"Add a friend's device" no longer needs a terminal.** Paste your friend's request, choose the key file you log in to your server with, and click one button: DNet Engine logs in to your server over `ssh` (the one on your computer), adds your friend, and gives you the invite to send back, after the one Windows approval it always asked. Your friend's key still never leaves their computer, and yours never leaves yours. The old way, with the commands to paste yourself, is still there under "I would rather do it by hand". Tested against a real server; see `docs/adr/0013-add-a-friend-over-ssh.md` for what it does and does not guard against.
+
+### Remote tools (Parsec) on a restrictive network
+
+- **New servers listen on port 443** (TCP and UDP), the one port a network that allows only web traffic lets out; they used to use
+  8443 and 44443, which such a network blocks. Existing servers keep their old ports and now also answer on 443.
+- **The server's exit now accepts a stranger's packet** for the ports a connection uses (a "full cone" exit), which is what lets a
+  friend on a strict mobile network reach you for a direct Parsec link. Turn off with `open_exit` in the server plan.
+- **The server setup checks itself before it hands you the result:** it confirms that each carrier is listening where the result says, that the friend-reachable exit is open, and that the site the TCP method imitates answers from the server, and stops with a plain message if not. New servers imitate a large, well-known site by default.
+- **`docs/parsec-and-restricted-networks.md`** says why Parsec fails on such a network, who needs DNet Engine (only the person on the
+  restricted network, when the other side's network is not strict; both is the most reliable), and the three rules the cloud
+  provider's own firewall still needs (TCP 443, UDP 443, UDP 32768-60999). **Until those are added, none of it works from the
+  internet**, and nothing was tried on a college network.
+
+### Sign-in pages: the right address, and no waiting after you have signed in
+
+- **"Open login page" now opens the address Windows itself uses** (`www.msftconnecttest.com/redirect`), which a sign-in page of the
+  network answers; it used to open the probe's own file, which on a network that is already open shows only "Microsoft Connect Test".
+- **The window stops saying "Sign in to this network first" as soon as the network stops asking.** While the connection waits for a
+  sign-in, DNet Engine asks the network every five seconds and connects again the moment it is open, instead of at the next
+  retry (up to five minutes later).
+- **A network that only moves the test page** (to https, or between `www.` and the bare name) **is no longer taken for a sign-in page.**
+  Found on a college network; checked by tests, not yet on that network.
+
+### A steadier connection, and numbers you can read
+
+- **A slow moment is no longer taken for a block.** When the line slowed down or was busy with a download, the check could
+  decide the method had been blocked and switch to a slower one. A connection that still moves data, only slowly, now stays.
+- **The fastest method wins the start.** The methods are tried together, and after the first one answers the others get
+  a moment (1.5 s) before the one that carried the most is chosen. The rate is that of a small transfer, so it ranks the methods
+  and does not predict a download.
+- **Latency, jitter and loss are filled in.** The Networks list said "not measured" for most connections; it now shows
+  the time a check takes through the connection, how much it varies and how many checks got no answer, from the checks that were
+  already being made. Seen in the lab on one connection (70 ms, 17 ms, 0 % loss); not yet on a real network.
+
+### Read the log yourself, and check Parsec before you try it
+
+- **`dnetctl logs`** shows the end of the service's own log (what it decided and why) to you, the signed-in person, without
+  administrator rights. `--lines N` for how many. It is the lasting answer to a log nobody could open.
+- **`Check-RemoteTools.ps1`** tests, on one computer, what Parsec needs (its names resolving quickly, its website and STUN
+  server reachable, the same public port for every server, IPv6 switched on in Windows) and names the Parsec error each
+  failure would show. Run it on both computers before a session. It is a check of the network path, not a guarantee that the
+  two computers will connect.
+
+### A clearer window, tray and upgrades
+
+- **The version is shown, and an upgrade tells you what it changed.** The window's header shows the version, About lists what
+  each version changed, and the first time you open a new version a notice says so and links to the notes.
+- **The tray icon is now a colour orb you can read at a glance:** green when connected, amber and slower, red when it
+  failed, a hollow ring when off, a slashed grey orb when the background service is not running, and a swelling orb while it
+  connects. Its menu now shows the version, the state and its details (how it is carried, which server, for how long), with
+  clearer exits: *Close (stay connected)* and *Quit completely (back to my normal network)*. The Start-menu shortcut is
+  now *Quit DNet Engine completely*.
+- **The status pill at the top right** said "Live · updated 0 s ago", a counter that could only read 0 or 1. It now says
+  "Service running", and shows seconds only when updates have actually stopped.
+
+### Peer-to-peer programs and remote desktop
+
+- **Programs that connect two computers directly (remote desktop such as Parsec, AnyDesk, TeamViewer, RustDesk,
+  Tailscale; video calls; games) were told an address nobody could reach**, so they reported that they could not make a
+  peer-to-peer connection. The names they use to find out their own address (any `stun` or `turn` server, and the
+  domains of those programs) are now looked up through the tunnel and answered with their real address. Measured in the
+  lab on both methods: one local port shows one public port to every server; a computer using DNet Engine and an ordinary
+  one reach each other directly, and so do two computers using the same server, with the kill switch on or off, with no
+  packet lost at the low rate tried. **Not yet shown with the programs themselves or at high speed**, a program that uses
+  a name outside that rule is not helped, and Windows' own Remote Desktop still cannot cross two networks (use Tailscale
+  or ZeroTier alongside).
+- **Steadier delay on the TCP method while something downloads.** A new server asks for BBR congestion control (an
+  existing server can be given it by hand): the delay of a small packet during a download dropped from about 250 ms to
+  about 150 ms in the lab, the same as Hysteria 2. Idle, the connection adds about 30 ms over your own line and stayed
+  steady for a 150-second test without a pause longer than 0.4 s. A download that fills your line still adds delay on
+  both methods.
+- **Fixed: some programs froze ("not responding") for 11 to 12 seconds whenever they asked for an address type or name
+  DNet Engine does not serve** (an IPv6 address, a text record, a name it blocks on purpose, and so on): the program was
+  being told "refused", and Windows waits and retries. Those questions are now answered "there is none" at once, and
+  the lookups for Parsec-style names are asked of a plain resolver through the tunnel, which also made the first one
+  after connecting fast. Measured in the lab on both methods: every lookup 2 to 340 ms (it was 11 to 12 s). **Both
+  computers need the new build.** Whether two people on the same server now get a Parsec connection was not yet retried.
+- **New check for you and a friend:** `testing\real-network\Test-PeerLink.ps1`, run on both computers at once with each
+  other's address, says whether a direct connection works between you.
+
+### Speed check and a cleaner exit
+
+- **New check: is DNet Engine slowing my connection?** `testing\real-network\Compare-Speed.ps1` runs the same downloads
+  direct and through each method, one after the other in the same minute, spends a capped amount of data, leaves DNet
+  Engine disconnected, and says plainly when your own connection is the limit. In the lab, and on a connection that gave
+  about 3.5 Mbit/s with or without it, DNet Engine matched the line. A faster line has not been measured yet.
+- **A full quit now also removes the tunnel library's Windows Firewall rule** (it stayed behind before). The program
+  makes it again the next time it runs, and connecting after a quit was checked to still work.
+
+### Faster downloads on Hysteria 2
+
+- **Hysteria 2 now carries your connections directly**, like the TCP method does since the last change, instead of
+  through a tunnel inside its tunnel. On an upstairs Wi-Fi that gives 35 to 44 Mbit/s by itself, the old way gave 3 to 9
+  through the tunnel and the new way gave 49 to 59 (measured the same hour). It needs a login of your own on the server,
+  which the server now makes for each device: a server and devices set up earlier keep working the old way until the
+  server is updated and the device is given its own login (ask the owner for a fresh invite).
+- **The kill switch now works with the new direct connections.** It had refused them ("it has no control port").
+
+### Added
+
+- **Quit completely.** The tray menu has *Quit and use my normal network*: it turns the connection off, takes the
+  firewall guard out, stops the background service and checks that none of its programs is still running, in about two
+  seconds, so the network is exactly what it is without DNet Engine. *Close the tray (the connection stays on)* is the old
+  behaviour, now named for what it does. The same is `dnet-tray.exe --quit`, a Start-menu shortcut, and `dnetctl quit`.
+  Opening DNet Engine again starts the service again, with no administrator prompt.
+
+### Fixed
+
+- **A tunnel over the TCP method no longer collapses under normal use.** On a phone tether the tunnel used to die
+  about 30 seconds after it came up (all of the computer's traffic sat in one connection that carried other
+  connections). Now ordinary connections travel as streams of their own, with a login for each device on the server.
+  On the same tether, same hour: before, 0 to 11 Mbit/s and large downloads were reset; after, about 28 Mbit/s for one
+  download and 32 for four at once, which is what the phone's line to that server can carry at that time. Removing a
+  device from a server also removes its login. Servers and devices set up before keep working as they did, until
+  the server is updated and the device is given its own login.
+- **A connection attempt that finds nothing is tried once more** before the program falls back to a method it cannot
+  test ahead of time.
+
+### Changed
+
+- **The window reads like a person wrote it.** A failure now says "Can't reach your server" or "Sign in to this
+  network first", with the reasons and what to try behind one arrow. While the service is still retrying, the switch
+  stays on and can be turned off.
+- **A new bottom bar**: Activity, Status and Settings always in view; Servers and Rules fold out when you point at it
+  (or stay open if you ask in Settings). The top bar lost its duplicate name and its line.
+- **The picture follows the line.** Its pace, brightness and steadiness come from the measured delay, loss and
+  jitter, and it slows when the reading goes stale.
+- **Activity and Rules have filters.** Activity shows 20 at a time and can be paused; a rule that cannot work is
+  explained next to the field before anything is sent.
+- **Settings**: About is an icon beside the title; opening animation, solid surfaces and keep-the-bar-open are
+  switches. The icon has a black core in its light and a lit patch of floor.
 
 ### Added
 

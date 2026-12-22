@@ -96,15 +96,17 @@ describe('each guide', () => {
 describe('what the window builds for the person to paste', () => {
   const ports = [
     { protocol: 'udp', port: 51820 },
-    { protocol: 'udp', port: 44443 },
-    { protocol: 'tcp', port: 8443 },
+    { protocol: 'udp', port: 443 },
+    { protocol: 'tcp', port: 443 },
+    { protocol: 'udp', port: 32768, lastPort: 60999 },
   ];
 
-  it('lists each port as protocol, number and where traffic may come from', () => {
+  it('lists each port as protocol, number and where traffic may come from, and a range as first-last', () => {
     expect(portRows(ports)).toEqual([
       { protocol: 'UDP', port: '51820', source: '0.0.0.0/0' },
-      { protocol: 'UDP', port: '44443', source: '0.0.0.0/0' },
-      { protocol: 'TCP', port: '8443', source: '0.0.0.0/0' },
+      { protocol: 'UDP', port: '443', source: '0.0.0.0/0' },
+      { protocol: 'TCP', port: '443', source: '0.0.0.0/0' },
+      { protocol: 'UDP', port: '32768-60999', source: '0.0.0.0/0' },
     ]);
   });
 

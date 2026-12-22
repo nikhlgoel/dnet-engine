@@ -923,3 +923,300 @@ fn text_goes_into_a_script_only_if_it_has_no_character_the_shell_treats_speciall
         assert!(!safe_for_script(bad), "{bad:?}");
     }
 }
+
+// ------------------------------------------------------------------ the carrier logins (T213)
+
+/// A configuration in the form the setup script now writes: the REALITY carrier's users on lines of their own, with
+/// the shared login that only the session may use, and the session endpoint with its peers.
+fn config_with_logins(keys: &[String]) -> String {
+    let kind = ["wire", "guard"].concat();
+    let peers = keys
+        .iter()
+        .enumerate()
+        .map(|(i, k)| {
+            format!(
+                "        {{ \"public_key\": \"{k}\", \"allowed_ips\": [ \"{}/32\" ] }}",
+                session_device_address(i)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n");
+    format!(
+        "{{\n  \"inbounds\": [\n    {{\n      \"type\": \"vless\",\n      \"tag\": \"reality-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"uuid\": \"bf000d23-0752-40b4-affe-68f7707a9661\", \"flow\": \"xtls-rprx-vision\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }}\n  ],\n  \"endpoints\": [\n    {{\n      \"type\": \"{kind}\",\n      \"tag\": \"session-in\",\n      \"listen_port\": 1,\n      \"peers\": [\n{peers}\n      ]\n    }}\n  ]\n}}\n"
+    )
+}
+
+fn users_in(config_text: &str) -> Vec<(String, String)> {
+    let v: serde_json::Value = serde_json::from_str(config_text).unwrap();
+    v["inbounds"][0]["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| {
+            (
+                u["name"].as_str().unwrap().to_owned(),
+                u["uuid"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn a_device_added_to_a_server_that_holds_logins_gets_its_own_and_only_that_one_may_carry_streams() {
+    let s = server!(&[]);
+    std::fs::write(s.config(), config_with_logins(&[key(1)])).unwrap();
+    assert_eq!(s.sync(&[key(1)]).0, 0);
+
+    let (code, out, err) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 0, "{err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let login = result["carrier_id"]
+        .as_str()
+        .expect("a login in the result")
+        .to_owned();
+    assert!(uuid::Uuid::try_parse(&login).is_ok());
+
+    // Staged beside the old files: the configuration the core will check has the shared login and Ravi's own.
+    let staged = std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap();
+    let users = users_in(&staged);
+    assert_eq!(
+        users[0],
+        ("dnet".into(), "bf000d23-0752-40b4-affe-68f7707a9661".into())
+    );
+    assert!(
+        users
+            .iter()
+            .any(|(name, id)| name == "device-3" && *id == login),
+        "{users:?}"
+    );
+    // The owner has one too (given when the list was made), and it is not the same.
+    assert_eq!(users.len(), 3, "{users:?}");
+    assert_eq!(
+        users
+            .iter()
+            .map(|(_, id)| id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        3
+    );
+    s.commit();
+
+    // Asking again for the same device gives the same login: nothing is re-issued.
+    let (code, again, err) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 0, "{err}");
+    let again: serde_json::Value = serde_json::from_str(&again).unwrap();
+    assert_eq!(again["carrier_id"].as_str(), Some(login.as_str()));
+}
+
+#[test]
+fn removing_a_device_removes_its_login_and_leaves_the_shared_one_and_the_others() {
+    let s = server!(&[]);
+    std::fs::write(s.config(), config_with_logins(&[key(1)])).unwrap();
+    assert_eq!(s.sync(&[key(1)]).0, 0);
+    let (_, out, _) = s.add(&key(2), "Ravi");
+    let ravi = serde_json::from_str::<serde_json::Value>(&out).unwrap()["carrier_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    s.commit();
+
+    let (code, _, err) = s.remove(&key(2));
+    assert_eq!(code, 0, "{err}");
+    let staged = std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap();
+    let users = users_in(&staged);
+    assert!(
+        users.iter().all(|(_, id)| *id != ravi),
+        "the removed device's login is still accepted: {users:?}"
+    );
+    assert!(
+        users.iter().any(|(name, _)| name == "dnet"),
+        "the shared login must stay for the session: {users:?}"
+    );
+    assert_eq!(users.len(), 2, "{users:?}");
+}
+
+#[test]
+fn a_server_set_up_before_logins_existed_is_left_as_it_was_and_gives_none() {
+    let s = server!(&[key(1)]);
+    // The old form: the users on one line, no block this program can change.
+    // The configuration `server!` wrote is the old form: the users are not on lines of their own.
+    let (code, out, err) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 0, "{err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert!(result.get("carrier_id").is_none(), "{out}");
+}
+
+#[test]
+fn a_damaged_login_in_the_list_is_refused_and_the_list_is_not_overwritten() {
+    let s = server!(&[]);
+    std::fs::write(s.config(), config_with_logins(&[key(1)])).unwrap();
+    assert_eq!(s.sync(&[key(1)]).0, 0);
+    let text = std::fs::read_to_string(s.registry()).unwrap();
+    let damaged = {
+        let mut v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        v["devices"][0]["carrier_id"] = "not-a-uuid".into();
+        serde_json::to_string_pretty(&v).unwrap()
+    };
+    std::fs::write(s.registry(), &damaged).unwrap();
+    let (code, _, _) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 7);
+    assert_eq!(std::fs::read_to_string(s.registry()).unwrap(), damaged);
+}
+
+#[test]
+fn the_report_of_an_add_carries_the_login_and_a_login_that_is_not_a_uuid_is_refused() {
+    let with = |login: &str| {
+        add_report(|v| {
+            v["carrier_id"] = login.into();
+        })
+    };
+    let ok = DeviceAdded::parse(&with("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21"), &request()).unwrap();
+    assert_eq!(
+        ok.carrier_id.as_deref(),
+        Some("3f6c2c1e-7a54-4b0e-9d83-1c1f6a0b9e21")
+    );
+    assert!(DeviceAdded::parse(&with("nope"), &request()).is_err());
+    assert!(DeviceAdded::parse(&with("3f6c2c1e7a544b0e9d831c1f6a0b9e21"), &request()).is_err());
+    // A report with none is a server that does not make them.
+    assert_eq!(
+        DeviceAdded::parse(&add_report(|_| {}), &request())
+            .unwrap()
+            .carrier_id,
+        None
+    );
+}
+
+#[test]
+fn a_device_gets_a_password_of_its_own_on_the_hysteria_carrier_too_and_loses_it_with_the_device() {
+    let s = server!(&[]);
+    // A configuration with both carriers' users on lines of their own.
+    let kind = ["wire", "guard"].concat();
+    let config = format!(
+        "{{\n  \"inbounds\": [\n    {{\n      \"type\": \"hysteria2\",\n      \"tag\": \"hy2-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"password\": \"shared-secret-0123456789abcd\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"vless\",\n      \"tag\": \"reality-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"uuid\": \"bf000d23-0752-40b4-affe-68f7707a9661\", \"flow\": \"xtls-rprx-vision\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }}\n  ],\n  \"endpoints\": [\n    {{\n      \"type\": \"{kind}\",\n      \"tag\": \"session-in\",\n      \"listen_port\": 1,\n      \"peers\": [\n        {{ \"public_key\": \"{}\", \"allowed_ips\": [ \"10.9.0.2/32\" ] }}\n      ]\n    }}\n  ]\n}}\n",
+        key(1)
+    );
+    std::fs::write(s.config(), config).unwrap();
+    assert_eq!(s.sync(&[key(1)]).0, 0);
+    let (code, out, err) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 0, "{err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let login = result["hy2_login"]
+        .as_str()
+        .expect("a Hysteria 2 login")
+        .to_owned();
+    assert!(dnet_config::credentials::is_hy2_login(&login), "{login}");
+    let staged: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap(),
+    )
+    .unwrap();
+    let users = staged["inbounds"][0]["users"].as_array().unwrap();
+    assert!(
+        users
+            .iter()
+            .any(|u| u["password"] == login.as_str() && u["name"] == "device-3"),
+        "{users:?}"
+    );
+    assert_eq!(
+        users[0]["password"], "shared-secret-0123456789abcd",
+        "the shared one stays, first"
+    );
+    s.commit();
+    let (code, _, err) = s.remove(&key(2));
+    assert_eq!(code, 0, "{err}");
+    let staged: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap(),
+    )
+    .unwrap();
+    let users = staged["inbounds"][0]["users"].as_array().unwrap();
+    assert!(
+        users.iter().all(|u| u["password"] != login.as_str()),
+        "the removed device's password still works"
+    );
+}
+
+/// T235: a server that carries the same methods on a second, restrictive-network-friendly port (the live fast server has
+/// `reality-in-443` and `hy2-in-443` beside `reality-in` and `hy2-in`) must give a new device its logins on **every** such
+/// inbound. Found 2026-12-17: a friend added through the window got "unknown UUID" on port 443 and never connected there.
+#[test]
+fn a_device_gets_its_logins_on_the_port_443_inbounds_too_and_loses_them_with_the_device() {
+    let s = server!(&[]);
+    let kind = ["wire", "guard"].concat();
+    let shared = "shared-secret-0123456789abcd";
+    let uuid0 = "bf000d23-0752-40b4-affe-68f7707a9661";
+    // The 443 inbounds as they were written by hand: one object over several lines each, the 8443 and 44443 ones as the script writes them.
+    let config = format!(
+        "{{\n  \"inbounds\": [\n    {{\n      \"type\": \"hysteria2\",\n      \"tag\": \"hy2-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"password\": \"{shared}\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"vless\",\n      \"tag\": \"reality-in\",\n      \"users\": [\n        {{ \"name\": \"dnet\", \"uuid\": \"{uuid0}\", \"flow\": \"xtls-rprx-vision\" }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"vless\",\n      \"tag\": \"reality-in-443\",\n      \"users\": [\n        {{\n          \"name\": \"dnet\",\n          \"uuid\": \"{uuid0}\",\n          \"flow\": \"xtls-rprx-vision\"\n        }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }},\n    {{\n      \"type\": \"hysteria2\",\n      \"tag\": \"hy2-in-443\",\n      \"users\": [\n        {{\n          \"name\": \"dnet\",\n          \"password\": \"{shared}\"\n        }}\n      ],\n      \"tls\": {{ \"enabled\": true }}\n    }}\n  ],\n  \"endpoints\": [\n    {{\n      \"type\": \"{kind}\",\n      \"tag\": \"session-in\",\n      \"listen_port\": 1,\n      \"peers\": [\n        {{ \"public_key\": \"{}\", \"allowed_ips\": [ \"10.9.0.2/32\" ] }}\n      ]\n    }}\n  ]\n}}\n",
+        key(1)
+    );
+    std::fs::write(s.config(), config).unwrap();
+    assert_eq!(s.sync(&[key(1)]).0, 0);
+    let (code, out, err) = s.add(&key(2), "Ravi");
+    assert_eq!(code, 0, "{err}");
+    let result: serde_json::Value = serde_json::from_str(&out).unwrap();
+    let login = result["hy2_login"].as_str().unwrap().to_owned();
+    let read = || -> serde_json::Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(format!("{}.new", s.config().display())).unwrap(),
+        )
+        .unwrap()
+    };
+    let staged = read();
+    let inbound = |tag: &str| {
+        staged["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == tag)
+            .unwrap_or_else(|| panic!("no inbound {tag}"))["users"]
+            .as_array()
+            .unwrap()
+            .clone()
+    };
+    let reality_8443 = inbound("reality-in");
+    let device_uuid = reality_8443
+        .iter()
+        .find(|u| u["name"] == "device-3")
+        .expect("the new device on the 8443 inbound")["uuid"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for tag in ["reality-in", "reality-in-443"] {
+        let users = inbound(tag);
+        assert!(
+            users
+                .iter()
+                .any(|u| u["name"] == "device-3" && u["uuid"] == device_uuid.as_str()),
+            "{tag} lacks the new device: {users:?}"
+        );
+        assert_eq!(users[0]["uuid"], uuid0, "the shared one stays, first");
+    }
+    for tag in ["hy2-in", "hy2-in-443"] {
+        let users = inbound(tag);
+        assert!(
+            users
+                .iter()
+                .any(|u| u["name"] == "device-3" && u["password"] == login.as_str()),
+            "{tag} lacks the new device: {users:?}"
+        );
+        assert_eq!(users[0]["password"], shared, "the shared one stays, first");
+    }
+    s.commit();
+    let (code, _, err) = s.remove(&key(2));
+    assert_eq!(code, 0, "{err}");
+    let staged = read();
+    for tag in ["reality-in", "reality-in-443", "hy2-in", "hy2-in-443"] {
+        let users = staged["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|i| i["tag"] == tag)
+            .unwrap()["users"]
+            .as_array()
+            .unwrap()
+            .clone();
+        assert!(
+            users.iter().all(|u| u["name"] != "device-3"),
+            "{tag} still lets the removed device in: {users:?}"
+        );
+    }
+}

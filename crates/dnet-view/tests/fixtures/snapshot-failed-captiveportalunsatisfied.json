@@ -2,10 +2,10 @@
   "activeEndpoint": null,
   "activeProfile": null,
   "failure": {
-    "action": "Open a browser, complete the network's sign-in page, then connect again.",
+    "action": "Open a browser, finish the network's sign-in page, then turn DNet Engine on again.",
     "cause": "CaptivePortalUnsatisfied",
-    "detail": "The network is holding all traffic until you sign in, which also stops the tunnel from connecting.",
-    "title": "Sign-in is required on this network"
+    "detail": "This network is holding all traffic until you sign in on its web page, which also stops DNet Engine from connecting.",
+    "title": "Sign in to this network first"
   },
   "lastBecause": null,
   "paths": {

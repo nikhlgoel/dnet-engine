@@ -30,7 +30,13 @@ fn plan() -> BootstrapPlan {
             amneziawg: pin("amneziawg-go", 'b'),
             arch: ServerArch::Amd64,
         },
-        ports: Ports::default(),
+        // The ports the sample reports below carry (not the defaults, which a test of the defaults checks on its own).
+        ports: Ports {
+            amneziawg_udp: 51820,
+            hysteria2_udp: 44443,
+            reality_tcp: 8443,
+            open_exit: true,
+        },
         awg_client_public_hex: "c".repeat(64),
         obfuscation: ObfuscationParams {
             jc: 4,
@@ -246,6 +252,49 @@ fn net_up(text: &str) -> &str {
         .expect("the script writes the firewall script");
     let body = &text[start..];
     &body[..body.find("\nNET_EOF\n").expect("and ends it")]
+}
+
+/// A person's `ping` through the tunnel is an ICMP echo the core sends as an ordinary account. Some images close the range
+/// of groups that may (found on the first real server, T208: every ping timed out while everything else worked), so the
+/// script opens it at every start, and never fails the unit if it cannot.
+#[test]
+fn the_script_lets_the_core_send_the_echo_a_ping_through_the_tunnel_needs() {
+    let text = script(&plan()).unwrap();
+    let net = net_up(&text);
+    assert!(
+        net.contains("sysctl -qw net.ipv4.ping_group_range=\"0 2147483647\""),
+        "{net}"
+    );
+    // A failure of this setting must not stop the firewall unit, which the tunnel's services depend on.
+    let line = net
+        .lines()
+        .find(|l| l.contains("ping_group_range"))
+        .unwrap();
+    assert!(line.contains("|| true"), "{line}");
+}
+
+/// T218: the TCP method carries real-time packets inside the same stream as downloads, and BBR keeps the server's queue for
+/// that stream short (measured: the delay of a small packet during a download, 250 to 152 ms). It is asked for only when the
+/// kernel offers it, and a failure of any part of it must not stop the unit the tunnel's services depend on.
+#[test]
+fn t218_the_script_asks_for_bbr_only_where_the_kernel_has_it_and_never_fails_the_unit_over_it() {
+    let text = script(&plan()).unwrap();
+    let net = net_up(&text);
+    assert!(
+        net.contains("sysctl -qw net.ipv4.tcp_congestion_control=bbr"),
+        "{net}"
+    );
+    // It is switched on only when the kernel lists it as available.
+    assert!(
+        net.contains("tcp_available_congestion_control") && net.contains("grep -qw bbr"),
+        "{net}"
+    );
+    for needle in ["modprobe tcp_bbr", "tcp_congestion_control=bbr"] {
+        let line = net.lines().find(|l| l.contains(needle)).unwrap();
+        assert!(line.contains("|| true"), "{line}");
+    }
+    // The unit runs with `set -eu`: the pipeline above is inside an `if`, where a failure is a "no", not an exit.
+    assert!(net.contains("set -eu"));
 }
 
 fn denied_ranges() -> Vec<dnet_core::rule::IpCidr> {
@@ -565,14 +614,33 @@ fn the_firewall_tool_is_installed_if_it_is_missing_and_its_lock_is_waited_for_by
 fn a_stranger_hammering_the_reality_door_is_limited_by_where_it_comes_from() {
     let text = script(&plan()).unwrap();
     let net = net_up(&text);
-    // Each of those connections makes the server call the cover site once. A device keeps one connection to the door,
-    // so a handful a second from one address is more than enough for it and a flood from one address is stopped.
+    // Each of those connections makes the server call the cover site once. A device with a login of its own opens one
+    // connection to the door for each connection it makes, and friends can share an address, so the limit is generous
+    // (50 a second, a burst of 200), and a flood from one address is still stopped.
     let reality = plan().ports.reality_tcp;
     for tool in ["", "6"] {
-        let rule = format!(
-            "jump{tool} INPUT -p tcp --dport {reality} -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality{tool} --hashlimit-mode srcip --hashlimit-above 5/second --hashlimit-burst 20 -j DROP"
+        // The limit is in a chain of its own, emptied and rebuilt every run, and reached by one stable jump...
+        let in_chain = format!(
+            "-A DNET-DOOR{tool} -m conntrack --ctstate NEW -m hashlimit --hashlimit-name dnet-reality{tool} --hashlimit-mode srcip --hashlimit-above 50/second --hashlimit-burst 200 -j DROP"
         );
-        assert!(net.contains(&rule), "{rule}");
+        let jump = format!("jump{tool} INPUT -p tcp --dport {reality} -j DNET-DOOR{tool}");
+        let fresh = format!("fresh{tool} DNET-DOOR{tool}");
+        assert!(net.contains(&in_chain), "{in_chain}");
+        assert!(net.contains(&jump), "{jump}");
+        assert!(net.contains(&fresh), "{fresh}");
+        // ...and the earlier forms, which sat in INPUT itself, are removed so a changed limit cannot be left beside the old.
+        let tool_cmd = if tool.is_empty() {
+            "iptables"
+        } else {
+            "ip6tables"
+        };
+        assert!(
+            net.contains(&format!(
+                "while {tool_cmd} -D INPUT -p tcp --dport {reality} "
+            )),
+            "the earlier rules of the door are not removed"
+        );
+        assert!(net.contains("\"5/second --hashlimit-burst 20\""));
     }
 }
 
@@ -889,21 +957,109 @@ fn obfuscation_headers_that_overlap_are_refused() {
 #[test]
 fn the_firewall_rules_follow_the_ports() {
     let rules = Ports::default().rules();
-    assert_eq!(rules.len(), 3);
+    assert_eq!(rules.len(), 4, "the three ports and the exit's range");
+    let single = |protocol, port| PortRule {
+        protocol,
+        port,
+        last_port: None,
+    };
+    assert_eq!(rules[0], single(Protocol::Udp, 51820));
+    assert_eq!(rules[1], single(Protocol::Udp, 443));
+    assert_eq!(rules[2], single(Protocol::Tcp, 443));
     assert_eq!(
-        rules[0],
+        rules[3],
         PortRule {
             protocol: Protocol::Udp,
-            port: 51820
+            port: 32768,
+            last_port: Some(60999)
         }
     );
+    // A server that should be as closed as a strict router opens no range.
+    let closed = Ports {
+        open_exit: false,
+        ..Ports::default()
+    };
+    assert_eq!(closed.rules().len(), 3);
+}
+
+/// A network that lets out only 80 and 443 (a college, an office) blocks 8443 and 44443: the carriers a server is made with are
+/// on 443, the one number such a network lets out (T231).
+#[test]
+fn a_server_is_made_with_both_carriers_on_443() {
+    let ports = Ports::default();
+    assert_eq!((ports.reality_tcp, ports.hysteria2_udp), (443, 443));
+    assert!(
+        ports.open_exit,
+        "friends' programs can reach a person on it"
+    );
+}
+
+/// The script opens the exit's UDP range for a friend's program to reach a person on the server, from outside only (never from
+/// the tunnel's own side, never from the machine), and only when asked.
+#[test]
+fn the_script_opens_the_exit_range_only_when_asked_and_never_from_the_tunnel_side() {
+    let open = script(&plan()).unwrap();
+    assert!(open.contains("if [ \"1\" = \"1\" ]; then"));
+    assert!(open.contains("! -i awg0 -p udp --dport 32768:60999 -j ACCEPT"));
+    assert!(
+        !open.contains("! -i lo ! -i awg0"),
+        "iptables takes one -i per rule: the real one refused the first version"
+    );
+    let closed = script(&BootstrapPlan {
+        ports: Ports {
+            open_exit: false,
+            ..Ports::default()
+        },
+        ..plan()
+    })
+    .unwrap();
+    assert!(closed.contains("if [ \"0\" = \"1\" ]; then"));
+    assert!(!closed.contains("@@"));
+}
+
+/// T231: the server checks itself before it prints a report, so a person never has to ask by hand whether it is listening where
+/// the report says. The checks come after the services are up and before the report, speak on the error stream, stop with their own
+/// code, and ask about the plan's own ports (never a fixed number).
+#[test]
+fn the_script_checks_its_own_result_before_it_prints_the_report() {
+    let text = script(&plan()).unwrap();
+    let checks = text
+        .find("the server checks itself")
+        .expect("the self-check is there");
+    let started = text
+        .find("systemctl enable --now dnet-net.service")
+        .expect("the services are started");
+    let report = text.find("DNET-BOOTSTRAP-REPORT").unwrap();
+    assert!(
+        started < checks && checks < report,
+        "services, then checks, then the report"
+    );
+
+    let section = &text[checks..report];
+    for listener in ["listening t 8443", "listening u 44443", "listening u 51820"] {
+        assert!(section.contains(listener), "{listener}");
+    }
     assert_eq!(
-        rules[2],
-        PortRule {
-            protocol: Protocol::Tcp,
-            port: 8443
-        }
+        section.matches("exit 7").count(),
+        4,
+        "each check that can fail names itself and stops"
     );
+    assert!(section.contains("iptables -C INPUT ! -i awg0 -p udp --dport 32768:60999 -j ACCEPT"));
+    assert!(
+        section.contains("-tls1_3 -alpn h2"),
+        "the imitated site is asked for TLS 1.3 and HTTP/2"
+    );
+    assert!(
+        section.contains("WARNING: this server could not reach www.example.com"),
+        "an unreachable imitated site warns, naming it"
+    );
+    // Every message goes to the error stream: the report stays the one line the client reads on the output.
+    for line in section.lines().filter(|l| l.contains("echo \"")) {
+        assert!(line.contains(">&2"), "{line}");
+    }
+    // The warning is a warning: the only `exit` in the checks is the code 7, never one for the imitated site.
+    assert!(!section.contains("exit 1"));
+    assert!(!text.contains("@@"));
 }
 
 // ------------------------------------------------------------------ the report
@@ -1679,6 +1835,35 @@ fn a_device_key_with_shell_syntax_is_refused_before_any_text_is_made() {
 /// The peers the server's own device program prints for these keys, as `$SESSION_PEERS` holds them on a server: the
 /// program is run, exactly as the script runs it (`sync`, then `peers`).
 fn session_peers_as_the_server_has_them(keys: &[String]) -> String {
+    server_lists(keys).0
+}
+
+/// The REALITY carrier's users the script puts in the configuration: the shared login, then one for each device, the
+/// way the script joins them.
+fn hy2_users_as_the_server_has_them(keys: &[String]) -> String {
+    let devices = server_lists(keys).2;
+    let legacy = "        { \"name\": \"dnet\", \"password\": \"auth-secret-0123456789abcdef\" }";
+    if devices.is_empty() {
+        legacy.to_owned()
+    } else {
+        format!("{legacy},\n{devices}")
+    }
+}
+
+/// The REALITY carrier's users the script puts in the configuration.
+fn reality_users_as_the_server_has_them(keys: &[String]) -> String {
+    let devices = server_lists(keys).1;
+    let legacy =
+        "        { \"name\": \"dnet\", \"uuid\": \"bf000d23-0752-40b4-affe-68f7707a9661\", \"flow\": \"xtls-rprx-vision\" }";
+    if devices.is_empty() {
+        legacy.to_owned()
+    } else {
+        format!("{legacy},\n{devices}")
+    }
+}
+
+/// `(peers, users)` as the server's device program prints them for these setup keys.
+fn server_lists(keys: &[String]) -> (String, String, String) {
     let python = ["python3", "python"]
         .into_iter()
         .find(|p| {
@@ -1714,9 +1899,16 @@ fn session_peers_as_the_server_has_them(keys: &[String]) -> String {
     ];
     sync.extend(keys.iter().cloned());
     run(&sync.iter().map(String::as_str).collect::<Vec<_>>());
-    run(&["peers", &registry.to_string_lossy()])
+    let peers = run(&["peers", &registry.to_string_lossy()])
         .trim_end()
-        .to_owned()
+        .to_owned();
+    let users = run(&["users", &registry.to_string_lossy()])
+        .trim_end()
+        .to_owned();
+    let hy2 = run(&["hy2-users", &registry.to_string_lossy()])
+        .trim_end()
+        .to_owned();
+    (peers, users, hy2)
 }
 
 #[test]
@@ -1770,38 +1962,57 @@ fn the_setup_script_takes_the_devices_from_the_servers_list_and_never_replaces_i
 }
 
 #[test]
-fn the_carriers_may_reach_only_the_session_and_the_session_may_not_reach_the_machine() {
+fn the_carriers_may_reach_only_the_session_unless_the_login_is_a_devices_own_and_then_only_the_public_internet(
+) {
     let text = script(&plan()).unwrap();
     let config = text
         .split("<<CONFIG_EOF\n")
         .nth(1)
         .and_then(|rest| rest.split("\nCONFIG_EOF").next())
         .expect("a configuration block");
-    // The carriers: UDP to the session port on loopback, then everything else refused.
+    // Both carriers: UDP to the session port on loopback, first of all.
     let allow = config
-        .find("\"ip_cidr\": [ \"127.0.0.1/32\" ], \"port\": [ 25182 ], \"network\": [ \"udp\" ]");
-    let refuse_rest =
-        config.find("{ \"inbound\": [ \"hy2-in\", \"reality-in\" ], \"action\": \"reject\" }");
-    assert!(allow.is_some() && refuse_rest.is_some());
+        .find("\"ip_cidr\": [ \"127.0.0.1/32\" ], \"port\": [ 25182 ], \"network\": [ \"udp\" ]")
+        .expect("the session port is allowed");
+    // The shared logins (the one every device of an older server holds, for each carrier) may reach the session and
+    // nothing else: everything else is refused.
+    let shared_refuse = config
+        .find("{ \"inbound\": [ \"hy2-in\", \"reality-in\" ], \"auth_user\": [ \"dnet\" ], \"action\": \"reject\" }")
+        .expect("the shared logins are refused everything else");
     assert!(
-        allow < refuse_rest,
+        allow < shared_refuse,
         "the refusal comes before the allowance"
     );
-    // The session: the origin's address maps to the loopback origin, names are resolved, and anything
-    // private (loopback, link-local such as a cloud metadata address, 10/8 and the rest) is refused.
+    // A device's own REALITY login is treated like the session: the origin's address maps to the loopback origin, names
+    // are resolved, and anything private (loopback, link-local such as a cloud metadata address, 10/8 and the
+    // rest) is refused. These come AFTER the refusal of the shared login, so it never reaches them.
     let origin = config.find("\"override_address\": \"127.0.0.1\"").unwrap();
     let resolve = config.find("\"action\": \"resolve\"").unwrap();
     let private = config
         .find("\"ip_is_private\": true, \"action\": \"reject\"")
         .unwrap();
-    assert!(origin < resolve && resolve < private, "rules out of order");
-    // And no rule lets a carrier reach anything but the session.
-    assert_eq!(
-        config
-            .matches("\"inbound\": [ \"hy2-in\", \"reality-in\" ]")
-            .count(),
-        2
+    assert!(
+        shared_refuse < origin && origin < resolve && resolve < private,
+        "rules out of order"
     );
+    for rule in [origin, resolve, private] {
+        let line_start = config[..rule].rfind('\n').unwrap();
+        let line_end = rule + config[rule..].find('\n').unwrap();
+        let line = &config[line_start..line_end];
+        assert!(
+            line.contains("\"inbound\": [ \"session-in\", \"reality-in\", \"hy2-in\" ]"),
+            "a rule for a device's own login must name exactly the session and the two carriers: {line}"
+        );
+    }
+    // No other rule names a carrier: nothing opens a way the three above do not.
+    assert_eq!(
+        config.matches("\"reality-in\"").count(),
+        6, // the inbound's tag and the five rules that name it // five rules, and the inbound's own tag
+        "{config}"
+    );
+    // The route's last word stays "direct" for the users that get past the rules above, so the rules above
+    // are the whole boundary: the test for each is the real core's own check, below.
+    assert!(config.contains("\"final\": \"direct\""));
 }
 
 #[test]
@@ -1830,8 +2041,9 @@ fn the_core_that_faces_the_internet_runs_as_an_account_with_no_privilege() {
         "ProtectHome=yes",
         "PrivateTmp=yes",
         "PrivateDevices=yes",
-        "CapabilityBoundingSet=\n",
-        "AmbientCapabilities=\n",
+        // The one capability, for port 443 (T231), and nothing else.
+        "CapabilityBoundingSet=CAP_NET_BIND_SERVICE\n",
+        "AmbientCapabilities=CAP_NET_BIND_SERVICE\n",
         // AF_NETLINK: the session in the core watches routes through it; without it the core does not start (T200).
         "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK",
         "RestrictNamespaces=yes",
@@ -2179,6 +2391,14 @@ fn written_configuration_text(
         .replace("$SESSION_PRIVATE", &session_private)
         // What the server's own device program makes of the setup keys, so the core checks the true result.
         .replace(
+            "$HY2_USERS",
+            &hy2_users_as_the_server_has_them(&[device_key(1), device_key(2)]),
+        )
+        .replace(
+            "$REALITY_USERS",
+            &reality_users_as_the_server_has_them(&[device_key(1), device_key(2)]),
+        )
+        .replace(
             "$SESSION_PEERS",
             &session_peers_as_the_server_has_them(&[device_key(1), device_key(2)]),
         );
@@ -2334,7 +2554,63 @@ fn a_device_added_to_the_real_configuration_is_accepted_by_the_real_core_and_not
     assert_eq!(peers[2]["public_key"], friend.as_str());
     assert_eq!(peers[2]["allowed_ips"][0], "10.9.0.4/32");
     new["endpoints"][0]["peers"] = old["endpoints"][0]["peers"].clone();
-    assert_eq!(new, old, "something other than the peers changed");
+    // The REALITY carrier's users changed in the one way they should: the shared login and the two devices that were
+    // there are kept, and the friend has a login of their own, the one the add reported (T213). The logins are made
+    // at random, so they are compared by name and by what the add said, and then set aside.
+    let reality = |v: &serde_json::Value| -> usize {
+        v["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i["tag"] == "reality-in")
+            .unwrap()
+    };
+    let (ri_old, ri_new) = (reality(&old), reality(&new));
+    let users = new["inbounds"][ri_new]["users"].as_array().unwrap().clone();
+    let names: Vec<&str> = users.iter().map(|u| u["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["dnet", "device-2", "device-3", "device-4"]);
+    assert_eq!(
+        users[0]["uuid"], "bf000d23-0752-40b4-affe-68f7707a9661",
+        "the shared login is unchanged"
+    );
+    let reported: serde_json::Value = serde_json::from_str(&added).unwrap();
+    assert_eq!(
+        users[3]["uuid"], reported["carrier_id"],
+        "the friend's login is the one that was reported"
+    );
+    // The friend has a Hysteria 2 password of their own too (T216), and the shared one and the others are kept.
+    let hy2_index = |v: &serde_json::Value| -> usize {
+        v["inbounds"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .position(|i| i["tag"] == "hy2-in")
+            .unwrap()
+    };
+    let (hi_old, hi_new) = (hy2_index(&old), hy2_index(&new));
+    let hy2_users = new["inbounds"][hi_new]["users"].as_array().unwrap().clone();
+    let hy2_names: Vec<&str> = hy2_users
+        .iter()
+        .map(|u| u["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(hy2_names, ["dnet", "device-2", "device-3", "device-4"]);
+    assert_eq!(
+        hy2_users[0]["password"], "auth-secret-0123456789abcdef",
+        "the shared password is unchanged"
+    );
+    assert_eq!(
+        hy2_users[3]["password"], reported["hy2_login"],
+        "the friend's password is the one that was reported"
+    );
+    new["inbounds"][ri_new]["users"] = serde_json::Value::Null;
+    new["inbounds"][hi_new]["users"] = serde_json::Value::Null;
+    let mut old = old;
+    old["inbounds"][ri_old]["users"] = serde_json::Value::Null;
+    old["inbounds"][hi_old]["users"] = serde_json::Value::Null;
+    assert_eq!(
+        new, old,
+        "something other than the peers and the carrier's users changed"
+    );
 }
 
 #[test]

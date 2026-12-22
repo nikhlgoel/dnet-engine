@@ -16,9 +16,12 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Instant;
 
+use dnet_core::path::PathRole;
 use dnet_core::profile::CoreBinding;
 use dnet_core::session::ConnectionEvent;
+use dnet_core::stream_quality::StreamQuality;
 use dnet_core::telemetry::{PathsSnapshot, SessionStats, StatsSummary};
+use dnet_core::tunnel_readings::TunnelReadings;
 use dnet_supervisor::runtime::CoreHealth;
 
 #[derive(Default)]
@@ -27,6 +30,10 @@ struct Inner {
     attempt: u64,
     paths: Option<PathsSnapshot>,
     stats: SessionStats,
+    /// What the live checks saw of the tunnel (T221).
+    tunnel: TunnelReadings,
+    /// What a steady stream of small packets saw through the tunnel (T239).
+    stream: StreamQuality,
     /// What the runtime last said about each transport process (T170).
     cores: Vec<(CoreBinding, CoreHealth)>,
 }
@@ -66,9 +73,38 @@ impl Telemetry {
         }
     }
 
-    /// The networks being watched, or `None` when nothing is.
+    /// The networks being watched, or `None` when nothing is. A network that carries the connection and has not been
+    /// measured on its own (every method but the one that is steered) shows what the live checks saw through the tunnel:
+    /// the time one check took, how much it varied, how many got no answer (T221). A network that was measured keeps
+    /// its own figures.
     pub fn paths(&self) -> Option<PathsSnapshot> {
-        self.lock().paths.clone()
+        let inner = self.lock();
+        let mut snapshot = inner.paths.clone()?;
+        if let Some(seen) = inner.tunnel.summary() {
+            for path in snapshot
+                .paths
+                .iter_mut()
+                .filter(|p| p.role == PathRole::Carrying && !p.measured)
+            {
+                path.measured = true;
+                path.band = Some(seen.band);
+                path.rtt = seen.rtt;
+                path.jitter = seen.jitter;
+                path.loss = Some(seen.loss);
+                path.trace_ms = seen.trace_ms.clone();
+                path.typical_ms = seen.typical_ms;
+            }
+        }
+        Some(snapshot)
+    }
+
+    /// A live check of the tunnel finished: answered after `rtt`, or (`None`) not answered.
+    pub fn record_tunnel(&self, rtt: Option<std::time::Duration>) {
+        let mut inner = self.lock();
+        match rtt {
+            Some(rtt) => inner.tunnel.answered(rtt),
+            None => inner.tunnel.lost(),
+        }
     }
 
     /// What the runtime says about each transport process now. Replaces the last reading whole, so a process
@@ -84,7 +120,15 @@ impl Telemetry {
 
     /// A connection came up.
     pub fn begin_session(&self, now: Instant) {
-        self.lock().stats.begin(now);
+        let mut inner = self.lock();
+        inner.stats.begin(now);
+        inner.tunnel.clear();
+        inner.stream.clear();
+    }
+
+    /// One probe of the stream finished: answered after `rtt_ms`, or (`None`) not answered (T239).
+    pub fn record_stream(&self, rtt_ms: Option<u32>) {
+        self.lock().stream.record(rtt_ms);
     }
 
     /// The connection ended.
@@ -99,7 +143,10 @@ impl Telemetry {
 
     /// The session's counters, or `None` when nothing is connected.
     pub fn stats(&self, now: Instant) -> Option<StatsSummary> {
-        self.lock().stats.summary(now)
+        let inner = self.lock();
+        let mut summary = inner.stats.summary(now)?;
+        summary.stream = inner.stream.summary();
+        Some(summary)
     }
 }
 
@@ -213,5 +260,85 @@ mod tests {
         .join();
         t.publish_paths(1, snapshot(7));
         assert_eq!(carrying(&t), Some(7));
+    }
+
+    // ------------------------------------------------------------ T221: the tunnel's own readings
+
+    #[test]
+    fn a_carrying_network_with_no_measurement_of_its_own_shows_what_the_live_checks_saw() {
+        let t = Telemetry::new();
+        t.publish_paths(1, snapshot(7));
+        assert!(!t.paths().unwrap().paths[0].measured, "nothing seen yet");
+        for ms in [40, 44, 42] {
+            t.record_tunnel(Some(Duration::from_millis(ms)));
+        }
+        let view = &t.paths().unwrap().paths[0];
+        assert!(view.measured);
+        assert_eq!(view.rtt, Some(Duration::from_millis(42)));
+        assert_eq!(view.loss, Some(0.0));
+        assert_eq!(view.trace_ms.len(), 3);
+        assert!(view.band.is_some() && view.jitter.is_some());
+    }
+
+    #[test]
+    fn a_lost_check_is_loss_and_a_gap_in_the_trace() {
+        let t = Telemetry::new();
+        t.publish_paths(1, snapshot(7));
+        t.record_tunnel(Some(Duration::from_millis(50)));
+        t.record_tunnel(None);
+        let view = &t.paths().unwrap().paths[0];
+        assert_eq!(view.loss, Some(0.5));
+        assert_eq!(view.trace_ms, vec![Some(50.0), None]);
+    }
+
+    #[test]
+    fn a_network_that_was_measured_on_its_own_keeps_its_own_figures() {
+        let t = Telemetry::new();
+        let mut own = snapshot(7);
+        own.paths[0].measured = true;
+        own.paths[0].rtt = Some(Duration::from_millis(9));
+        t.publish_paths(1, own);
+        t.record_tunnel(Some(Duration::from_millis(300)));
+        assert_eq!(
+            t.paths().unwrap().paths[0].rtt,
+            Some(Duration::from_millis(9))
+        );
+    }
+
+    #[test]
+    fn a_new_connection_starts_with_no_readings() {
+        let t = Telemetry::new();
+        t.publish_paths(1, snapshot(7));
+        t.record_tunnel(Some(Duration::from_millis(40)));
+        t.begin_session(Instant::now());
+        assert!(!t.paths().unwrap().paths[0].measured);
+    }
+
+    #[test]
+    fn the_stream_reading_joins_the_session_counters_and_a_new_session_starts_it_over() {
+        let t = Telemetry::new();
+        let now = Instant::now();
+        assert_eq!(t.stats(now), None, "nothing is connected");
+        t.begin_session(now);
+        for _ in 0..9 {
+            t.record_stream(Some(60));
+        }
+        assert_eq!(
+            t.stats(now).unwrap().stream,
+            None,
+            "nine probes are not yet a reading"
+        );
+        t.record_stream(None);
+        let stream = t.stats(now).unwrap().stream.expect("ten probes are");
+        assert_eq!(
+            (stream.samples, stream.loss_permille, stream.rtt_ms),
+            (10, 100, 60)
+        );
+        t.begin_session(now);
+        assert_eq!(
+            t.stats(now).unwrap().stream,
+            None,
+            "a new connection starts from nothing"
+        );
     }
 }

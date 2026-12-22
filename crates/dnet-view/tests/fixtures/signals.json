@@ -1,0 +1,56 @@
+{
+  "signals": [
+    {
+      "count": 3,
+      "facts": [
+        {
+          "label": "Router's address",
+          "value": "192.168.1.1"
+        },
+        {
+          "label": "Now claimed by",
+          "value": "aa:bb:cc:00:00:99"
+        }
+      ],
+      "firstAtUnixMs": 1730000000000,
+      "id": 4,
+      "kind": "GatewayImpersonation",
+      "lastAtUnixMs": 1730000030000,
+      "level": "Critical",
+      "title": "Another device is answering for your router"
+    },
+    {
+      "count": 1,
+      "facts": [
+        {
+          "label": "From",
+          "value": "192.168.1.77"
+        }
+      ],
+      "firstAtUnixMs": 1729999000000,
+      "id": 2,
+      "kind": "InboundProbe",
+      "lastAtUnixMs": 1729999000000,
+      "level": "Notice",
+      "title": "A device on this network tried several ports on this computer"
+    }
+  ],
+  "supported": true,
+  "watchers": [
+    {
+      "note": "",
+      "state": "Running",
+      "watcher": "Router"
+    },
+    {
+      "note": "",
+      "state": "Running",
+      "watcher": "Dhcp"
+    },
+    {
+      "note": "the firewall would not report attempts at closed ports: most of a scan will go unseen",
+      "state": "Degraded",
+      "watcher": "Probes"
+    }
+  ]
+}

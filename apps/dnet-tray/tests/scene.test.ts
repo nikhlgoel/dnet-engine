@@ -125,3 +125,52 @@ describe('easeHover: the hover is a soft lift of the figure itself, not an outli
     }
   });
 });
+
+describe('the figure follows the line it is carrying (live data)', () => {
+  it('turns quicker on a quick line and slower on a slow one, and is unchanged where nothing was measured', async () => {
+    const { speedFactor } = await import('../src/lib/scene');
+    expect(speedFactor(null)).toBe(1);
+    expect(speedFactor(20)).toBeGreaterThan(speedFactor(120));
+    expect(speedFactor(120)).toBeGreaterThan(speedFactor(400));
+    for (const rtt of [0, 1, 50, 5000, Number.POSITIVE_INFINITY, Number.NaN]) {
+      const f = speedFactor(rtt);
+      expect(f).toBeGreaterThanOrEqual(0.6);
+      expect(f).toBeLessThanOrEqual(1.15);
+    }
+  });
+
+  it('dims a share of the dots equal to the loss, never more than half, and none for no loss or no reading', async () => {
+    const { dropFraction } = await import('../src/lib/scene');
+    expect(dropFraction(null)).toBe(0);
+    expect(dropFraction(0)).toBe(0);
+    expect(dropFraction(0.02)).toBeCloseTo(0.08);
+    expect(dropFraction(0.9)).toBe(0.5);
+    expect(dropFraction(Number.NaN)).toBe(0);
+    expect(dropFraction(-1)).toBe(0);
+  });
+
+  it('wavers in proportion to the jitter, and is steady with none', async () => {
+    const { shimmer } = await import('../src/lib/scene');
+    expect(shimmer(null)).toBe(0);
+    expect(shimmer(0)).toBe(0);
+    expect(shimmer(8)).toBeLessThan(shimmer(30));
+    expect(shimmer(10_000)).toBe(0.5);
+  });
+
+  it('is told nothing unless the service is connected and measured the carrying network', async () => {
+    const { liveFrom } = await import('../src/lib/describe');
+    const { createMockBridge } = await import('../src/lib/mock');
+    const bridge = createMockBridge({ initial: { state: 'ok' } });
+    const snap = await new Promise<import('../src/lib/model').Snapshot>((resolve) => {
+      const stop = bridge.subscribe((s) => {
+        resolve(s);
+        stop();
+      }, () => undefined);
+    });
+    const live = liveFrom(snap);
+    expect(live).not.toBeNull();
+    expect(live?.asOfMs).toBe(snap.paths.asOfMs);
+    expect(liveFrom({ ...snap, status: 'Disconnected' })).toBeNull();
+    expect(liveFrom({ ...snap, paths: { ...snap.paths, paths: snap.paths.paths.map((p) => ({ ...p, measured: false })) } })).toBeNull();
+  });
+});

@@ -5,6 +5,8 @@
 
 pub mod adapter;
 pub mod cost;
+pub mod dhcp;
+pub mod drop_events;
 pub mod echo;
 pub mod error;
 pub mod flow_end;
@@ -12,6 +14,7 @@ pub mod flow_end;
 pub mod guard_engine;
 pub mod guard_wfp;
 pub mod host_route;
+pub mod neighbor;
 pub mod notify;
 pub mod paths;
 pub mod probe;

@@ -136,10 +136,22 @@ impl NetworkWatch for WindowsWatch {
         choose_carrying(routed, known)
     }
 
-    /// The Wi-Fi network each wireless adapter is on, when the system will say (T144). A read-only
-    /// local query that takes milliseconds; when it cannot be answered there are simply no names.
+    /// What each network is called: the Wi-Fi name of a wireless adapter when the system will say (T144), and for any other the
+    /// name Windows gives the adapter ("Ethernet 2"), so a cable is not shown as an adapter number. Read-only local queries that
+    /// take milliseconds; when one cannot be answered its names are simply missing.
     fn names(&mut self) -> std::collections::HashMap<InterfaceId, String> {
-        dnet_netstate::wifi::connected_networks()
+        let mut names = dnet_netstate::paths::read()
+            .map(|(interfaces, _)| {
+                interfaces
+                    .into_iter()
+                    .filter(|i| i.hardware && i.up && !i.name.trim().is_empty())
+                    .map(|i| (InterfaceId::new(i.luid), i.name))
+                    .collect::<std::collections::HashMap<_, _>>()
+            })
+            .unwrap_or_default();
+        // A Wi-Fi name is the better name for a wireless adapter.
+        names.extend(dnet_netstate::wifi::connected_networks());
+        names
     }
 
     fn carrier(&self) -> Carrier {

@@ -29,7 +29,7 @@ use std::time::Duration;
 use dnet_core::failure::Reach;
 use dnet_core::health::ProbeOutcome as EndpointProbeOutcome;
 use dnet_core::origin::Origin;
-use dnet_core::probe::{judge, ProfileProbe, Verdict, USABLE_MIN_BYTES};
+use dnet_core::probe::{judge, ProfileProbe, Unusable, Verdict, USABLE_MIN_BYTES};
 use dnet_core::reprobe::LiveCheck;
 use dnet_probe::measure::{measure_direct, MeasureConfig};
 use tokio::net::TcpStream;
@@ -93,7 +93,13 @@ impl LiveChecker {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
     }
 
+    #[cfg(test)]
     pub async fn check(&self, origin: &Origin, now: std::time::Instant) -> LiveCheck {
+        self.check_measured(origin, now).await.result
+    }
+
+    /// The check, with what it saw of the tunnel's round trip (T221).
+    pub async fn check_measured(&self, origin: &Origin, now: std::time::Instant) -> Checked {
         let due = match *self
             .last_deep
             .lock()
@@ -102,29 +108,64 @@ impl LiveChecker {
             None => true,
             Some(then) => now.saturating_duration_since(then) >= self.deep_every,
         };
-        if !due && light_check(origin).await {
-            return LiveCheck::Passed;
+        let mut sample = Sample::Unmeasured;
+        if !due {
+            match light_check(origin).await {
+                Some(rtt) => {
+                    return Checked {
+                        result: LiveCheck::Passed,
+                        sample: Sample::Answered(rtt),
+                    }
+                }
+                // The sliver came up short: that is a check with no answer, whatever the full check says next.
+                None => sample = Sample::Lost,
+            }
         }
         // Due, or the sliver came up short: the full measurement decides.
         let result = live_check(origin).await;
         if result == LiveCheck::Passed {
             self.proved(now);
+        } else {
+            sample = Sample::Lost;
         }
-        result
+        Checked { result, sample }
     }
 }
 
-/// Whether a sliver comes back through the tunnel.
-async fn light_check(origin: &Origin) -> bool {
+/// What one check saw of the tunnel's round trip.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Sample {
+    /// A sliver came back after this long.
+    Answered(Duration),
+    /// The sliver or the full check got no answer.
+    Lost,
+    /// A full check passed: it moves too much data to say what one round trip takes.
+    Unmeasured,
+}
+
+/// A live check's verdict and what it saw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Checked {
+    pub result: LiveCheck,
+    pub sample: Sample,
+}
+
+/// How long a sliver may take to connect and to come back before the check counts it as no answer. A tunnel that is
+/// busy with a download answers late, not never; this is long enough for that.
+const LIGHT_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
+const LIGHT_TRANSFER_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// How long a sliver took to come back through the tunnel, or `None` if it did not.
+async fn light_check(origin: &Origin) -> Option<Duration> {
     let config = MeasureConfig {
-        connect_timeout: Duration::from_secs(4),
-        transfer_timeout: Duration::from_secs(3),
+        connect_timeout: LIGHT_CONNECT_TIMEOUT,
+        transfer_timeout: LIGHT_TRANSFER_TIMEOUT,
         bytes: LIGHT_BYTES,
     };
-    matches!(
-        measure_direct(origin, &config).await.probe,
-        ProfileProbe::Transferred { bytes, .. } if bytes >= LIGHT_BYTES
-    )
+    match measure_direct(origin, &config).await.probe {
+        ProfileProbe::Transferred { bytes, elapsed } if bytes >= LIGHT_BYTES => Some(elapsed),
+        _ => None,
+    }
 }
 
 /// How long the connection of an endpoint probe may take.
@@ -157,8 +198,20 @@ pub async fn reach_host(ip: Ipv4Addr, ports: &[u16], timeout: Duration) -> Reach
 /// profile. A tunnel that moves too little, too slowly or nothing has failed the check.
 pub async fn live_check(origin: &Origin) -> LiveCheck {
     let seen = measure_direct(origin, &live_check_config()).await;
-    match judge(seen.probe) {
+    check_of(judge(seen.probe))
+}
+
+/// What a judgement of one transfer means for the tunnel: usable passes, and so does a tunnel that only moved the data
+/// slowly. Data came back, so it is alive, a poor line or a busy one. It is not blocked, and stopping it for a slower
+/// method would only make it worse. How slow it is shows in the window; the race that chose the method, and the next
+/// one, judge speed.
+fn check_of(verdict: Verdict) -> LiveCheck {
+    match verdict {
         Verdict::Usable { .. } => LiveCheck::Passed,
+        Verdict::Unusable(Unusable::TooSlow) => {
+            tracing::debug!("live check slow, but data came back");
+            LiveCheck::Passed
+        }
         Verdict::Unusable(reason) => {
             tracing::debug!(?reason, "live check failed");
             LiveCheck::Failed
@@ -263,6 +316,20 @@ mod tests {
     #[tokio::test]
     async fn silence_is_unknown_never_unreachable() {
         let silent = Ipv4Addr::new(192, 0, 2, 1);
+        // The premise is that nothing answers for documentation space. A computer with a tunnel up (this product's own, a VPN)
+        // routes every address into a stand-in that accepts any connection, and the premise is false there: say so and stop,
+        // instead of failing a test that is about something else.
+        let premise = tokio::time::timeout(
+            Duration::from_millis(200),
+            TcpStream::connect((silent, 443)),
+        )
+        .await;
+        if matches!(premise, Ok(Ok(_))) {
+            eprintln!(
+                "skipped: a catch-all tunnel on this computer answers for documentation addresses"
+            );
+            return;
+        }
         assert_eq!(
             reach_host(silent, &[443, 8443], Duration::from_millis(200)).await,
             Reach::Unknown
@@ -625,5 +692,65 @@ mod tests {
             LiveCheck::Passed
         );
         assert!(origin.served.load(Ordering::SeqCst) >= live_check_config().bytes);
+    }
+
+    // ------------------------------------------------------------ T221
+
+    /// A tunnel that moves the data too slowly is alive; only one that moves nothing, or too little, has failed.
+    #[test]
+    fn a_slow_tunnel_is_not_a_blocked_one() {
+        assert_eq!(
+            check_of(Verdict::Unusable(Unusable::TooSlow)),
+            LiveCheck::Passed
+        );
+        for dead in [
+            Unusable::HandshakeFailed,
+            Unusable::NoTraffic,
+            Unusable::TooLittleData,
+            Unusable::InvalidMeasurement,
+        ] {
+            assert_eq!(
+                check_of(Verdict::Unusable(dead)),
+                LiveCheck::Failed,
+                "{dead:?}"
+            );
+        }
+        assert_eq!(
+            check_of(Verdict::Usable { bits_per_sec: 1 }),
+            LiveCheck::Passed
+        );
+    }
+
+    /// The check says what the sliver took, so the window can show a real round trip; a sliver with no answer is a loss.
+    #[tokio::test]
+    async fn a_sliver_reports_its_round_trip_and_a_miss_reports_a_loss() {
+        let origin = counting_origin().await;
+        let checker = LiveChecker::new(Duration::from_secs(300));
+        let start = std::time::Instant::now();
+        checker.proved(start);
+        let seen = checker
+            .check_measured(&origin.origin, start + Duration::from_secs(5))
+            .await;
+        assert_eq!(seen.result, LiveCheck::Passed);
+        assert!(matches!(seen.sample, Sample::Answered(d) if d < Duration::from_secs(4)));
+
+        origin.mode.store(SLAM, Ordering::SeqCst);
+        let seen = checker
+            .check_measured(&origin.origin, start + Duration::from_secs(10))
+            .await;
+        assert_eq!(seen.result, LiveCheck::Failed);
+        assert_eq!(seen.sample, Sample::Lost);
+    }
+
+    /// A full check moves too much to say what one round trip takes: it adds no reading, unless it passed after a miss.
+    #[tokio::test]
+    async fn a_full_check_adds_no_round_trip_reading() {
+        let origin = counting_origin().await;
+        let checker = LiveChecker::new(Duration::from_secs(300));
+        let seen = checker
+            .check_measured(&origin.origin, std::time::Instant::now())
+            .await;
+        assert_eq!(seen.result, LiveCheck::Passed);
+        assert_eq!(seen.sample, Sample::Unmeasured);
     }
 }

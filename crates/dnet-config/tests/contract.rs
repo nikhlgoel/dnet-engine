@@ -380,14 +380,187 @@ fn no_non_bypassed_dns_query_reaches_the_local_network() {
         );
         match kind {
             ProfileKind::AmneziaWg => assert_eq!(rest.server.as_deref(), Some("tunnel-dns")),
-            _ => assert_eq!(rest.action, "reject"),
+            // "There is no such record", at once (T218): a refusal makes Windows retry and wait 11 seconds.
+            _ => {
+                assert_eq!(rest.action, "predefined");
+                assert_eq!(rest.rcode, Some("NOERROR"));
+            }
         }
-        // Only bypassed names (explicit domain rules) may use the local resolver.
+        // Only bypassed names (explicit domain rules) may use the local resolver, and the one other kind of rule that
+        // may stand ahead of the stand-in answer is the real-address pair (T218): an exact list of names, asked
+        // through the tunnel, never the local network. AmneziaWG carries addresses and has neither.
         for rule in &dns.rules[..n - 2] {
-            assert!(!rule.domain.is_empty() || !rule.domain_suffix.is_empty());
-            assert_eq!(rule.server.as_deref(), Some("local"));
+            assert!(
+                !rule.domain.is_empty()
+                    || !rule.domain_suffix.is_empty()
+                    || !rule.domain_regex.is_empty()
+            );
+            let real_address_a = rule.server.as_deref() == Some("real-address-dns");
+            let real_address_aaaa = rule.server.is_none()
+                && rule.action == "predefined"
+                && rule.rcode == Some("NOERROR")
+                && rule.query_type == ["AAAA"]
+                && !rule.domain_regex.is_empty();
+            if real_address_a || real_address_aaaa {
+                assert_ne!(
+                    kind,
+                    ProfileKind::AmneziaWg,
+                    "AmneziaWG has no real-address rules"
+                );
+                // Exactly the built-in lists, nothing the person typed and nothing else.
+                assert!(rule.domain.is_empty());
+                assert_eq!(
+                    rule.domain_suffix,
+                    dnet_core::real_address::REAL_ADDRESS_SUFFIXES
+                );
+                assert_eq!(
+                    rule.domain_regex,
+                    [dnet_core::real_address::STUN_TURN_LABEL_REGEX]
+                );
+                if real_address_a {
+                    assert_eq!(rule.query_type, ["A"]);
+                    assert_eq!(rule.action, "route");
+                }
+            } else {
+                assert!(!rule.domain.is_empty() || !rule.domain_suffix.is_empty());
+                assert_eq!(rule.server.as_deref(), Some("local"));
+            }
         }
     }
+}
+
+/// T218: for the two methods that carry connections as streams, the names a peer-to-peer program asks for are
+/// answered with their real address through the tunnel, the `AAAA` question is refused, and neither rule can
+/// outrank a rule the person made.
+#[test]
+fn t218_real_address_names_are_asked_through_the_tunnel_for_both_stream_methods() {
+    for kind in [ProfileKind::Hysteria2, ProfileKind::VlessReality] {
+        let config = generate(&profile(kind));
+        let value: serde_json::Value = serde_json::from_str(&to_json(&config)).unwrap();
+        let servers = value["dns"]["servers"].as_array().unwrap();
+        let server = servers
+            .iter()
+            .find(|s| s["tag"] == "real-address-dns")
+            .unwrap_or_else(|| panic!("{kind:?}: no real-address resolver"));
+        assert_eq!(server["type"], "udp", "{kind:?}");
+        assert_eq!(
+            server["server"], "1.1.1.1",
+            "{kind:?}: reached by address, not by name"
+        );
+        assert_eq!(server["server_port"], 53, "{kind:?}");
+        assert_eq!(
+            server["detour"], "proxy",
+            "{kind:?}: asked through the carrier, never locally"
+        );
+
+        let rules = value["dns"]["rules"].as_array().unwrap();
+        let a = rules
+            .iter()
+            .position(|r| r["server"] == "real-address-dns")
+            .expect("A rule");
+        let fake = rules.iter().position(|r| r["server"] == "fakeip").unwrap();
+        assert!(a < fake, "{kind:?}: before the stand-in answer");
+        assert_eq!(rules[a]["query_type"], serde_json::json!(["A"]));
+        assert_eq!(rules[a + 1]["query_type"], serde_json::json!(["AAAA"]));
+        // `AAAA` is answered "there is none" at once: a refusal would make Windows wait 11 seconds (T218).
+        assert_eq!(rules[a + 1]["action"], "predefined");
+        assert_eq!(rules[a + 1]["rcode"], "NOERROR");
+        let suffixes: Vec<&str> = rules[a]["domain_suffix"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d.as_str().unwrap())
+            .collect();
+        assert_eq!(suffixes, dnet_core::real_address::REAL_ADDRESS_SUFFIXES);
+        assert_eq!(
+            rules[a]["domain_regex"],
+            serde_json::json!([dnet_core::real_address::STUN_TURN_LABEL_REGEX])
+        );
+        assert!(
+            rules[a].get("domain").is_none(),
+            "no exact names: the label rule and the listed domains are the whole rule"
+        );
+        assert_eq!(rules[a + 1]["domain_suffix"], rules[a]["domain_suffix"]);
+        assert_eq!(rules[a + 1]["domain_regex"], rules[a]["domain_regex"]);
+    }
+}
+
+/// T218, measured: a DNS rule that REFUSES a lookup makes Windows retry until it gives up 11 seconds later, and "no such
+/// name" sends it to other adapters' name servers, which the tunnel blocks (12 seconds). A program that asks for an IPv6 or
+/// text record, or for a blocked name, then freezes for that long (Parsec "not responding"). So no DNS rule of any profile
+/// refuses; each says "there is no such record" at once.
+#[test]
+fn t218_no_dns_rule_refuses_or_says_no_such_name() {
+    for kind in [
+        ProfileKind::AmneziaWg,
+        ProfileKind::Hysteria2,
+        ProfileKind::VlessReality,
+    ] {
+        let value: serde_json::Value =
+            serde_json::from_str(&to_json(&generate(&profile(kind)))).unwrap();
+        for rule in value["dns"]["rules"].as_array().unwrap() {
+            assert_ne!(rule["action"], "reject", "{kind:?}: {rule}");
+            if rule["action"] == "predefined" {
+                assert_eq!(rule["rcode"], "NOERROR", "{kind:?}: {rule}");
+                assert!(rule.get("server").is_none(), "{kind:?}: {rule}");
+            }
+        }
+    }
+}
+
+#[test]
+fn t218_amneziawg_has_no_real_address_rules() {
+    let config = generate(&profile(ProfileKind::AmneziaWg));
+    let value: serde_json::Value = serde_json::from_str(&to_json(&config)).unwrap();
+    assert!(value["dns"]["servers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|s| s["tag"] != "real-address-dns"));
+    assert!(value["dns"]["rules"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|r| r["server"] != "real-address-dns"));
+}
+
+/// A name the person bypassed stays answered locally, as before: the real-address rule sits behind the person's.
+#[test]
+fn t218_a_rule_the_person_made_for_a_listed_name_still_wins() {
+    use dnet_core::rule::{RoutingRule, RuleAction};
+    let listed = "stun.parsec.app";
+    let mut rules = builtin_rules(Some(&endpoint()));
+    rules.push(
+        RoutingRule::user(
+            RuleMatcher::Domain(listed.to_owned()),
+            RuleAction::Bypass,
+            500,
+        )
+        .unwrap(),
+    );
+    let addr = endpoint();
+    let bypass = ActiveEndpointBypass::new(&addr);
+    let hy2 = hysteria2_transport(Hysteria2Obfs::Salamander);
+    let config = generate_primary_core_config(PrimaryCoreInput {
+        active_profile: &profile(ProfileKind::Hysteria2),
+        endpoint_bypass: &bypass,
+        rules: &rules,
+        amneziawg_adapter: None,
+        primary_transport: Some(PrimaryTransport::Hysteria2(&hy2)),
+        fakeip: dnet_config::primary::FakeIpHalf::Low,
+    })
+    .unwrap();
+    let value: serde_json::Value = serde_json::from_str(&to_json(&config)).unwrap();
+    let rules = value["dns"]["rules"].as_array().unwrap();
+    let mine = rules
+        .iter()
+        .position(|r| r["domain"] == serde_json::json!([listed]) && r["server"] == "local")
+        .expect("the person's bypass");
+    let real = rules
+        .iter()
+        .position(|r| r["server"] == "real-address-dns")
+        .unwrap();
+    assert!(mine < real);
 }
 
 fn generate_with_rules(rules: &[dnet_core::rule::RoutingRule]) -> dnet_config::PrimaryCoreConfig {
@@ -430,7 +603,14 @@ fn cfg_13_encrypted_resolvers_are_refused_in_routing_and_in_dns() {
             .iter()
             .position(|r| r.domain_suffix == [*suffix])
             .unwrap_or_else(|| panic!("no DNS rule for {suffix}"));
-        assert_eq!(config.dns.rules[position].action, "reject", "{suffix}");
+        // "There is no such record", given at once: a refusal would make Windows retry and wait 11 seconds, and "no such
+        // name" would send it to the other adapters' name servers, which the tunnel blocks (T218).
+        assert_eq!(config.dns.rules[position].action, "predefined", "{suffix}");
+        assert_eq!(
+            config.dns.rules[position].rcode,
+            Some("NOERROR"),
+            "{suffix}"
+        );
         assert_eq!(config.dns.rules[position].server, None, "{suffix}");
         assert!(
             position < n - 2,

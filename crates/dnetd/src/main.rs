@@ -24,6 +24,8 @@
 // will use them too. Their unit tests run on every platform.
 // What a person can safely hand over to explain a failure (T112); reached through the service.
 #[cfg_attr(not(windows), allow(dead_code))]
+mod app_watch;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod approval;
 // What the Registry is told about each part (T170 step 2). Built and tested; the service does not call it
 // yet (the next step wires it to GetComponents), so it is unused on every platform until then.
@@ -79,18 +81,25 @@ mod feed_trial;
 // Asks the network whether a captive portal is in the way (T077); used by the real effects.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod listener;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod logfile;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod portal_probe;
 #[cfg_attr(not(windows), allow(dead_code))]
+mod portal_recheck;
+mod probe_signal;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod recovery;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod resume;
+mod router_watch;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod service_impl;
 #[cfg(test)]
 mod session_e2e;
 mod session_switch;
+mod signal_hub;
+mod stream_probe;
 // Brings one tunnel up and down; used by the real effects (T126).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod tunnel;
@@ -170,6 +179,7 @@ fn run_console() -> anyhow::Result<()> {
     // The orchestrator spawns its tasks when the service is built, so a runtime must be current.
     let _entered = runtime.enter();
     let service = build_service();
+    let quit = service.stop_signal();
     runtime.block_on(async {
         tokio::select! {
             result = dnet_ipc::server::run_control_listener(listening(&service)) => {
@@ -180,10 +190,14 @@ fn run_console() -> anyhow::Result<()> {
             _ = tokio::signal::ctrl_c() => {
                 tracing::info!("shutdown requested (Ctrl-C)");
             }
+            _ = quit.notified() => {
+                tracing::info!("stop requested by the person (quit completely)");
+            }
         }
         // The orchestrator in use now, not the one the service started with: a configuration change
         // replaces it, and stopping the retired one would leave the live tunnel up.
         shutdown_orchestrator(service.orchestrator_handle()).await;
+        service.finish_quit();
     });
     Ok(())
 }
@@ -226,6 +240,14 @@ pub(crate) fn build_service() -> std::sync::Arc<service_impl::DnetService> {
     let service = std::sync::Arc::new(service);
     // Record what each part of the connection is doing, once a second, so the parts' ages are true (T170).
     service.keep_components_current();
+    // And watch for something else answering for the router: a notice for the person, never a change to the connection (T224).
+    service.keep_watching_the_router();
+    // And for a device trying this computer's ports: what the firewall refused becomes a notice (T226).
+    service.keep_watching_for_probes();
+    // A failure for want of a sign-in is tried again as soon as the network stops wanting one (T229).
+    service.keep_watching_for_the_sign_in();
+    // And for the window being ended from outside (Task Manager's End task): that is a quit, not a program left running (T240).
+    service.keep_watching_the_app();
     // And keep trying while it is left on and down (T148): on a timer, and sooner when the network
     // changes. The change registration lives as long as the retries do.
     match dnet_netstate::notify::ChangeSource::start() {

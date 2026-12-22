@@ -122,63 +122,56 @@ pub fn core_description(core: &CoreBinding) -> &'static str {
 }
 
 /// Explain a cause. Every cause has its own title, detail and action.
+///
+/// Written for a person with no technical background (design-system §14): what happened in everyday words, what it means
+/// right now, and one thing to try. No jargon where a plain word does ("server", not "endpoint"), and nothing claimed
+/// about the person's internet that the service does not know.
 pub fn explain(cause: &FailureCause) -> Explanation {
     let (title, detail, action) = match cause {
         FailureCause::NoEndpointReachable => (
-            "No exit endpoint is reachable",
-            "None of your endpoints answered a direct connection test, so there is nowhere to \
-             send your traffic. Nothing is being tunnelled."
+            "Can't reach your server",
+            "DNet Engine couldn't connect to any of your servers from this network, so nothing is going through it right now."
                 .to_string(),
-            "Check that the endpoint server is running and that this network allows \
-             connections to it, or add another endpoint.",
+            "Check that your server is switched on, or try another network, such as mobile data. If you have a second server, add it under Servers.",
         ),
         FailureCause::AllProfilesBlocked => (
-            "This network is blocking every connection method",
-            "Your endpoint answers, but this network is blocking every connection method, so \
-             none of them can carry traffic. Nothing is being tunnelled."
+            "This network is blocking DNet Engine",
+            "Your server is there, but this network is blocking every way DNet Engine has of talking to it, so nothing can go through."
                 .to_string(),
-            "Try a different network, such as mobile data, or check for a profile update \
-             that adds a method this network does not recognise.",
+            "Try another network, such as mobile data, or look for an update that adds a new way to connect.",
         ),
         FailureCause::CaptivePortalUnsatisfied => (
-            "Sign-in is required on this network",
-            "The network is holding all traffic until you sign in, which also stops the tunnel \
-             from connecting."
+            "Sign in to this network first",
+            "This network is holding all traffic until you sign in on its web page, which also stops DNet Engine from connecting."
                 .to_string(),
-            "Open a browser, complete the network's sign-in page, then connect again.",
+            "Open a browser, finish the network's sign-in page, then turn DNet Engine on again.",
         ),
         FailureCause::InsufficientPrivilege => (
-            "DNet Engine needs administrator rights",
-            "The background service is not running with the privileges it needs to change \
-             network settings, so it will not start a connection."
+            "DNet Engine needs administrator permission",
+            "The background service doesn't have the permission it needs to change network settings, so it won't start a connection."
                 .to_string(),
-            "Restart the DNet Engine service as an administrator, or reinstall it, and try again.",
+            "Restart the DNet Engine service as an administrator, or reinstall DNet Engine, then try again.",
         ),
         FailureCause::CoreFailedPersistently { core } => {
             let name = core_description(core);
             (
-                "A connection component keeps failing",
+                "Part of DNet Engine keeps stopping",
                 format!(
-                    "{name} stopped repeatedly, and DNet Engine has stopped restarting it to \
-                     avoid a restart loop."
+                    "{name} stopped several times in a row, so DNet Engine has stopped restarting it to avoid a loop."
                 ),
-                "Open the diagnostics to read the component's last messages, then restart the \
-                 service. If it keeps failing, report the problem.",
+                "Open Activity to read what it said, then restart the service. If it keeps happening, report the problem.",
             )
         }
         FailureCause::NoUsablePath => (
-            "No network connection DNet Engine can use",
-            "None of this computer's network connections has a route to the internet that DNet Engine can use. It \
-             needs an IPv4 route; a network that gives only IPv6 is not supported yet, and a connection that is \
-             down has none."
+            "No internet connection DNet Engine can use",
+            "None of this computer's connections to the internet can be used. DNet Engine needs one that gives an IPv4 address; connections that give only IPv6 aren't supported yet, and one that is down has none."
                 .to_string(),
-            "Connect to Wi-Fi or mobile data that gives IPv4 access, or ask the network's owner whether it \
-             does, then try again.",
+            "Connect to Wi-Fi or mobile data, then try again. If you are already connected, ask whoever runs the network whether it gives IPv4.",
         ),
         FailureCause::ConfigurationInvalid { detail } => (
-            "The configuration cannot be used",
+            "A setting can't be used",
             detail.clone(),
-            "Fix the problem described above; if you have no server yet, add one. Then try again.",
+            "Fix the setting described above. If you have no server yet, add one under Servers, then try again.",
         ),
     };
     Explanation {
@@ -466,6 +459,6 @@ mod tests {
         let endpoint = explain(&FailureCause::NoEndpointReachable);
         assert!(portal.action.to_lowercase().contains("browser"));
         assert!(blocked.detail.to_lowercase().contains("block"));
-        assert!(endpoint.detail.to_lowercase().contains("endpoint"));
+        assert!(endpoint.detail.to_lowercase().contains("server"));
     }
 }

@@ -15,6 +15,12 @@ InstallerSwitches:
   SilentWithProgress: /P
 UpgradeBehavior: install
 ElevationRequirement: elevatesSelf
+# What the installer writes under "Add or remove programs", so that `winget upgrade` and `winget uninstall` know this install.
+ProductCode: DNet Engine
+AppsAndFeaturesEntries:
+  - DisplayName: DNet Engine
+    Publisher: DNet Engine contributors
+    ProductCode: DNet Engine
 Installers:
   - Architecture: x64
     InstallerUrl: ${INSTALLER_URL}

@@ -2,10 +2,10 @@
   "activeEndpoint": null,
   "activeProfile": null,
   "failure": {
-    "action": "Try a different network, such as mobile data, or check for a profile update that adds a method this network does not recognise.",
+    "action": "Try another network, such as mobile data, or look for an update that adds a new way to connect.",
     "cause": "AllProfilesBlocked",
-    "detail": "Your endpoint answers, but this network is blocking every connection method, so none of them can carry traffic. Nothing is being tunnelled.",
-    "title": "This network is blocking every connection method"
+    "detail": "Your server is there, but this network is blocking every way DNet Engine has of talking to it, so nothing can go through.",
+    "title": "This network is blocking DNet Engine"
   },
   "lastBecause": null,
   "paths": {

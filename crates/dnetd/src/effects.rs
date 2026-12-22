@@ -216,7 +216,7 @@ impl TunnelHost for WindowsHost {
                 Some(_) => None,
                 None => Some("started".into()),
             },
-            ready_port: plan.session.as_ref().map(|s| s.control.port),
+            ready_port: plan.control_port(),
             ready_timeout: PRIMARY_READY_TIMEOUT,
         };
         let amneziawg = CoreCommand {
@@ -304,6 +304,86 @@ fn resolver_flush_program(system_root: Option<OsString>) -> PathBuf {
     root.join("System32").join("ipconfig.exe")
 }
 
+/// The program that edits the firewall's rules, by absolute path, for the same reason as the resolver flush above.
+fn firewall_program(system_root: Option<OsString>) -> PathBuf {
+    let root = system_root
+        .filter(|root| !root.is_empty())
+        .map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    root.join("System32").join("netsh.exe")
+}
+
+/// The arguments that delete every firewall rule made for one program. The tunnel library adds an allow rule named for the
+/// transport program's path the first time it runs (T218: it was still there after a full quit); matching by program path
+/// removes that and nothing else.
+fn delete_program_rules_args(program: &Path) -> Vec<String> {
+    vec![
+        "advfirewall".to_owned(),
+        "firewall".to_owned(),
+        "delete".to_owned(),
+        "rule".to_owned(),
+        "name=all".to_owned(),
+        format!("program={}", program.display()),
+    ]
+}
+
+/// What removing the transport program's firewall rule came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportRule {
+    Removed,
+    NoneThere,
+    /// Anything else: a refusal, a stopped firewall service, a program that would not start or did not finish in time.
+    Failed(String),
+}
+
+/// How long the firewall edit may take. It is instant on a healthy machine; a stuck firewall service must not hold up the
+/// service's stop (which runs this at the end of a quit and has a deadline of its own).
+const FIREWALL_EDIT_TIMEOUT: Duration = Duration::from_secs(5);
+
+/// What `netsh` said, as a result. Exit code 0: a rule was removed. 1: it found none that match, which is the normal answer
+/// when there was nothing to remove. Anything else (access denied, the firewall service stopped) is a failure, said as such
+/// and not read as "nothing there".
+fn transport_rule_outcome(code: Option<i32>) -> TransportRule {
+    match code {
+        Some(0) => TransportRule::Removed,
+        Some(1) => TransportRule::NoneThere,
+        Some(other) => TransportRule::Failed(format!("netsh exited with code {other}")),
+        None => TransportRule::Failed("netsh was ended before it finished".to_owned()),
+    }
+}
+
+/// Remove the Windows Firewall rule the tunnel library keeps for the transport program. Used by the uninstall and at the
+/// end of a full quit, so that nothing of the program is left in the firewall; the library makes the rule again the next
+/// time the program runs, so removing it costs nothing. `netsh` is run by absolute path (this runs as SYSTEM) and is given
+/// [`FIREWALL_EDIT_TIMEOUT`], after which it is ended.
+pub fn remove_transport_firewall_rule(program: &Path) -> TransportRule {
+    use std::os::windows::process::CommandExt;
+    let netsh = firewall_program(std::env::var_os("SystemRoot"));
+    let mut child = match std::process::Command::new(netsh)
+        .args(delete_program_rules_args(program))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) => return TransportRule::Failed(format!("{:?}", error.kind())),
+    };
+    let deadline = std::time::Instant::now() + FIREWALL_EDIT_TIMEOUT;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => return transport_rule_outcome(status.code()),
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return TransportRule::Failed("netsh took too long".to_owned());
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+            Err(error) => return TransportRule::Failed(format!("{:?}", error.kind())),
+        }
+    }
+}
+
 // ------------------------------------------------------------------ the effects
 
 /// The effects the orchestrator runs on this machine.
@@ -321,6 +401,8 @@ pub struct RealEffects {
     carrying: Mutex<Option<Origin>>,
     /// The checks of the tunnel in use: a sliver each time, a full measurement on a slow clock.
     live: checks::LiveChecker,
+    /// What the last live check saw of the tunnel's round trip, until the monitor takes it (T221).
+    tunnel_sample: Mutex<Option<Option<std::time::Duration>>>,
     /// What the network watch needs to know about the tunnel in use. Set while a tunnel is up.
     watching: Mutex<Option<WatchSetup>>,
     /// The session connection that is up, if it is one: what a live move of the carrier needs.
@@ -570,6 +652,7 @@ impl RealEffects {
             configuration_error,
             carrying: Mutex::new(None),
             live: checks::LiveChecker::new(checks::DEEP_EVERY),
+            tunnel_sample: Mutex::new(None),
             watching: Mutex::new(None),
             live_session: Mutex::new(None),
             watch_paths: !std::env::args().any(|a| a == "--no-path-watch"),
@@ -892,7 +975,7 @@ impl Effects for RealEffects {
             Some(wiring) => crate::guard_control::coverage(
                 wiring.switch.enabled(),
                 plan.awg.is_some(),
-                plan.session.as_ref().map(|s| s.control.port),
+                plan.control_port(),
             ),
             None => crate::guard_control::Coverage::NotWanted,
         };
@@ -1050,7 +1133,21 @@ impl Effects for RealEffects {
 
     async fn live_check(&self, _profile: &ProfileId) -> LiveCheck {
         let result = match self.carrying_origin() {
-            Some(origin) => self.live.check(&origin, std::time::Instant::now()).await,
+            Some(origin) => {
+                let checked = self
+                    .live
+                    .check_measured(&origin, std::time::Instant::now())
+                    .await;
+                *self
+                    .tunnel_sample
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner) = match checked.sample {
+                    checks::Sample::Answered(rtt) => Some(Some(rtt)),
+                    checks::Sample::Lost => Some(None),
+                    checks::Sample::Unmeasured => None,
+                };
+                checked.result
+            }
             None => LiveCheck::Failed,
         };
         if result != LiveCheck::Passed {
@@ -1067,6 +1164,17 @@ impl Effects for RealEffects {
             }
         }
         result
+    }
+
+    fn stream_probe_enabled(&self) -> bool {
+        true
+    }
+
+    fn take_tunnel_sample(&self) -> Option<Option<std::time::Duration>> {
+        self.tunnel_sample
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
     }
 
     async fn probe_endpoint(&self, _endpoint: EndpointId) -> EndpointProbeOutcome {
@@ -1210,6 +1318,55 @@ mod teardown_tests {
         undo.apply(route(), || Ok(Mutation::Applied)).unwrap();
         undo.apply(guard(), || Ok(Mutation::Applied)).unwrap();
         assert!(replay_leaving_the_guard(&undo, &Refuses).is_err());
+    }
+}
+
+#[cfg(test)]
+mod firewall_rule_tests {
+    use super::*;
+
+    #[test]
+    fn the_firewall_program_is_an_absolute_path_under_the_system_directory() {
+        assert_eq!(
+            firewall_program(Some(OsString::from(r"D:\Win"))),
+            PathBuf::from(r"D:\Win\System32\netsh.exe")
+        );
+        let expected = PathBuf::from(r"C:\Windows\System32\netsh.exe");
+        assert_eq!(firewall_program(None), expected);
+        assert_eq!(firewall_program(Some(OsString::new())), expected);
+    }
+
+    #[test]
+    fn the_exit_code_of_the_delete_is_told_apart() {
+        assert_eq!(transport_rule_outcome(Some(0)), TransportRule::Removed);
+        assert_eq!(transport_rule_outcome(Some(1)), TransportRule::NoneThere);
+        // Access denied (5), a stopped firewall service and a program that was ended are failures, not "nothing there".
+        assert!(matches!(
+            transport_rule_outcome(Some(5)),
+            TransportRule::Failed(_)
+        ));
+        assert!(matches!(
+            transport_rule_outcome(None),
+            TransportRule::Failed(_)
+        ));
+    }
+
+    /// Only the rules of the one program: matching by name alone would delete every rule on the machine.
+    #[test]
+    fn the_delete_names_every_rule_but_only_of_the_one_program() {
+        let args =
+            delete_program_rules_args(Path::new(r"C:\Program Files\DNet Engine\primary-core.exe"));
+        assert_eq!(
+            args,
+            [
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                "name=all",
+                r"program=C:\Program Files\DNet Engine\primary-core.exe"
+            ]
+        );
     }
 }
 

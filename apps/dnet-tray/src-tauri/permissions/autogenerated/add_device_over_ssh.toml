@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-device-over-ssh"
+description = "Enables the add_device_over_ssh command without any pre-configured scope."
+commands.allow = ["add_device_over_ssh"]
+
+[[permission]]
+identifier = "deny-add-device-over-ssh"
+description = "Denies the add_device_over_ssh command without any pre-configured scope."
+commands.deny = ["add_device_over_ssh"]

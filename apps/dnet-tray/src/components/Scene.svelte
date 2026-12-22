@@ -1,12 +1,14 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { Chip, Look } from '../lib/describe';
-  import { Scene, radiusFor, type SceneColors, type Slot } from '../lib/scene';
+  import { Scene, radiusFor, type Live, type SceneColors, type Slot } from '../lib/scene';
+  import { en } from '../lib/messages';
   import Icon from './Icon.svelte';
 
   let {
     look,
     chips,
+    live,
     still,
     visible,
     themeKey,
@@ -14,13 +16,15 @@
   }: {
     look: Look;
     chips: Chip[];
+    /** The carrying network's latest measurement: the figure's pace, dimness and unsteadiness come from it. */
+    live: Live | null;
     /** Reduced motion: one static frame per state. */
     still: boolean;
     /** False while the window is hidden or minimised: the loop stops. */
     visible: boolean;
     /** Changes when the theme does, so the canvas re-reads its colours. */
     themeKey: string;
-    /** The core is clickable with a pointer; the accessible control is the labelled switch (§5). */
+    /** The core is the switch: pressing it turns the connection on or off. */
     ontoggle: () => void;
   } = $props();
 
@@ -40,6 +44,7 @@
     return {
       text2: read('--c-text-2'),
       text3: read('--c-text-3'),
+      accent: read('--c-accent'),
       ok: read('--c-ok'),
       probe: read('--c-probe'),
       warn: read('--c-warn'),
@@ -101,6 +106,11 @@
   });
 
   $effect(() => {
+    scene?.setLive(live);
+    kick();
+  });
+
+  $effect(() => {
     void visible;
     void still;
     kick();
@@ -135,11 +145,14 @@
       style:height="{hit * 2}px"
     ></i>
   {/key}
-  <!-- A pointer convenience only. The labelled switch below is the accessible control. -->
-  <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
-  <div
+  <!-- The orb is the switch: a real button, so it takes the keyboard and a screen reader as well as the pointer. -->
+  <button
+    type="button"
     class="core-hit"
-    aria-hidden="true"
+    role="switch"
+    aria-checked={look.switch.on}
+    aria-busy={look.switch.busy}
+    aria-label={en.switch.label}
     style:left="{width / 2 - hit}px"
     style:top="{height / 2 - hit}px"
     style:width="{hit * 2}px"
@@ -147,7 +160,7 @@
     onclick={ontoggle}
     onpointerenter={() => hovering(true)}
     onpointerleave={() => hovering(false)}
-  ></div>
+  ></button>
   <ul class="sats">
     {#each chips as chip, i (chip.id)}
       {@const slot = slots[i]}
@@ -159,7 +172,7 @@
           style:left="{left(i, slot)}px"
           style:top="{slot.y}px"
         >
-          <Icon name={chip.kind === 'Wifi' ? 'wifi' : chip.kind === 'Cellular' ? 'cell' : 'eth'} size={22} />
+          <Icon name={chip.kind === 'Wifi' ? 'wifi' : chip.kind === 'Cellular' ? 'signal' : 'ethernet'} size={22} />
           <span class="name">{chip.title}</span>
           <span class="role">
             <svg class="mk" viewBox="0 0 10 10" aria-hidden="true">
@@ -221,8 +234,16 @@
 
   .core-hit {
     position: absolute;
+    padding: 0;
+    border: 0;
     border-radius: 50%;
+    background: transparent;
     cursor: pointer;
+  }
+
+  .core-hit:focus-visible {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 4px;
   }
 
   .sats {

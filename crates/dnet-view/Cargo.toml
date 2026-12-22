@@ -13,7 +13,7 @@ dnet-config = { workspace = true }
 dnet-core = { workspace = true }
 dnet-ipc = { workspace = true }
 serde_json = { workspace = true }
-tokio = { workspace = true, features = ["io-util", "net"] }
+tokio = { workspace = true, features = ["io-util", "net", "process", "time", "rt", "macros"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros", "io-util", "sync"] }

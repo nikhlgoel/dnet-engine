@@ -3,12 +3,13 @@
   import { AppState } from './lib/app.svelte';
   import type { Bridge } from './lib/bridge';
   import type { WindowChrome } from './lib/chrome';
-  import { chips as chipsOf, freshness, strip as cellsOf } from './lib/describe';
-  import { en } from './lib/messages';
+  import { chips as chipsOf, freshness, liveFrom, strip as cellsOf } from './lib/describe';
+  import { en, fill } from './lib/messages';
   import About from './lib/About.svelte';
   import Caption from './components/Caption.svelte';
   import Consent from './components/Consent.svelte';
   import Dock from './components/Dock.svelte';
+  import Icon from './components/Icon.svelte';
   import Intro from './components/Intro.svelte';
   import Mark from './components/Mark.svelte';
   import Drawer from './components/Drawer.svelte';
@@ -17,7 +18,9 @@
   import Switcher from './components/Switcher.svelte';
   import TitleBar from './components/TitleBar.svelte';
   import Wordmark from './components/Wordmark.svelte';
+  import WhatsNew from './components/WhatsNew.svelte';
   import Activity from './views/Activity.svelte';
+  import Notices from './views/Notices.svelte';
   import Endpoints from './views/Endpoints.svelte';
   import FirstRun from './views/FirstRun.svelte';
   import Invite from './views/Invite.svelte';
@@ -50,6 +53,15 @@
   const chipRows = $derived(app.snapshot ? chipsOf(app.snapshot) : []);
   const cellRows = $derived(app.snapshot ? cellsOf(app.snapshot) : []);
   const onStatus = $derived(app.view === 'status');
+  const manage = [
+    { view: 'endpoints' as const, label: t.nav.endpoints, icon: 'server' as const },
+    { view: 'rules' as const, label: t.nav.rules, icon: 'split' as const },
+    { view: 'notices' as const, label: t.nav.notices, icon: 'bell' as const },
+  ];
+  // The pages that belong to Servers keep it lit, so a person always knows where they are.
+  const topCurrent = $derived(
+    app.view === 'wizard' || app.view === 'join' || app.view === 'invite' ? 'endpoints' : app.view,
+  );
 
   // Theme and motion are attributes of the root, where the design tokens look for them.
   $effect(() => {
@@ -58,6 +70,8 @@
     else root.removeAttribute('data-theme');
     if (still) root.setAttribute('data-motion', 'reduce');
     else root.removeAttribute('data-motion');
+    if (app.solid) root.setAttribute('data-solid', '');
+    else root.removeAttribute('data-solid');
   });
 
   // A state change is announced once: a failure interrupts, everything else waits its turn.
@@ -117,6 +131,7 @@
     { id: 'endpoints', label: t.nav.endpoints, run: () => app.go('endpoints') },
     { id: 'rules', label: t.nav.rules, run: () => app.go('rules') },
     { id: 'activity', label: t.nav.activity, run: () => app.go('activity') },
+    { id: 'notices', label: t.nav.notices, run: () => app.go('notices') },
     { id: 'settings', label: t.nav.settings, run: () => app.go('settings') },
     { id: 'about', label: t.nav.about, run: () => app.go('about') },
     { id: 'toggle', label: app.look?.switch.on ? t.switch.turnOff : t.switch.off, run: () => void app.toggle() },
@@ -135,18 +150,50 @@
         <Mark lamp={lampKey} size={30} />
         <Wordmark />
         <span class="engine">engine</span>
+        {#if app.version}<span class="ver num">v{app.version}</span>{/if}
       </button>
-      <div class="heartbeat" aria-live="off">
-        <i class:stale={!beat.live}></i>
-        <span class="num">{beat.text}</span>
+      <div class="top-right">
+        <!-- Servers and Rules: places to go and manage now and then, not stations of the bar below. -->
+        <div class="manage" role="group" aria-label={t.nav.manage}>
+          {#each manage as m (m.view)}
+            <a
+              href={`#${m.view}`}
+              aria-label={m.view === 'notices' && app.unseenSignals > 0 ? `${m.label}, ${fill(t.views.notices.unseen, { count: app.unseenSignals })}` : m.label}
+              aria-current={topCurrent === m.view ? 'page' : undefined}
+              onclick={(event) => {
+                event.preventDefault();
+                app.go(m.view);
+              }}
+            >
+              <Icon name={m.icon} size={16} />
+              <span>{m.label}</span>
+              {#if m.view === 'notices' && app.unseenSignals > 0}<b class="badge num" aria-hidden="true">{app.unseenSignals}</b>{/if}
+            </a>
+          {/each}
+        </div>
+        <div class="heartbeat" aria-live="off">
+          <i class:stale={!beat.live}></i>
+          <span class="num">{beat.text}</span>
+        </div>
       </div>
     </header>
 
     <main class="stage">
+      {#if onStatus && app.whatsNew && app.version}
+        <WhatsNew
+          version={app.version}
+          onsee={() => {
+            app.dismissWhatsNew();
+            app.go('about');
+          }}
+          ondismiss={() => app.dismissWhatsNew()}
+        />
+      {/if}
       {#if onStatus && app.look && app.snapshot}
         <Scene
           look={app.look}
           chips={chipRows}
+          live={liveFrom(app.snapshot)}
           {still}
           visible={app.visible}
           themeKey={`${dark ?? 'system'}`}
@@ -156,7 +203,6 @@
           look={app.look}
           warnings={app.snapshot.warnings}
           notice={app.notice}
-          ontoggle={() => void app.toggle()}
           onaction={() => app.look?.action && void app.act(app.look.action.id)}
         />
       {:else if onStatus}
@@ -167,10 +213,12 @@
         <Rules {app} />
       {:else if app.view === 'activity'}
         <Activity {app} />
+      {:else if app.view === 'notices'}
+        <Notices {app} />
       {:else if app.view === 'settings'}
         <Settings {app} />
       {:else if app.view === 'about'}
-        <About onclose={() => app.go('status')} />
+        <About onclose={() => app.go('status')} version={app.version} />
       {:else if app.view === 'firstrun'}
         <FirstRun {app} />
       {:else if app.view === 'wizard'}
@@ -191,15 +239,14 @@
       <div></div>
     {/if}
 
-    <!-- The pages that belong to Servers keep it lit, so a person always knows where they are. -->
     <Dock
-      current={app.view === 'wizard' || app.view === 'join' || app.view === 'invite' ? 'endpoints' : app.view}
+      current={app.view}
       onnavigate={(view) => app.go(view)}
     />
   </div>
 </div>
 
-{#if !introOver && !still}
+{#if app.intro && !introOver && !still}
   <Intro running={app.visible} ondone={() => (introOver = true)} />
 {/if}
 
@@ -275,12 +322,30 @@
     mask-image: radial-gradient(75% 70% at 50% 42%, var(--c-text) 25%, transparent 100%);
   }
 
+  /* The ground: the base colour with a vignette over it, and (a separate layer, so its strength is its own) a fine grain. */
   .app::after {
     content: '';
     position: absolute;
     inset: 0;
     z-index: -2;
-    background: var(--c-base);
+    background:
+      var(--vignette),
+      var(--c-base);
+  }
+
+  .stage::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--grain);
+    opacity: var(--grain-opacity);
+  }
+
+  :global([data-solid]) .stage::before,
+  :global([data-motion='reduce']) .stage::before {
+    display: none;
   }
 
   .top {
@@ -310,6 +375,80 @@
     text-transform: uppercase;
   }
 
+  .ver {
+    font: 500 var(--fs-xs) / 1 var(--font-display);
+    letter-spacing: 0.06em;
+    color: var(--c-text-3);
+    padding: 2px var(--s-2);
+    border: 1px solid var(--c-line);
+    border-radius: 999px;
+    align-self: center;
+  }
+
+  .top-right {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-4);
+  }
+
+  .manage {
+    display: inline-flex;
+    gap: var(--s-1);
+  }
+
+  .manage a {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--s-2);
+    height: 32px;
+    padding: 0 var(--s-3);
+    border-radius: var(--r-pill);
+    color: var(--c-text-2);
+    text-decoration: none;
+    font: 500 var(--fs-xs) / 1 var(--font-display);
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    transition:
+      background var(--dur-1) var(--ease),
+      color var(--dur-1) var(--ease);
+  }
+
+  .manage .badge {
+    min-width: 1.4em;
+    padding: 0 var(--s-2);
+    border-radius: var(--r-pill);
+    background: var(--c-warn);
+    color: var(--c-on-paper);
+    font-size: var(--fs-xs);
+    line-height: 1.4;
+    text-align: center;
+  }
+
+  .manage a:hover,
+  .manage a[aria-current='page'] {
+    background: var(--c-card);
+    color: var(--c-text);
+  }
+
+  .manage a[aria-current='page'] {
+    box-shadow: inset 0 -2px 0 var(--c-accent);
+  }
+
+  .manage a:focus-visible {
+    outline: 2px solid var(--c-focus);
+    outline-offset: 2px;
+  }
+
+  @container (max-width: 700px) {
+    .manage a span {
+      display: none;
+    }
+
+    .manage a {
+      padding: 0 var(--s-2);
+    }
+  }
+
   .heartbeat {
     display: inline-flex;
     align-items: center;
@@ -320,28 +459,22 @@
     text-transform: uppercase;
   }
 
+  /* A steady dot: it says the service is answering. It does not pulse, because nothing is being tried; it goes hollow
+     when updates stop, which is the only time it has news. */
   .heartbeat i {
     width: 6px;
     height: 6px;
     border-radius: 50%;
-    background: var(--c-text-2);
-    animation: beat 2s ease-in-out infinite;
+    background: var(--c-ok);
   }
 
   .heartbeat i.stale {
-    animation: none;
     background: none;
-    border: 1px solid var(--c-text-3);
+    border: 1px solid var(--c-warn);
   }
 
-  :global([data-motion='reduce']) .heartbeat i {
-    animation: none;
-  }
-
-  @keyframes beat {
-    50% {
-      opacity: 0.25;
-    }
+  .heartbeat:has(i.stale) {
+    color: var(--c-warn);
   }
 
   .stage {

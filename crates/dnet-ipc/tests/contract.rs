@@ -129,6 +129,9 @@ fn ipc01_request_classes_match_the_contract_table() {
         SetEncryptedDnsHandling { block: true },
         SetKillSwitch { enabled: true },
         ReleaseGuard,
+        Shutdown,
+        WatchApp { pid: 4242 },
+        GetLog { lines: 200 },
         StartProvisioning,
         CancelProvisioning,
     ] {

@@ -61,10 +61,23 @@ export interface PathsView {
   degraded: Degraded | null;
 }
 
+/** What a steady stream of small packets saw through the tunnel (T239): the last minute's loss, round trip and jitter. */
+export interface StreamView {
+  /** Lost per thousand, 0 to 1000. */
+  lossPermille: number;
+  rttMs: number;
+  jitterMs: number;
+  samples: number;
+  poorSpells: number;
+  poorNow: boolean;
+}
+
 export type StatsView =
   | { connected: false }
   | {
       connected: true;
+      /** `null` from a service that does not measure it, and until enough probes are in. */
+      stream: StreamView | null;
       connectedForS: number;
       networkChanges: number;
       changesThatDropConnections: number;
@@ -186,11 +199,31 @@ function parsePaths(value: unknown): PathsView {
   return { asOfMs: num(o.asOfMs, 'the time of the reading'), watching: o.watching === true, paths, degraded };
 }
 
+function parseStream(value: unknown): StreamView | null {
+  if (value === undefined || value === null) return null;
+  const o = obj(value, 'the stream reading');
+  const within = (v: unknown, what: string, max: number): number => {
+    const n = num(v, what);
+    if (n < 0 || n > max) throw new ModelError(`${what} is not plausible`);
+    return n;
+  };
+  if (typeof o.poorNow !== 'boolean') throw new ModelError('the stream reading does not say whether it is poor');
+  return {
+    lossPermille: within(o.lossPermille, 'the stream loss', 1000),
+    rttMs: within(o.rttMs, 'the stream round trip', 60_000),
+    jitterMs: within(o.jitterMs, 'the stream jitter', 60_000),
+    samples: within(o.samples, 'the stream samples', 1_000_000),
+    poorSpells: within(o.poorSpells, 'the stream poor spells', 10_000_000),
+    poorNow: o.poorNow,
+  };
+}
+
 function parseStats(value: unknown): StatsView {
   const o = obj(value, 'the counts');
   if (o.connected !== true) return { connected: false };
   return {
     connected: true,
+    stream: parseStream(o.stream),
     connectedForS: num(o.connectedForS, 'time connected'),
     networkChanges: num(o.networkChanges, 'network changes'),
     changesThatDropConnections: num(o.changesThatDropConnections, 'changes that drop connections'),
@@ -423,6 +456,106 @@ export function parseComponents(value: unknown): ComponentsView {
   });
   if (!supported && parts.length > 0) throw new ModelError('a service that cannot list parts listed some');
   return { supported, overall, parts };
+}
+
+// ------------------------------------------------------------------ what was noticed (T222, ADR-0011)
+
+export const SIGNAL_LEVELS = ['Info', 'Notice', 'Warning', 'Critical'] as const;
+export type SignalLevel = (typeof SIGNAL_LEVELS)[number];
+export const SIGNAL_KINDS = ['GatewayImpersonation', 'RogueDhcp', 'InboundProbe'] as const;
+export type SignalKind = (typeof SIGNAL_KINDS)[number];
+
+/** One thing the product noticed about an attack on the network. It was only seen on this computer; nothing was sent. */
+export interface SignalView {
+  id: number;
+  kind: SignalKind;
+  level: SignalLevel;
+  firstAtUnixMs: number;
+  lastAtUnixMs: number;
+  /** How many times it was seen in a row (1 for a single sighting). */
+  count: number;
+  title: string;
+  /** Label and value pairs for a details view: an address, a hardware address, a port. Shown as text, never as markup. */
+  facts: Array<{ label: string; value: string }>;
+}
+
+export const WATCHERS = ['Router', 'Dhcp', 'Probes'] as const;
+export type WatcherId = (typeof WATCHERS)[number];
+export const WATCHER_STATES = ['Starting', 'Running', 'Degraded', 'Stopped'] as const;
+export type WatcherState = (typeof WATCHER_STATES)[number];
+
+/** What one watcher can see. "Nothing noticed" is only worth reading when these are running. */
+export interface WatcherView {
+  watcher: WatcherId;
+  state: WatcherState;
+  /** Why it is not fully working, in the service's fixed words; empty when it is. */
+  note: string;
+}
+
+export interface SignalsView {
+  /** False for a service too old to know the request: the window says so, and never implies "nothing was noticed". */
+  supported: boolean;
+  /** Newest first. */
+  signals: SignalView[];
+  /** What each watcher can see. Empty only when the service cannot say. */
+  watchers: WatcherView[];
+}
+
+export function parseSignals(value: unknown): SignalsView {
+  const o = obj(value, 'the notices');
+  const supported = o.supported === true;
+  let lastId = Number.POSITIVE_INFINITY;
+  const signals = list(o.signals, 'the notices', 200).map((item) => {
+    const s = obj(item, 'a notice');
+    const id = num(s.id, 'a notice id');
+    if (!Number.isInteger(id) || id < 1 || id >= lastId) throw new ModelError('notices are not newest first');
+    lastId = id;
+    const first = num(s.firstAtUnixMs, 'a time');
+    const last = num(s.lastAtUnixMs, 'a time');
+    if (first > last) throw new ModelError('a notice was last seen before it was first seen');
+    const count = num(s.count, 'a count');
+    if (!Number.isInteger(count) || count < 1) throw new ModelError('a notice count is not a count');
+    const title = text(s.title, 'a notice title', 120);
+    if (title.trim().length === 0) throw new ModelError('a notice has no title');
+    const facts = list(s.facts, 'the details', 12).map((f) => {
+      const fact = obj(f, 'a detail');
+      const label = text(fact.label, 'a detail label', 40);
+      if (label.trim().length === 0) throw new ModelError('a detail has no label');
+      return { label, value: text(fact.value, 'a detail value', 200) };
+    });
+    return {
+      id,
+      kind: oneOf(s.kind, SIGNAL_KINDS, 'a notice kind'),
+      level: oneOf(s.level, SIGNAL_LEVELS, 'a notice level'),
+      firstAtUnixMs: first,
+      lastAtUnixMs: last,
+      count,
+      title,
+      facts,
+    };
+  });
+  if (!supported && signals.length > 0) throw new ModelError('a service that cannot report notices reported some');
+  const watchers = list(o.watchers ?? [], 'the watchers', 8).map((item) => {
+    const w = obj(item, 'a watcher');
+    const state = oneOf(w.state, WATCHER_STATES, 'a watcher state');
+    const note = text(w.note, 'a watcher note', 120);
+    // One that is not working says why: silence about it would read as health.
+    if ((state === 'Degraded' || state === 'Stopped') && note.trim().length === 0) {
+      throw new ModelError('a watcher that is not working gave no reason');
+    }
+    return { watcher: oneOf(w.watcher, WATCHERS, 'a watcher'), state, note };
+  });
+  if (!supported && watchers.length > 0) throw new ModelError('a service that cannot report notices reported watchers');
+  return { supported, signals, watchers };
+}
+
+/** How serious a notice must be to pop up as a Windows toast (T223): the tray program keeps the choice and decides. */
+export const NOTICE_LEVELS = ['off', 'critical', 'warning', 'notice'] as const;
+export type NoticeLevel = (typeof NOTICE_LEVELS)[number];
+
+export function parseNoticeLevel(value: unknown): NoticeLevel {
+  const o = obj(value, 'the notice setting');
+  return oneOf(o.level, NOTICE_LEVELS, 'a notice level');
 }
 
 /** Whether the kill switch is on and whether a guard is in the firewall now (T161). */

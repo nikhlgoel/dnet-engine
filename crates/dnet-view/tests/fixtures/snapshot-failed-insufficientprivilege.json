@@ -2,10 +2,10 @@
   "activeEndpoint": null,
   "activeProfile": null,
   "failure": {
-    "action": "Restart the DNet Engine service as an administrator, or reinstall it, and try again.",
+    "action": "Restart the DNet Engine service as an administrator, or reinstall DNet Engine, then try again.",
     "cause": "InsufficientPrivilege",
-    "detail": "The background service is not running with the privileges it needs to change network settings, so it will not start a connection.",
-    "title": "DNet Engine needs administrator rights"
+    "detail": "The background service doesn't have the permission it needs to change network settings, so it won't start a connection.",
+    "title": "DNet Engine needs administrator permission"
   },
   "lastBecause": null,
   "paths": {
