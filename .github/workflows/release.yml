@@ -270,6 +270,8 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           Compress-Archive -Path dist-release/winget/* -DestinationPath dist-release/winget-manifests.zip
+          # A release holds one file per name: the server programs' checksums get their own, or the upload fails.
+          Copy-Item target/server-cores/SHA256SUMS.txt dist-release/SHA256SUMS-server-cores.txt
           gh release create "v$env:VERSION" --draft --title "DNet Engine $env:VERSION" --generate-notes `
             "dist-release/DNetEngine-$env:VERSION-x64-setup.exe" dist-release/SHA256SUMS.txt dist-release/winget-manifests.zip `
-            (Get-ChildItem target/server-cores/*-linux-*).FullName target/server-cores/server-pins.json target/server-cores/SHA256SUMS.txt
+            (Get-ChildItem target/server-cores/*-linux-*).FullName target/server-cores/server-pins.json dist-release/SHA256SUMS-server-cores.txt
