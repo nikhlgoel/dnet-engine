@@ -26,9 +26,39 @@ export interface Release {
 export const RELEASES: readonly Release[] = [
   {
     version: '0.2.2',
-    date: '2026-12-13',
-    headline: 'Steadier connection, and numbers you can read',
+    date: '2026-12-22',
+    headline: 'Steadier connection, numbers you can read, and adding a friend in one step',
     items: [
+      {
+        title: 'Signing in again no longer locks you out',
+        body:
+          'If the network asked you to sign in again after your computer slept, DNet could keep saying so after you had. A new ' +
+          'connect now looks at the network afresh.',
+      },
+      {
+        title: 'Ending DNet from Task Manager puts your network back',
+        body:
+          'The icon used to vanish while the old connection stayed on. Ending the program by force now quits completely, unless ' +
+          'the kill switch is on.',
+      },
+      {
+        title: 'Ping, and only the networks you have',
+        body:
+          'The status panel shows a Ping measured through the tunnel, eases its numbers into place and lists only networks that ' +
+          'are there. New icons say what each page is.',
+      },
+      {
+        title: 'Add a friend without a terminal',
+        body:
+          'Paste your friend’s request, choose the key file you log in to your server with and click once. Your friend’s key ' +
+          'never leaves their computer.',
+      },
+      {
+        title: 'Better on restrictive networks, and for Parsec',
+        body:
+          'New servers use port 443 and accept a friend’s connection for direct play; peer-to-peer programs work through the ' +
+          'tunnel. Not yet tried on a real restrictive network.',
+      },
       {
         title: 'A slow moment is no longer taken for a block',
         body:

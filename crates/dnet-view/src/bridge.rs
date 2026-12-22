@@ -35,11 +35,13 @@ impl<L: Link> Bridge<L> {
     }
 
     /// What this build can do, so the window shows a feature it lacks as unavailable and never fakes it.
-    /// Setting up a server (T093 and a provider) does not exist yet. Checking for updated connection methods
-    /// does, and the service answers plainly when this build has no trust anchor for it.
+    /// Setting up a server (T093 and a provider) does not exist yet. Checking for updated connection methods is **off**:
+    /// this build carries no trust anchor for the signed feed (T066d, the owner's key ceremony), so the service answers "not
+    /// available in this build yet", and a button that can only say so is a setting for show (found in review, 2026-12-21).
+    /// Turn it on in the build that carries the anchor.
     #[must_use]
     pub fn capabilities(&self) -> Value {
-        json!({ "provisioning": false, "updates": true })
+        json!({ "provisioning": false, "updates": false })
     }
 
     // ------------------------------------------------------------------ questions
@@ -552,6 +554,18 @@ impl<L: Link> Bridge<L> {
                 Err("The service did not say that it is quitting.".to_owned())
             }
         })
+    }
+
+    /// Tell the service this program's own process id, so that being ended from outside (Task Manager's End task, a crash) is a
+    /// quit and not a program left running with the old connection (T240). Asking again is not an error; a service that does
+    /// not know the request, or refuses it, is a refusal the caller may leave unanswered: the window works without it.
+    pub async fn watch_app(&self, pid: u32) -> Value {
+        let wire = json!({ "request": "WatchApp", "pid": pid });
+        let request = match decode_request(&wire.to_string()) {
+            Ok(request) => request,
+            Err(why) => return refused(&why.to_string(), "Refused"),
+        };
+        from_reply(self.link.call(request).await, |_| Ok(json!({})))
     }
 
     /// Take the firewall guard out now. Said to be out only when the service says nothing is in.

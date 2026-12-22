@@ -12,9 +12,9 @@
    * destinations you go to now and then, and live in the top bar (App.svelte).
    */
   const stations: { view: ViewId; label: string; icon: IconName; slot: 'l' | 'c' | 'r' }[] = [
-    { view: 'activity', label: en.nav.activity, icon: 'activity', slot: 'l' },
-    { view: 'status', label: en.nav.status, icon: 'status', slot: 'c' },
-    { view: 'settings', label: en.nav.settings, icon: 'settings', slot: 'r' },
+    { view: 'activity', label: en.nav.activity, icon: 'history', slot: 'l' },
+    { view: 'status', label: en.nav.status, icon: 'shield', slot: 'c' },
+    { view: 'settings', label: en.nav.settings, icon: 'gear', slot: 'r' },
   ];
 </script>
 

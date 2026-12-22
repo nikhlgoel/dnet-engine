@@ -10,10 +10,12 @@ the short version.
 
 ## [Unreleased]
 
-**No release has been published.** Everything below is in the repository and tested there, in a simulated
-hostile network, a Windows lab and, where it says so, a clean Windows machine. None of it has run on a real
-network yet; the checks that need one are listed in [`docs/owner-gates.md`](docs/owner-gates.md), and a first
-release waits for them.
+## [0.2.2] - 2026-12-22
+
+**The first release, published as a pre-release.** Everything below is in the repository and tested there, in a simulated
+hostile network, a Windows lab and, where it says so, a clean Windows machine; it has been run on the author's own computers
+and servers, but not across a test matrix of real networks. The checks that need one are listed in
+[`docs/owner-gates.md`](docs/owner-gates.md).
 
 ### Loss and poor spells that mean something
 
@@ -54,6 +56,20 @@ The Notices page no longer says "a device on this network tried several ports on
   other device. Not yet seen on screen: it needs the installed build.
 - **And a change of the device handing out addresses** on the same Wi-Fi, as a Notice. The weakest of the three: a failover
   pair looks the same, and it cannot see a rogue server that answered first.
+
+### Fixes after a week of real use
+
+- **"Sign in to this network first" no longer sticks.** If the network wanted a login again after your computer slept or hibernated, DNet
+  Engine remembered that and refused every new connect, even after you had signed in and the network worked in your browser. A new
+  connect now reads the network afresh before it decides anything.
+- **Ending DNet Engine from Task Manager now puts your network back.** The tray icon used to vanish while the old connection stayed
+  on, and reopening showed it still connected. Now ending the program by force is treated as "Quit completely": the connection
+  goes off and your ordinary network is back, and opening the program starts it again. It does not do this while the kill switch is on,
+  or when you log off.
+- **The status panel shows only networks that are there**, adds a **Ping** figure measured through the tunnel (what a game or a call feels),
+  and its numbers ease into place instead of jumping. **New icons** say what each page is (a cog for Settings, a shield for Status,
+  a clock for Activity, a server for Servers, a fork for Rules). The "Check for updates" button is gone from this build, because
+  it could only say it was not available.
 
 ### Adding a friend takes one step, not ten
 

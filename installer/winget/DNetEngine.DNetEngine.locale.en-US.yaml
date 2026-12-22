@@ -9,6 +9,7 @@ Publisher: DNet Engine contributors
 PublisherUrl: https://github.com/nikhlgoel/dnet-engine
 PublisherSupportUrl: https://github.com/nikhlgoel/dnet-engine/issues
 PackageName: DNet Engine
+Moniker: dnet-engine
 PackageUrl: https://github.com/nikhlgoel/dnet-engine
 License: GPL-3.0-or-later
 LicenseUrl: https://github.com/nikhlgoel/dnet-engine/blob/master/LICENSE

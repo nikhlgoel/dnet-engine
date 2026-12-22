@@ -708,9 +708,14 @@ mod tests {
         let accepted = tokio::spawn(async move { listener.accept().await.is_ok() });
         assert!(OriginProbe(&origin).attempt().await);
         assert!(accepted.await.unwrap());
-        // The listener is gone; nothing answers now.
-        let silent = Origin::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+        // Nothing answers on a port that is bound and never listened on. The socket is held until the probe is done: a port
+        // that was only freed can be given to another test running in parallel, which then answers (it did, on Linux).
+        let dead = tokio::net::TcpSocket::new_v4().unwrap();
+        dead.bind((Ipv4Addr::LOCALHOST, 0).into()).unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        let silent = Origin::parse(&format!("http://127.0.0.1:{dead_port}")).unwrap();
         assert!(!OriginProbe(&silent).attempt().await);
+        drop(dead);
     }
 
     // ------------------------------------------------------------------ the switch

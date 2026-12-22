@@ -54,8 +54,8 @@
   const cellRows = $derived(app.snapshot ? cellsOf(app.snapshot) : []);
   const onStatus = $derived(app.view === 'status');
   const manage = [
-    { view: 'endpoints' as const, label: t.nav.endpoints, icon: 'endpoints' as const },
-    { view: 'rules' as const, label: t.nav.rules, icon: 'rules' as const },
+    { view: 'endpoints' as const, label: t.nav.endpoints, icon: 'server' as const },
+    { view: 'rules' as const, label: t.nav.rules, icon: 'split' as const },
     { view: 'notices' as const, label: t.nav.notices, icon: 'bell' as const },
   ];
   // The pages that belong to Servers keep it lit, so a person always knows where they are.
@@ -322,12 +322,30 @@
     mask-image: radial-gradient(75% 70% at 50% 42%, var(--c-text) 25%, transparent 100%);
   }
 
+  /* The ground: the base colour with a vignette over it, and (a separate layer, so its strength is its own) a fine grain. */
   .app::after {
     content: '';
     position: absolute;
     inset: 0;
     z-index: -2;
-    background: var(--c-base);
+    background:
+      var(--vignette),
+      var(--c-base);
+  }
+
+  .stage::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    background: var(--grain);
+    opacity: var(--grain-opacity);
+  }
+
+  :global([data-solid]) .stage::before,
+  :global([data-motion='reduce']) .stage::before {
+    display: none;
   }
 
   .top {

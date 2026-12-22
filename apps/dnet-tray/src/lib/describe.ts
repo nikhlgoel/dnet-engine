@@ -127,6 +127,7 @@ export function look(s: Snapshot): Look {
       const method = en.method[s.activeProfile?.kind ?? 'Hysteria2'];
       const tier = s.activeProfile ? tierWord(s.activeProfile.tier) : '';
       const network = path ? networkTitle(path) : null;
+      const server = s.activeEndpoint?.label ?? null;
       const degraded = s.paths.degraded !== null;
       const headline = degraded ? en.state.warn : en.state.ok;
       const fallback = degraded
@@ -141,9 +142,14 @@ export function look(s: Snapshot): Look {
         headline,
         because,
         advice: '',
-        facts: network
-          ? fill(en.facts.via, { method, tier, network })
-          : fill(en.facts.line, { method, tier }),
+        // The server is named too: which of the person's servers is carrying them is a fact they can check against what they set up.
+        facts: server
+          ? network
+            ? fill(en.facts.server, { method, tier, server, network })
+            : fill(en.facts.serverOnly, { method, tier, server })
+          : network
+            ? fill(en.facts.via, { method, tier, network })
+            : fill(en.facts.line, { method, tier }),
         switch: { on: true, busy: false, word: en.switch.on },
         action: null,
         announcement: `${headline}. ${because}`,
@@ -204,8 +210,13 @@ export function formatLoss(loss: number | null): string {
 }
 
 export function chips(s: Snapshot): Chip[] {
+  // Only the networks that are there: one that is unavailable (a cable that is not plugged in, a Wi-Fi that is off) says nothing the
+  // person can use, and listing it made the panel look broken (the owner, 2026-12-21).
   // Up to four chips fit; the rest are in the drawer (design-system §6).
-  return s.paths.paths.slice(0, 4).map((p): Chip => {
+  return s.paths.paths
+    .filter((p) => p.role !== 'Unusable')
+    .slice(0, 4)
+    .map((p): Chip => {
     const role = chipRole(p, s.status);
     const roleText =
       role === 'carry' ? en.role.Carrying : role === 'standby' ? en.role.Standby : role === 'lost' ? en.role.Unusable : en.role.Available;
@@ -242,7 +253,7 @@ export function freshness(s: Snapshot | null, nowMs: number): Freshness {
 // ------------------------------------------------------------------ the strip
 
 export interface Cell {
-  key: 'latency' | 'jitter' | 'loss' | 'stability';
+  key: 'ping' | 'jitter' | 'loss' | 'stability';
   label: string;
   value: string;
   unit: string;
@@ -252,6 +263,10 @@ export interface Cell {
   none: boolean;
   /** The accessible name: states the meaning, not the decoration. */
   name: string;
+  /** The number behind `value`, for the display to ease toward it; `null` when there is none. */
+  raw: number | null;
+  /** How many decimals `value` shows, so the easing shows the same number of places. */
+  decimals: number;
 }
 
 function typicalLine(path: PathView): string {
@@ -269,37 +284,65 @@ export function formatDuration(totalSeconds: number): string {
   return `${s} s`;
 }
 
+/** A time in milliseconds as the strip shows it: a decimal below ten (where a tenth is a lot), whole numbers above. */
+export function formatPing(ms: number): string {
+  return ms < 10 ? ms.toFixed(1) : String(Math.round(ms));
+}
+
 export function strip(s: Snapshot): Cell[] {
   const path = s.status === 'Connected' ? carryingPath(s) : undefined;
   const measured = path !== undefined && path.measured;
   const none = en.instruments.none;
+  const stats = s.stats;
+  // A steady stream of small packets sent through the tunnel is what a call or a game feels, so it is what ping, jitter and loss
+  // are when it has a reading. Before that (or from a service that does not send one) they are the network probe's, and say so.
+  const stream = stats.connected && stats.stream && stats.stream.samples > 0 ? stats.stream : null;
 
-  const numeric = (
+  const cell = (
     key: Cell['key'],
     label: string,
     unit: string,
-    value: number | null,
-    show: (n: number) => string,
+    raw: number | null,
+    decimals: number,
     context: string,
+    trace: (number | null)[],
   ): Cell => {
-    const has = measured && value !== null;
-    const shown = has ? show(value) : '—';
+    const has = raw !== null;
+    const shown = has ? (decimals > 0 && raw < 10 ? raw.toFixed(decimals) : String(Math.round(raw))) : '—';
     return {
       key,
       label,
       value: shown,
       unit: has ? unit : '',
       context: has ? context : none,
-      trace: has && path ? path.traceMs : [],
+      trace: has ? trace : [],
       none: !has,
+      raw,
+      decimals,
       name: has ? `${label} ${shown} ${unit === 'ms' ? 'milliseconds' : 'percent'}${context ? `, ${context}` : ''}` : `${label}: ${none}`,
     };
   };
 
-  const stats = s.stats;
-  const stream = stats.connected ? stats.stream : null;
-  // A steady stream of small packets sent through the tunnel is what a call or a game feels. When it has a reading, the
-  // spell count is its count; before that (or from a service that does not send one) it is the network probe's.
+  const fromNetwork = (value: number | null | undefined): number | null => (measured && value !== undefined ? value : null);
+
+  const ping = stream
+    ? cell('ping', en.instruments.ping, 'ms', stream.rttMs, 1, en.instruments.throughTunnelFeel, [])
+    : cell(
+        'ping',
+        en.instruments.ping,
+        'ms',
+        fromNetwork(path?.rttMs),
+        1,
+        [en.instruments.notThroughTunnel, path ? typicalLine(path) : ''].filter(Boolean).join(' · '),
+        path?.traceMs ?? [],
+      );
+  const jitter = stream
+    ? cell('jitter', en.instruments.jitter, 'ms', stream.jitterMs, 1, en.instruments.throughTunnel, [])
+    : cell('jitter', en.instruments.jitter, 'ms', fromNetwork(path?.jitterMs), 1, en.instruments.notThroughTunnel, []);
+  const loss = stream
+    ? cell('loss', en.instruments.loss, '%', stream.lossPermille / 10, 1, fill(en.instruments.streamContext, { probes: stream.samples }), [])
+    : cell('loss', en.instruments.lossNetwork, '%', measured && path?.loss != null ? path.loss * 100 : null, 0, en.instruments.notThroughTunnel, []);
+
   const poor = stats.connected ? (stream ? stream.poorSpells : stats.degradedPeriods) : 0;
   const stability: Cell = stats.connected
     ? {
@@ -315,6 +358,8 @@ export function strip(s: Snapshot): Cell[] {
           }),
         trace: [],
         none: false,
+        raw: null,
+        decimals: 0,
         name: `${en.instruments.stability}: ${plural(en.instruments.poorSpells, poor)}${stream?.poorNow ? `, ${en.instruments.poorNow}` : ''}`,
       }
     : {
@@ -325,34 +370,10 @@ export function strip(s: Snapshot): Cell[] {
         context: none,
         trace: [],
         none: true,
+        raw: null,
+        decimals: 0,
         name: `${en.instruments.stability}: ${none}`,
       };
 
-  /** Loss as the stream saw it through the tunnel, one decimal below 10 %; else the network probe's, said to be that. */
-  const lossCell = (): Cell => {
-    if (stream) {
-      const pct = stream.lossPermille / 10;
-      const shown = pct < 10 ? pct.toFixed(1) : String(Math.round(pct));
-      const context = fill(en.instruments.streamContext, { probes: stream.samples });
-      return {
-        key: 'loss',
-        label: en.instruments.loss,
-        value: shown,
-        unit: '%',
-        context,
-        trace: [],
-        none: false,
-        name: `${en.instruments.loss} ${shown} percent, ${context}`,
-      };
-    }
-    const cell = numeric('loss', en.instruments.lossNetwork, '%', path?.loss ?? null, (n) => String(Math.round(n * 100)), en.instruments.notThroughTunnel);
-    return cell;
-  };
-
-  return [
-    numeric('latency', en.instruments.latency, 'ms', path?.rttMs ?? null, (n) => String(Math.round(n)), path ? typicalLine(path) : ''),
-    numeric('jitter', en.instruments.jitter, 'ms', path?.jitterMs ?? null, (n) => String(Math.round(n)), ''),
-    lossCell(),
-    stability,
-  ];
+  return [ping, jitter, loss, stability];
 }

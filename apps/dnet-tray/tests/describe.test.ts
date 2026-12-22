@@ -79,15 +79,23 @@ describe('look: every state says what it is and why (principle 3)', () => {
     expect(look({ ...base, lastBecause: 'It moved because of this.' }).because).toBe('It moved because of this.');
   });
 
-  it('names the method, the tier and the carrying network', () => {
-    expect(look(snap('ok')).facts).toBe('Hysteria 2 · Tier 2 · via Hostel-5G');
+  it('names the method, the tier, the server and the carrying network', () => {
+    expect(look(snap('ok')).facts).toBe('Hysteria 2 · Tier 2 · endpoint-1 · via Hostel-5G');
   });
 });
 
 describe('chips', () => {
   it('lists the networks with their roles', () => {
     const rows = chips(snap('ok', 'three'));
-    expect(rows.map((r) => r.role)).toEqual(['carry', 'standby', 'lost']);
+    // A network that is unavailable is not listed: it says nothing the person can use (2026-12-21).
+    expect(rows.map((r) => r.role)).toEqual(['carry', 'standby']);
+    expect(rows.every((r) => r.role !== 'lost')).toBe(true);
+  });
+
+  it('with every network unavailable, there is nothing to list', () => {
+    const s = snap('ok', 'three');
+    const none = { ...s, paths: { ...s.paths, paths: s.paths.paths.map((p) => ({ ...p, role: 'Unusable' as const })) } };
+    expect(chips(none)).toEqual([]);
   });
 
   it('with nothing connected, a usable network is available and not standing by', () => {
@@ -110,11 +118,37 @@ describe('strip', () => {
   });
 
   it('shows rounded figures once connected', () => {
-    const [latency, jitter, loss, stability] = strip(snap('ok'));
-    expect(latency).toMatchObject({ value: '43', unit: 'ms', none: false });
-    expect(jitter).toMatchObject({ value: '4', unit: 'ms' });
+    const [ping, jitter, loss, stability] = strip(snap('ok'));
+    expect(ping).toMatchObject({ key: 'ping', label: 'Ping', unit: 'ms', none: false });
+    expect(jitter).toMatchObject({ key: 'jitter', unit: 'ms', none: false });
     expect(loss).toMatchObject({ value: '0.0', unit: '%', label: 'Loss' });
     expect(stability?.value).toBe('0 poor spells');
+  });
+
+  it('ping is the round trip through the tunnel when the stream has a reading, and says so', () => {
+    const s = snap('ok');
+    const stream = { lossPermille: 0, rttMs: 8.4, jitterMs: 1.26, samples: 30, poorSpells: 0, poorNow: false };
+    const [ping, jitter] = strip({ ...s, stats: { ...s.stats, connected: true, stream } as typeof s.stats });
+    expect(ping).toMatchObject({ value: '8.4', unit: 'ms', raw: 8.4, context: 'round trip through the tunnel' });
+    expect(jitter).toMatchObject({ value: '1.3', unit: 'ms', context: 'through the tunnel' });
+    // At ten and above it is whole milliseconds.
+    const slow = { ...stream, rttMs: 42.6 };
+    expect(strip({ ...s, stats: { ...s.stats, connected: true, stream: slow } as typeof s.stats })[0]).toMatchObject({ value: '43' });
+  });
+
+  it('ping falls back to the network probe, and says it is not through the tunnel', () => {
+    const s = snap('ok');
+    const [ping] = strip({ ...s, stats: { ...s.stats, connected: true, stream: null } as typeof s.stats });
+    expect(ping?.value).toBe('43');
+    expect(ping?.context).toContain('not through the tunnel');
+    expect(ping?.raw).toBe(43);
+  });
+
+  it('a stream with no samples yet is not a reading', () => {
+    const s = snap('ok');
+    const stream = { lossPermille: 0, rttMs: 0, jitterMs: 0, samples: 0, poorSpells: 0, poorNow: false };
+    const [ping] = strip({ ...s, stats: { ...s.stats, connected: true, stream } as typeof s.stats });
+    expect(ping?.context).toContain('not through the tunnel');
   });
 
   it('loss and poor spells are the stream sent through the tunnel when there is one (T239), and say so', () => {

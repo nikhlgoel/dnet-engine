@@ -142,6 +142,13 @@ pub enum Request {
     /// gone a moment later, so a client that wants to know waits for the control pipe to go away. It can never leave
     /// traffic blocked, and the person who may send it is the person who may already `Disconnect`.
     Shutdown,
+    /// The window's own process id, so that the service can tell when the program was ended from outside (Task Manager's "End
+    /// task", a crash) and then quit completely, as if the person had asked to (T240). The service accepts only the id of this
+    /// installation's own `dnet-tray.exe`, and only from the interactive console user, like every change; it is a request to be
+    /// watched, never to act on a process. Asking again for an id already watched is not an error.
+    WatchApp {
+        pid: u32,
+    },
     /// The tail of the service's own log, for the person at the console (T219): what it decided and why, never what a program
     /// visited. It is a read, but the log is kept in a folder only administrators can open, so asking for it is held to the
     /// same standard as a change: the interactive console user. At most [`LOG_LINES_MAX`] lines, 1 or more.
@@ -409,6 +416,7 @@ impl Request {
             | SetKillSwitch { .. }
             | ReleaseGuard
             | Shutdown
+            | WatchApp { .. }
             | GetLog { .. }
             | GetSignals
             | ImportFeed(_)
@@ -1269,6 +1277,16 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
             only_fields(&value, &["request"])?;
             Request::Shutdown
         }
+        "WatchApp" => {
+            only_fields(&value, &["request", "pid"])?;
+            Request::WatchApp {
+                pid: field(&value, "pid")?
+                    .as_u64()
+                    .filter(|n| *n >= 1)
+                    .and_then(|n| u32::try_from(n).ok())
+                    .ok_or_else(|| invalid("`pid` must be a whole number of 1 or more"))?,
+            }
+        }
         "GetLog" => {
             only_fields(&value, &["request", "lines"])?;
             Request::GetLog {
@@ -1396,6 +1414,7 @@ pub fn encode_request(request: &Request) -> String {
         Request::SetKillSwitch { .. } => "SetKillSwitch",
         Request::ReleaseGuard => "ReleaseGuard",
         Request::Shutdown => "Shutdown",
+        Request::WatchApp { .. } => "WatchApp",
         Request::GetLog { .. } => "GetLog",
         Request::ImportFeed(_) => "ImportFeed",
         Request::FetchFeed => "FetchFeed",
@@ -1459,6 +1478,9 @@ pub fn encode_request(request: &Request) -> String {
         }
         Request::SetKillSwitch { enabled } => {
             object.insert("enabled".into(), Value::Bool(*enabled));
+        }
+        Request::WatchApp { pid } => {
+            object.insert("pid".into(), Value::from(*pid));
         }
         Request::GetLog { lines } => {
             object.insert("lines".into(), Value::from(*lines));

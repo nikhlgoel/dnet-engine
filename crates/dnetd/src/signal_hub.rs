@@ -61,6 +61,7 @@ impl SignalHub {
     }
 
     /// Replace the set of the person's own servers' addresses (a host given by name is not in it: only an address is known).
+    #[cfg_attr(not(windows), allow(dead_code))] // the Windows service sets it; the tests do too
     pub fn set_own_servers(&self, addresses: impl IntoIterator<Item = IpAddr>) {
         *self
             .own_servers

@@ -112,6 +112,10 @@ pub struct DnetService {
     /// A person has asked to quit completely: nothing may connect from now on, or the connection would be remembered as on
     /// again and come back at the next start.
     quitting: std::sync::atomic::AtomicBool,
+    /// The window programs that announced themselves, and whether one was ended from outside (T240).
+    apps: Mutex<crate::app_watch::AppWatch>,
+    /// What looks at processes for [`Request::WatchApp`]; none in a build that cannot.
+    processes: Option<Arc<dyn crate::app_watch::Processes>>,
 }
 
 /// Starts a requested check and says which network it will use, or that one is under way.
@@ -317,6 +321,8 @@ impl DnetService {
             inviting: crate::devices::Inviting::new(),
             stop: Arc::new(tokio::sync::Notify::new()),
             quitting: std::sync::atomic::AtomicBool::new(false),
+            apps: Mutex::new(crate::app_watch::AppWatch::new()),
+            processes: None,
             pending: Mutex::new(crate::approval::PendingChanges::new()),
             approving: Mutex::new(()),
             hold_changes: true,
@@ -539,6 +545,94 @@ impl DnetService {
         if let Some(Err(error)) = self.intent.as_ref().map(|i| i.remember_on(profile)) {
             tracing::warn!(%error, "the connection will not be resumed after a restart: it could not be remembered");
         }
+    }
+
+    /// Quit completely (T214): off, and not left on for the next start, and then the service stops. The tunnel is taken down, and
+    /// the firewall guard comes out with it, by the path every stop takes (the orchestrator's shutdown), which the service runs
+    /// after this answer: the answer does not wait for it. Used by the request and by the window being ended from outside.
+    fn quit_completely(&self) {
+        self.quitting
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        self.forget();
+        if let Some(orchestrator) = self.orchestrator() {
+            // An idle connection is not an error here: the person only wants it stopped.
+            let _ = orchestrator.disconnect();
+        }
+        // A moment later, so an answer reaches the client before the control pipe closes with the service.
+        let stop = Arc::clone(&self.stop);
+        match tokio::runtime::Handle::try_current() {
+            Ok(runtime) => {
+                runtime.spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+                    stop.notify_one();
+                });
+            }
+            Err(_) => stop.notify_one(),
+        }
+    }
+
+    /// One look at the watched windows. When one was ended from outside and none came back, quit, unless something holds the
+    /// quit back (see `app_watch`): the kill switch, a quit already under way, nobody at the console.
+    fn look_at_the_windows(&self, processes: &dyn crate::app_watch::Processes) {
+        self.look_at_the_windows_at(processes, std::time::Instant::now());
+    }
+
+    fn look_at_the_windows_at(
+        &self,
+        processes: &dyn crate::app_watch::Processes,
+        now: std::time::Instant,
+    ) {
+        let due = crate::app_watch::look(
+            &mut self.apps.lock().unwrap_or_else(PoisonError::into_inner),
+            processes,
+            now,
+        );
+        if due != crate::app_watch::Action::Quit {
+            return;
+        }
+        let kill_switch_on = self
+            .kill_switch
+            .as_ref()
+            .is_some_and(|(switch, _)| switch.enabled());
+        let quitting = self.quitting.load(std::sync::atomic::Ordering::SeqCst);
+        let somebody = (self.console)().is_some();
+        if crate::app_watch::goes_ahead(kill_switch_on, quitting, somebody) {
+            tracing::info!(
+                "the window program was ended from outside: quitting completely, as if asked to"
+            );
+            self.quit_completely();
+        } else {
+            tracing::info!(
+                kill_switch_on,
+                quitting,
+                somebody,
+                "the window program was ended from outside; the connection is left as it is"
+            );
+        }
+    }
+
+    /// Hand the service the thing that looks at processes (Windows builds, and tests with a fake).
+    #[cfg_attr(not(windows), allow(dead_code))]
+    pub fn with_processes(mut self, processes: Arc<dyn crate::app_watch::Processes>) -> Self {
+        self.processes = Some(processes);
+        self
+    }
+
+    /// Look at the watched window programs every couple of seconds (T240). It holds the service weakly, so it ends with it.
+    #[cfg(windows)]
+    pub fn keep_watching_the_app(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(crate::app_watch::EVERY).await;
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                if let Some(processes) = service.processes.clone() {
+                    service.look_at_the_windows(processes.as_ref());
+                }
+            }
+        })
     }
 
     fn forget(&self) {
@@ -839,6 +933,12 @@ impl DnetService {
             ))),
             Arc::new(crate::guard_control::WindowsGuard::new(undo)),
         );
+
+        // The window being ended from outside is a quit (T240): this installation's own tray program is the one watched.
+        let service = match crate::app_watch::SystemProcesses::beside_the_service() {
+            Some(processes) => service.with_processes(Arc::new(processes)),
+            None => service,
+        };
 
         // The server downloads this release carries, beside the service in the folder only administrators
         // can change (T150). Absent or unreadable, setting up a server answers that it is not available.
@@ -1470,25 +1570,39 @@ impl DnetService {
             // taken down, and the firewall guard comes out with it, by the path every stop takes (the orchestrator's
             // shutdown), which the service runs after this answer: the answer does not wait for it.
             Request::Shutdown => {
-                self.quitting
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                self.forget();
-                if let Some(orchestrator) = &orchestrator {
-                    // An idle connection is not an error here: the person only wants it stopped.
-                    let _ = orchestrator.disconnect();
-                }
                 tracing::info!("a person asked the service to quit completely");
-                // A moment later, so this answer reaches the client before the control pipe closes with the service.
-                let stop = Arc::clone(&self.stop);
-                match tokio::runtime::Handle::try_current() {
-                    Ok(runtime) => {
-                        runtime.spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                            stop.notify_one();
-                        });
-                    }
-                    Err(_) => stop.notify_one(),
+                self.quit_completely();
+                Ok(ACCEPTED.to_string())
+            }
+
+            // The window announces itself so that being ended from outside is a quit (T240). Only this installation's own
+            // program is accepted, and only from the console user (the request is a change like any other).
+            Request::WatchApp { pid } => {
+                let Some(processes) = &self.processes else {
+                    return Self::not_available("watching the window");
+                };
+                // A handful of windows is the most there can be; a program asking for more is not a window.
+                if self
+                    .apps
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .pids()
+                    .len()
+                    >= crate::app_watch::MOST_WATCHED
+                {
+                    return Err(IpcError::InvalidRequest {
+                        detail: "too many windows are already being watched".to_owned(),
+                    });
                 }
+                if !processes.adopt(*pid) {
+                    return Err(IpcError::InvalidRequest {
+                        detail: "that process is not this program's own window".to_owned(),
+                    });
+                }
+                self.apps
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .register(*pid);
                 Ok(ACCEPTED.to_string())
             }
 
@@ -2357,6 +2471,151 @@ mod tests {
         assert_eq!(
             json_of(svc.dispatch(&Request::GetGuard))["kill_switch"],
             false
+        );
+    }
+
+    // ------------------------------------------------------------------ T240: the window ended from outside
+
+    struct FakeProcesses {
+        ours: bool,
+        ended: Mutex<std::collections::HashMap<u32, crate::app_watch::Exit>>,
+    }
+
+    impl FakeProcesses {
+        fn new(ours: bool) -> Arc<Self> {
+            Arc::new(Self {
+                ours,
+                ended: Mutex::new(std::collections::HashMap::new()),
+            })
+        }
+        fn end(&self, pid: u32, how: crate::app_watch::Exit) {
+            self.ended.lock().unwrap().insert(pid, how);
+        }
+    }
+
+    impl crate::app_watch::Processes for FakeProcesses {
+        fn adopt(&self, _pid: u32) -> bool {
+            self.ours
+        }
+        fn poll(&self, pid: u32) -> Option<crate::app_watch::Exit> {
+            self.ended.lock().unwrap().remove(&pid)
+        }
+    }
+
+    fn later(base: std::time::Instant, secs: u64) -> std::time::Instant {
+        base + std::time::Duration::from_secs(secs)
+    }
+
+    #[test]
+    fn t240_only_this_programs_own_window_can_be_watched() {
+        let watch = Request::WatchApp { pid: 4242 };
+        // A build that cannot look at processes says so.
+        assert!(service().dispatch(&watch).is_err());
+        // A process that is not the installed tray program is refused, and nothing is watched.
+        let svc = service().with_processes(FakeProcesses::new(false));
+        assert!(matches!(
+            svc.dispatch(&watch),
+            Err(IpcError::InvalidRequest { .. })
+        ));
+        assert!(svc.apps.lock().unwrap().pids().is_empty());
+        // The right one is accepted, and asking again is not an error.
+        let svc = service().with_processes(FakeProcesses::new(true));
+        assert_eq!(svc.dispatch(&watch).unwrap(), ACCEPTED);
+        assert_eq!(svc.dispatch(&watch).unwrap(), ACCEPTED);
+        assert_eq!(svc.apps.lock().unwrap().pids(), [4242]);
+        // Only so many are watched: a program that keeps asking is not a window.
+        for pid in 1..=crate::app_watch::MOST_WATCHED as u32 {
+            let _ = svc.dispatch(&Request::WatchApp { pid });
+        }
+        assert!(svc.apps.lock().unwrap().pids().len() <= crate::app_watch::MOST_WATCHED);
+        assert!(matches!(
+            svc.dispatch(&Request::WatchApp { pid: 99_999 }),
+            Err(IpcError::InvalidRequest { .. })
+        ));
+        // It is a change like any other: only the console user may ask.
+        assert_eq!(watch.class(), RequestClass::Mutating);
+    }
+
+    #[test]
+    fn t240_a_window_ended_from_outside_quits_completely_after_the_grace_and_one_that_closed_itself_does_not(
+    ) {
+        use crate::app_watch::Exit;
+        let t = std::time::Instant::now();
+
+        let fake = FakeProcesses::new(true);
+        let svc = service().with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Abnormal);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        assert!(
+            !svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "not at once"
+        );
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 9));
+        assert!(
+            svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "quit after the grace"
+        );
+
+        let fake = FakeProcesses::new(true);
+        let svc = service().with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Clean);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 60));
+        assert!(
+            !svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "a program that closed itself is not a quit"
+        );
+    }
+
+    #[test]
+    fn t240_a_window_that_comes_back_in_the_grace_cancels_the_quit() {
+        use crate::app_watch::Exit;
+        let t = std::time::Instant::now();
+        let fake = FakeProcesses::new(true);
+        let svc = service().with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Abnormal);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        svc.dispatch(&Request::WatchApp { pid: 8 }).unwrap();
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 30));
+        assert!(!svc.quitting.load(std::sync::atomic::Ordering::SeqCst));
+    }
+
+    #[test]
+    fn t240_the_kill_switch_and_a_log_off_hold_the_quit_back() {
+        use crate::app_watch::Exit;
+        let t = std::time::Instant::now();
+        // The kill switch is on: its job is to hold the line when the program is not there.
+        let (svc, _guard, _) = service_with_kill_switch(Some(r#"{"version":1,"enabled":true}"#));
+        let fake = FakeProcesses::new(true);
+        let svc = svc.with_processes(fake.clone());
+        svc.dispatch(&Request::WatchApp { pid: 7 }).unwrap();
+        fake.end(7, Exit::Abnormal);
+        svc.look_at_the_windows_at(fake.as_ref(), t);
+        svc.look_at_the_windows_at(fake.as_ref(), later(t, 20));
+        assert!(
+            !svc.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "kill switch on"
+        );
+
+        // Nobody at the console: the window ended because the person logged off, which the connection is meant to survive.
+        let nobody = DnetService::new(
+            DomainState::seeded(),
+            Box::new(|| None),
+            Ok(Recovered::clean_for_tests()),
+        );
+        let fake = FakeProcesses::new(true);
+        let nobody = nobody.with_processes(fake.clone());
+        // `WatchApp` needs the console user, so the program was watched before the log-off: put it in directly.
+        nobody.apps.lock().unwrap().register(7);
+        fake.end(7, Exit::Abnormal);
+        nobody.look_at_the_windows_at(fake.as_ref(), t);
+        nobody.look_at_the_windows_at(fake.as_ref(), later(t, 20));
+        assert!(
+            !nobody.quitting.load(std::sync::atomic::Ordering::SeqCst),
+            "no one at the console"
         );
     }
 

@@ -33,7 +33,7 @@ The privilege boundary lives here. `dnet-tray` is unprivileged; `dnetd` is Local
 | Class | Requests | Authorization |
 |---|---|---|
 | **Read-only** | `GetVersion`, `GetState`, `GetSession`, `GetPaths`, `GetStats`, `GetComponents`, `GetGuard`, `ListEndpoints`, `ListProfiles`, `ListRules`, `GetDiagnostics`, `ListPending` | Authenticated caller |
-| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `Shutdown`, `GetLog`, `GetSignals`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
+| **Mutating** | `Connect`, `Disconnect`, `AddEndpoint`, `RemoveEndpoint`, `SetEndpointEnabled`, `AddRule`, `RemoveRule`, `SetProfileParams`, `EnableBrutal`, `DisableBrutal`, `SetEncryptedDnsHandling`, `SetKillSwitch`, `ReleaseGuard`, `Shutdown`, `WatchApp`, `GetLog`, `GetSignals`, `StartProvisioning`, `CancelProvisioning`, `RejectChange` | Interactive console user |
 | **Approval** | `ApproveChange` | An **elevated** client in the console session (any account: a standard user who types an administrator's credentials into the Windows prompt runs the approver as that administrator) |
 | **Stream** | `Subscribe` | Authenticated caller |
 
@@ -263,6 +263,18 @@ transport programs end. It never leaves traffic blocked. The answer means *accep
 service, so a client that wants to know it has stopped watches the service (`sc query`) and the programs, as the tray does.
 It cannot be refused for a connection that is up or being made (it is what ends them). The person who may send it may already
 `Disconnect`, so it gives no one more than they had.
+
+### The window ended from outside: `WatchApp` (T240)
+
+`WatchApp { "pid": <whole number, 1 or more> }` -> `{ "accepted": true }`. Class **Mutating** (the signed-in person). The window
+program tells the service its own process id. The service accepts only the id of **this installation's own `dnet-tray.exe`** (the
+one beside the service's program; the path is read from the process, not claimed by the client) and keeps a handle to it; any other
+id is an `InvalidRequest`, and a build that cannot look at processes answers "not available". Asking again for an id already
+watched is not an error. When that process ends with **a non-zero exit code** (ended from Task Manager, crashed) and no other window
+has announced itself within 8 seconds, the service does what `Shutdown` does. It does not, and says so in its log, when the kill
+switch is on (its job is to hold the line while the program is not there), when a quit is already under way, or when nobody is signed
+in at the console (a log-off or shutdown ends the window too, and the connection is meant to survive that). A window that closes
+itself (exit code 0) never causes a quit. The request grants nothing to act on a process: it only asks to be watched.
 
 ### The service's log: `GetLog` (T219)
 

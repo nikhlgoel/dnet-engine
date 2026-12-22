@@ -464,7 +464,7 @@ async fn the_lists_refuse_what_is_not_a_list() {
 #[tokio::test]
 async fn what_the_build_can_do_is_said_plainly() {
     let caps = Bridge::new(echo_ok(json!({}))).capabilities();
-    assert_eq!(caps, json!({ "provisioning": false, "updates": true }));
+    assert_eq!(caps, json!({ "provisioning": false, "updates": false }));
 }
 
 /// The sign-in page the window opens is the operating system's own probe address, which a portal sends a browser

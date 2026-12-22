@@ -63,6 +63,7 @@ fn ipc_17_each_configuration_request_round_trips() {
         Request::SetKillSwitch { enabled: false },
         Request::ReleaseGuard,
         Request::Shutdown,
+        Request::WatchApp { pid: 4242 },
         Request::GetLog { lines: 1 },
         Request::GetLog { lines: 2000 },
     ] {
@@ -605,4 +606,30 @@ fn t219_get_log_takes_a_bounded_line_count_and_nothing_else() {
     }
     // It is held to the standard of a change: only the interactive console user may ask.
     assert_eq!(Request::GetLog { lines: 1 }.class(), RequestClass::Mutating);
+}
+
+/// T240: the watch request takes one process id, a whole number of 1 or more, and nothing else; only the console user may ask.
+#[test]
+fn t240_watch_app_takes_one_process_id_and_nothing_else() {
+    for ok in [1u32, 4242, u32::MAX] {
+        let wire = json!({ "request": "WatchApp", "pid": ok }).to_string();
+        assert_eq!(decode_request(&wire), Ok(Request::WatchApp { pid: ok }));
+    }
+    for bad in [
+        json!({ "request": "WatchApp", "pid": 0 }),
+        json!({ "request": "WatchApp", "pid": -1 }),
+        json!({ "request": "WatchApp", "pid": 4_294_967_296u64 }),
+        json!({ "request": "WatchApp", "pid": 1.5 }),
+        json!({ "request": "WatchApp", "pid": "12" }),
+        json!({ "request": "WatchApp", "pid": null }),
+        json!({ "request": "WatchApp" }),
+        json!({ "request": "WatchApp", "pid": 12, "path": "x" }),
+    ] {
+        let wire = bad.to_string();
+        assert!(
+            matches!(decode_request(&wire), Err(IpcError::InvalidRequest { .. })),
+            "{wire}"
+        );
+    }
+    assert_eq!(Request::WatchApp { pid: 1 }.class(), RequestClass::Mutating);
 }

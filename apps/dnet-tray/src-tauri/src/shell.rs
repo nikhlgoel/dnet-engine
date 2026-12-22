@@ -384,16 +384,28 @@ async fn watch_state(app: AppHandle, shell: Arc<Shell>) {
     // Opening the program after a complete quit is a wish for it to work: the stopped service is started once, quietly
     // (no administrator prompt is raised by the program opening by itself).
     let mut tried_to_start = false;
+    // Tell the service this program's process id (T240), so that ending it from Task Manager is a quit and not a program
+    // left running with the old connection. Again after the service was away (it forgets), and no more than once a minute
+    // when it refuses (an older service does not know the request).
+    let mut announced = false;
+    let mut last_try: Option<std::time::Instant> = None;
     loop {
         let because = shell.last_because();
         match shell.bridge.snapshot(because.as_deref(), now_ms()).await {
             Ok(view) => {
+                if !announced && last_try.is_none_or(|t| t.elapsed() >= Duration::from_secs(60)) {
+                    last_try = Some(std::time::Instant::now());
+                    announced =
+                        shell.bridge.watch_app(std::process::id()).await["ok"] == Value::Bool(true);
+                }
                 apply_tray(&shell, tray::text(Some(&view)));
                 if shell.visible.load(Ordering::Relaxed) {
                     let _ = app.emit_to(WINDOW, "dnet:snapshot", &view);
                 }
             }
             Err(_) => {
+                announced = false;
+                last_try = None;
                 apply_tray(&shell, tray::text(None));
                 if !tried_to_start && !shell.lifecycle_busy.load(Ordering::SeqCst) {
                     tried_to_start = true;

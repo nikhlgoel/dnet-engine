@@ -149,6 +149,17 @@
   --dot-grid-step: 22px;
 }
 
+/* Depth and atmosphere, derived from the surface colours so that both themes get them and nothing can drift: a hairline of light
+ * on the top edge of a raised surface and a soft shadow under it (a card reads as an object, not a drawing), a fine grain on the
+ * ground (a flat fill looks like a mock-up; a faint grain looks like a made thing), and a vignette that settles the corners. */
+:root {
+  --edge-light: inset 0 1px 0 color-mix(in srgb, var(--c-text) 6%, transparent);
+  --shadow-card: 0 1px 2px color-mix(in srgb, var(--c-scrim) 45%, transparent), 0 8px 22px color-mix(in srgb, var(--c-scrim) 22%, transparent);
+  --vignette: radial-gradient(120% 95% at 50% 38%, transparent 58%, color-mix(in srgb, var(--c-scrim) 55%, transparent) 100%);
+  --grain: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.85' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .5 0 0 0 0 .5 0 0 0 0 .5 0 0 0 .5 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  --grain-opacity: 0.05;
+}
+
 /* ---- reduced motion: nothing moves; state is carried by shape and words --------------------- */
 @media (prefers-reduced-motion: reduce) {
   :root {

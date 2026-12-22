@@ -172,7 +172,7 @@
           style:left="{left(i, slot)}px"
           style:top="{slot.y}px"
         >
-          <Icon name={chip.kind === 'Wifi' ? 'wifi' : chip.kind === 'Cellular' ? 'cell' : 'eth'} size={22} />
+          <Icon name={chip.kind === 'Wifi' ? 'wifi' : chip.kind === 'Cellular' ? 'signal' : 'ethernet'} size={22} />
           <span class="name">{chip.title}</span>
           <span class="role">
             <svg class="mk" viewBox="0 0 10 10" aria-hidden="true">

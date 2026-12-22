@@ -24,6 +24,8 @@
 // will use them too. Their unit tests run on every platform.
 // What a person can safely hand over to explain a failure (T112); reached through the service.
 #[cfg_attr(not(windows), allow(dead_code))]
+mod app_watch;
+#[cfg_attr(not(windows), allow(dead_code))]
 mod approval;
 // What the Registry is told about each part (T170 step 2). Built and tested; the service does not call it
 // yet (the next step wires it to GetComponents), so it is unused on every platform until then.
@@ -244,6 +246,8 @@ pub(crate) fn build_service() -> std::sync::Arc<service_impl::DnetService> {
     service.keep_watching_for_probes();
     // A failure for want of a sign-in is tried again as soon as the network stops wanting one (T229).
     service.keep_watching_for_the_sign_in();
+    // And for the window being ended from outside (Task Manager's End task): that is a quit, not a program left running (T240).
+    service.keep_watching_the_app();
     // And keep trying while it is left on and down (T148): on a timer, and sooner when the network
     // changes. The change registration lives as long as the retries do.
     match dnet_netstate::notify::ChangeSource::start() {
