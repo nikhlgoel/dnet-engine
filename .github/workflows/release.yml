@@ -149,10 +149,18 @@ jobs:
             throw 'A signing key is set but installer/signing-cert.sha256 is missing: nothing would say whose key it is.'
           }
           $pfx = Join-Path $env:RUNNER_TEMP 'dnet-signing.pfx'
+          # A secret uploaded by piping in PowerShell can carry a byte-order mark or line breaks, which the decoder refuses.
+          # Only characters that can never be part of base64 are dropped from the key, and only a mark or a line break from
+          # the ends of the password. How many were dropped is said; the values never are. Which key it is, is still proven
+          # below against installer/signing-cert.sha256.
+          $b64 = $env:SIGN_PFX_BASE64 -replace '[^A-Za-z0-9+/=]', ''
+          $password = $env:SIGN_PFX_PASSWORD.Trim([char]0xFEFF, [char]13, [char]10)
+          $dropped = $env:SIGN_PFX_BASE64.Length - $b64.Length
+          if ($dropped -gt 0) { "::notice::$dropped character(s) that are not base64 were ignored in the signing key secret." }
           try {
-            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:SIGN_PFX_BASE64))
+            [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($b64))
             $imported = Import-PfxCertificate -FilePath $pfx -CertStoreLocation Cert:\CurrentUser\My `
-              -Password (ConvertTo-SecureString $env:SIGN_PFX_PASSWORD -AsPlainText -Force)
+              -Password (ConvertTo-SecureString $password -AsPlainText -Force)
           }
           finally {
             Remove-Item -LiteralPath $pfx -Force -ErrorAction SilentlyContinue
