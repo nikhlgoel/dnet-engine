@@ -13,7 +13,7 @@ function strings(value: unknown, path = 'en'): Array<[string, string]> {
 
 const ALL = [...strings(en), ...strings(disclosure, 'disclosure')];
 
-describe('voice (design-system §14, ADR-0006 §3)', () => {
+describe('voice (ADR-0006 §3)', () => {
   it('has strings to check', () => {
     expect(ALL.length).toBeGreaterThan(150);
   });

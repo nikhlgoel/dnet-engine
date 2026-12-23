@@ -4,7 +4,7 @@
 //! The service decides *when* the guard is in (the person's choice, a tunnel that is up); the operating system
 //! side lives in `dnet_netstate::guard_engine`. This trait is the seam between them, so the decisions are
 //! tested against a fake and the real firewall is only touched by the Windows implementation, which the lab VM
-//! has run (`testing/vm`).
+//! has run (the lab VM).
 //!
 //! `release` is the way out and is written to need nothing else to work: not the person's choice, not the
 //! journal, not a readable filter (conditions 3 and 4 of §5a).
@@ -411,7 +411,7 @@ mod lab_gate {
 }
 
 /// The real guard against the real firewall. **It changes the firewall**, so it never runs by default and never on a
-/// person's own computer: only in the lab VM (`testing/vm`), as an elevated run of the ignored tests (ADR-0006 §5a
+/// person's own computer: only in the lab VM, as an elevated run of the ignored tests (ADR-0006 §5a
 /// condition 5). It exists because the unit tests above use a fake, and the mutation run showed that nothing else would
 /// notice if the real methods did nothing (`engage`, `release` and `is_in` replaced by a constant all survived).
 #[cfg(all(test, windows))]

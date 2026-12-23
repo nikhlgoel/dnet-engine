@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The event stream's wire form and its fan-out (T125).
 //!
-//! Contract: `specs/001-network-resilience-client/contracts/ipc-protocol.md` §Subscribe. Every
+//! Every
 //! event carries a `because` that explains it (IPC-06); this module is where that is made true for
 //! every `ConnectionEvent`, including the ones whose domain form has no `because` of its own.
 //!

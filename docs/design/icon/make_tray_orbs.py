@@ -1,7 +1,7 @@
 """The tray's status orbs (T219): one round, coloured picture per state, readable at 16 pixels on a light or a dark taskbar.
 
 Each state has a colour AND a different shape inside the orb, so it still reads in greyscale and for anyone who cannot tell the
-colours apart (design-system principle: colour confirms, shape tells):
+colours apart (colour confirms, shape tells):
 
     off      a hollow grey ring with a small dot      (nothing is on)
     probe    a ring with an amber orb that swells and shrinks   (the one state that moves: something is being tried)

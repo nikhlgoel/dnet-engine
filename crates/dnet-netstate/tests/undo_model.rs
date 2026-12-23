@@ -219,7 +219,7 @@ proptest! {
                 Step::Disk(refusing) => disk.refusing.store(*refusing, Ordering::SeqCst),
                 Step::Reversals(failing) => machine.fail_reversals.set(*failing),
                 Step::Foreign(route) => {
-                    // Known limit, found by this test and recorded in tasks.md: if a reversal succeeded but
+                    // Known limit, found by this test: if a reversal succeeded but
                     // its journal write failed, the stale record stays, and a route that someone else later
                     // makes *identical* (same interface, destination and next hop) would be removed by the
                     // next restore. The record cannot tell whose route it is. So a foreign route is only

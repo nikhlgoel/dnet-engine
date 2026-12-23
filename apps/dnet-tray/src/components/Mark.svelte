@@ -1,5 +1,5 @@
 <script lang="ts" module>
-  /** The lamps the mark can show: the same five states the core and the tray show (design-system §5). */
+  /** The lamps the mark can show: the same five states the core and the tray show. */
   export type MarkLamp = 'off' | 'probe' | 'ok' | 'warn' | 'fail';
 
   let counter = 0;

@@ -3,12 +3,12 @@
  * (principle 7: the app shows, it does not compute), and this only turns it into words and a form.
  *
  * Nothing here invents a figure. A word, a number or a role on screen comes from the snapshot or from the
- * service's own `because` (principle: no claim without a source, design-system §17 rule 5).
+ * service's own `because` (principle: no claim without a source).
  */
 import { en, fill, plural } from './messages';
 import type { FailureCause, Lamp, PathView, Snapshot } from './model';
 
-/** The figure at the centre: its form is the state (design-system §5). */
+/** The figure at the centre: its form is the state. */
 export type Shape = 'ring' | 'sphere' | 'cube';
 
 export type ActionId =
@@ -32,11 +32,11 @@ export interface Look {
   action: { id: ActionId; label: string } | null;
   /** What a screen reader hears when the state changes. */
   announcement: string;
-  /** A failure interrupts; everything else waits its turn (design-system §15, 4.1.3). */
+  /** A failure interrupts; everything else waits its turn (WCAG 4.1.3). */
   assertive: boolean;
 }
 
-/** The button's label for each action: the window's own words, short, with a verb (design-system §14). */
+/** The button's label for each action: the window's own words, short, with a verb. */
 export const ACTION_LABEL: Record<ActionId, string> = {
   'open-login': en.actions.openLogin,
   'open-endpoints': en.actions.checkEndpoints,
@@ -46,7 +46,7 @@ export const ACTION_LABEL: Record<ActionId, string> = {
   'grant-rights': en.actions.grantRights,
 };
 
-/** What each failure cause offers as its one action (design-system §14). */
+/** What each failure cause offers as its one action. */
 export const ACTION_FOR_CAUSE: Record<FailureCause, ActionId> = {
   NoEndpointReachable: 'open-endpoints',
   AllProfilesBlocked: 'retry',
@@ -212,7 +212,7 @@ export function formatLoss(loss: number | null): string {
 export function chips(s: Snapshot): Chip[] {
   // Only the networks that are there: one that is unavailable (a cable that is not plugged in, a Wi-Fi that is off) says nothing the
   // person can use, and listing it made the panel look broken (the owner, 2026-12-21).
-  // Up to four chips fit; the rest are in the drawer (design-system §6).
+  // Up to four chips fit; the rest are in the drawer.
   return s.paths.paths
     .filter((p) => p.role !== 'Unusable')
     .slice(0, 4)

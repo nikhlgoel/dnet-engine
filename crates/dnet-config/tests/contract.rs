@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! T040 — primary-core configuration contract tests (CFG-01…CFG-07).
 //!
-//! See `specs/001-network-resilience-client/contracts/core-config.md` §1.2.
 
 use dnet_config::hysteria2::{
     Hysteria2ClientParams, Hysteria2Credentials, Hysteria2EndpointParams, Hysteria2Obfs,
@@ -869,7 +868,7 @@ fn cfg_08_hysteria2_refuses_missing_or_reused_credentials() {
 
 // ---------------------------------------------------------------- CFG-09 (T058)
 
-/// The borrowed TLS target is configuration, not a constant (Research-Critique §4.3): what
+/// The borrowed TLS target is configuration, not a constant: what
 /// goes in is what reaches the handshake (CC-11).
 #[test]
 fn cfg_09_reality_target_domain_is_configuration_not_a_constant() {

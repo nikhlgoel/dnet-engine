@@ -41,4 +41,4 @@ that one container. The pins file is the project's own, with only its download a
 
 It is one container on this computer's Docker. It says nothing about a cloud provider's network, its firewall in front
 of the machine, a real address that a network might block, or a second Ubuntu or Debian release. Those stay with the
-real server (`docs/owner-gates.md`).
+real server.

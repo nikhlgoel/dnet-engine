@@ -93,7 +93,7 @@ function Invoke-Endpoint {
 # Traffic shaping must be applied in BOTH containers. netem's `root` qdisc is
 # egress-only, so the utm shapes the upload path and the endpoint shapes the
 # download path. Shaping only the utm leaves bulk downloads undegraded - this
-# was measured, not assumed. See HARNESS-NOTES.md.
+# was measured, not assumed.
 $BIDIRECTIONAL = @('degrade.sh')
 
 function Test-Up {

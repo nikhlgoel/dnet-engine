@@ -1,5 +1,5 @@
 /**
- * The design rules that must not drift (design-system §4, §10, §17; ADR-0007 R4, R7), checked against the files
+ * The design rules that must not drift (ADR-0007 R4, R7), checked against the files
  * themselves: the contrast of every pair in both themes, no colour defined outside tokens.css, and none of the
  * constructs that would let a hostile string become markup or let the page reach the network.
  */
@@ -65,7 +65,7 @@ const ratio = (a: Rgb, b: Rgb): number => {
 };
 const mix = (a: Rgb, b: Rgb, p: number): Rgb => a.map((v, i) => Math.round(v * (1 - p) + (b[i] as number) * p)) as Rgb;
 
-/** The same 22 pairs as `docs/design/preview.html`, plus words on the ambient wash of each lamp (8): 30. */
+/** 22 pairs of colours, plus words on the ambient wash of each lamp (8): 30. */
 const CHECKS: Array<[string, string, number]> = [
   ['text', 'base', 4.5], ['text', 'card', 4.5], ['text', 'raised', 4.5],
   ['text-2', 'base', 4.5], ['text-2', 'card', 4.5], ['text-2', 'raised', 4.5],

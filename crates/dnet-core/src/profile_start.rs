@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T054 — Profile A start guard (AWG-01, research.md §R4).
+//! T054 — Profile A start guard (AWG-01).
 //!
 //! This is the **primary routing-loop prevention**. AmneziaWG (Profile A) installs a
 //! host route to the endpoint via the *physical gateway*. With no gateway on the

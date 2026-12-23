@@ -2,7 +2,7 @@
 //! DNet Engine build tooling.
 //!
 //! `verify-vendor` and `lint-branding` enforce the two binding licence obligations
-//! recorded in `.specify/memory/constitution.md`. They run in CI and fail the build.
+//! recorded in `THIRD-PARTY-NOTICES.md` and ADR-0004. They run in CI and fail the build.
 
 use anyhow::{bail, Result};
 use std::path::PathBuf;

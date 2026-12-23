@@ -11,7 +11,7 @@
 //!
 //! Wintun is never built from source and never extracted from another product: its
 //! source is GPLv2 (incompatible with this project's GPLv3) and its prebuilt licence
-//! §3(a) forbids extraction. See `docs/adr/0004-vendored-binary-pins.md`.
+//! §3(a) forbids extraction. See `THIRD-PARTY-NOTICES.md`.
 //!
 //! Nor may a core carry its own embedded copy. The primary core's TUN dependency compiles
 //! the DLL into the executable upstream. `fetch-vendor` patches that loader (a Go module
@@ -510,7 +510,7 @@ fn write_provenance(dest: &Path, src: &GoSource, size: u64, fingerprint: &str) -
          built by:    cargo xtask fetch-vendor\n\n\
          fingerprint: {}\n\n\
          This binary was built from the exact commit above, with the patches listed. See\n\
-         `docs/adr/0004-vendored-binary-pins.md` and `THIRD-PARTY-NOTICES.md`.\n",
+         `THIRD-PARTY-NOTICES.md`.\n",
         src.repo,
         src.version,
         src.commit,

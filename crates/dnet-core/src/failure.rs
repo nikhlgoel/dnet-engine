@@ -123,7 +123,7 @@ pub fn core_description(core: &CoreBinding) -> &'static str {
 
 /// Explain a cause. Every cause has its own title, detail and action.
 ///
-/// Written for a person with no technical background (design-system §14): what happened in everyday words, what it means
+/// Written for a person with no technical background: what happened in everyday words, what it means
 /// right now, and one thing to try. No jargon where a plain word does ("server", not "endpoint"), and nothing claimed
 /// about the person's internet that the service does not know.
 pub fn explain(cause: &FailureCause) -> Explanation {

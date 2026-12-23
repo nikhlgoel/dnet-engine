@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T080 — learning that the network changed, without polling (research.md §R9).
+//! T080 — learning that the network changed, without polling.
 //!
 //! Windows tells a program when interfaces, addresses or routes change; asking every few seconds
 //! would be slower to notice and a steady cost while idle (SC-014). Two pieces:

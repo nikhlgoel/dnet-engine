@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T160 — changes that redirect traffic wait for an elevated client (ADR-0008 F13;
-//! `docs/research/2026-10-31-solutions.md` section 3.2).
+//! T160 — changes that redirect traffic wait for an elevated client (ADR-0008 F13).
 //!
 //! A program running as the console user can do everything the person can do from the window, so it
 //! can also point the connection at a server of its own. A change that does that is therefore *held*

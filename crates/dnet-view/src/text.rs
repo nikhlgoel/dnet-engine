@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T100 — text from the service, made safe to hand to a web view (design-system §14, §17 rule 2).
+//! T100 — text from the service, made safe to hand to a web view.
 //!
 //! The window cleans every string again on its side (`sanitize.ts`); this is the same rule applied here, so a
 //! string is clean at both ends of the door and the two cannot be played against each other. Control

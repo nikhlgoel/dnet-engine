@@ -73,7 +73,7 @@ export const RELEASES: readonly Release[] = [
       {
         title: 'Sign-in pages work, and clear themselves',
         body:
-          'Open login page now opens the address Windows itself uses for it. And once the network stops asking you to sign in, DNet connects again within a few seconds instead of waiting for its next try. Found on a college network; checked by tests, not yet there.',
+          'Open login page now opens the address Windows itself uses for it. And once the network stops asking you to sign in, DNet connects again within a few seconds instead of waiting for its next try. Found on a restricted network; checked by tests, not yet there.',
       },
       {
         title: 'A Notices page for attacks on the network',

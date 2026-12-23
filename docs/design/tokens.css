@@ -2,8 +2,8 @@
  * DNet Engine — design tokens. The single source of truth for the tray application's look.
  * apps/dnet-tray imports this file (T099); nothing else may define a colour, a size or a duration.
  *
- * Every pair of colours below is checked against WCAG 2.2 (docs/design/design-system.md §4) and the
- * check is repeated live on docs/design/preview.html. Change a value only together with that check.
+ * Every pair of colours below is checked against WCAG 2.2, and the
+ * check is repeated by the window's tests. Change a value only together with that check.
  *
  * Reading the palette:  ink (the surfaces: a cool slate) · paper (the one action colour) · accent (a cool blue: where you are, what opens) ·
  * lamps (state, and only state: green means connected and nothing else).
@@ -14,8 +14,8 @@
   color-scheme: dark light;
 
   /* ---- type ------------------------------------------------------------------------------
-   * Stand-ins that exist on every Windows 11 machine. The shipped faces are a decision for the owner
-   * (design-system.md §5); these keep working if the bundled fonts fail to load. */
+   * Stand-ins that exist on every Windows 11 machine. The shipped faces are still to be chosen;
+   * these keep working if the bundled fonts fail to load. */
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif;
   /* The "instrument" voice: state words, labels, the wordmark. Bahnschrift is a DIN-style variable face
    * that ships with Windows 10/11, so it costs no payload; elsewhere the fallback is the UI face. */
@@ -142,7 +142,7 @@
 }
 
 /* The ambient tint: the whole stage takes a faint wash of the current lamp colour, so the state is felt
- * before it is read. Capped at 6 % so that text on it keeps its contrast (checked on preview.html). */
+ * before it is read. Capped at 6 % so that text on it keeps its contrast (checked by the tests). */
 :root {
   --ambient-strength: 6%;
   --dot-grid: color-mix(in srgb, var(--c-text) 8%, transparent);

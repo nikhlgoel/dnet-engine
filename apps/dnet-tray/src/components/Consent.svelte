@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * A consent (design-system §13): a modal <dialog> that states the consequence. The rules, all of them
+   * A consent: a modal <dialog> that states the consequence. The rules, all of them
    * enforced here so no caller can forget one:
    *
    * - the two buttons have equal weight (neither is the filled primary);

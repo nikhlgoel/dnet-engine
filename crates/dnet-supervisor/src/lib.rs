@@ -11,7 +11,6 @@
 //! against the [`CoreRuntime`] seam so a recording fake asserts them, exactly as the
 //! contract requires; [`windows_runtime::WindowsCoreRuntime`] performs them for real.
 //!
-//! See `specs/001-network-resilience-client/contracts/core-config.md` §3.
 
 pub mod child;
 pub mod error;

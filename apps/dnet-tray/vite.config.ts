@@ -3,7 +3,7 @@ import { svelteTesting } from '@testing-library/svelte/vite';
 import { defineConfig, type Plugin } from 'vite';
 
 /**
- * ADR-0007 R4 / design-system §17: Content-Security-Policy `default-src 'self'`, no remote content, no
+ * ADR-0007 R4: Content-Security-Policy `default-src 'self'`, no remote content, no
  * inline script. Added to the built page only: the dev server injects inline styles for hot reload.
  * No `{@html}` and no inline style attributes exist in the app, so nothing needs `unsafe-inline`.
  */

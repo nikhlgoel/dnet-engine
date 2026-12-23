@@ -10,21 +10,11 @@ Please read [`CODE_OF_CONDUCT.md`](CODE_OF_CONDUCT.md) first, and
 
 DNet Engine keeps a connection to **a server the user runs** going when the network changes. It is not a
 bypass tool, ships no server, and does not promise to get past any block. Changes that turn it into one
-(for example built-in servers, shared keys, or wording that sells evasion) will not be accepted. The
-binding principles are in [`.specify/memory/constitution.md`](.specify/memory/constitution.md).
+(for example built-in servers, shared keys, or wording that sells evasion) will not be accepted.
 
 ## Where to start
 
-Read these in order; when they disagree, the earlier one wins:
-
-1. [`.specify/memory/constitution.md`](.specify/memory/constitution.md): principles and licence duties.
-2. [`docs/Research-Critique.md`](docs/Research-Critique.md): decisions D1 to D10 and open items.
-3. [`specs/001-network-resilience-client/tasks.md`](specs/001-network-resilience-client/tasks.md): the
-   dated list of work, with notes on what is done and what is open.
-4. [`docs/adr/`](docs/adr/): decisions that amend the above.
-
-Work starts from a task in `tasks.md`. If you want to change something that is not there, open an issue
-first so we can agree on it before you spend time on it.
+Open an issue before starting on anything large, so we can agree on it before you spend time on it.
 
 ## Setting up
 
@@ -61,7 +51,7 @@ pnpm install --frozen-lockfile && pnpm check && pnpm test && pnpm build
 Tests marked `#[ignore]` touch the real routing table or named pipes and need an elevated shell
 (`cargo test --workspace -- --ignored` from a prompt started as administrator). Say in your pull request if you
 ran them. **Do not run the ones that change the firewall on a computer you use**: they are marked as such, and they
-are for a throwaway virtual machine (`testing/vm/README.md`).
+are for a throwaway virtual machine.
 
 ## Rules that are easy to break
 
@@ -74,7 +64,7 @@ are for a throwaway virtual machine (`testing/vm/README.md`).
 - **Do not name the primary transport core, WireGuard or Wintun in any user-visible text** (UI strings,
   installer manifests, the website). In code the core is `primary_core`. `lint-branding` enforces this.
 - **Wintun is the vendor-signed prebuilt DLL only,** as a separate file. No Wintun source, no copy inside
-  another executable, and no kernel driver without an ADR.
+  another executable, and no kernel driver.
 - **No hardcoded endpoints, keys or institution-specific tuning,** and no project-run shared servers.
 - **`dnet-core` does no I/O.** Put operating-system effects behind a trait in the crate that owns them and
   test the order of operations against a fake.
@@ -84,17 +74,14 @@ are for a throwaway virtual machine (`testing/vm/README.md`).
 - **A security review is required** for any change to the IPC boundary, privileged operations, key or
   credential handling, routing or DNS changes, the undo path, the profile feed or core configuration
   generation. Say in the pull request what you checked.
-- A change that departs from a mandated technology, a deferral boundary or a non-negotiable principle
-  needs an ADR in `docs/adr/`.
 
 ## Commits and pull requests
 
 - Use conventional-commit subjects (`feat:`, `fix:`, `docs:`, `test:`, `chore:`, `ci:`) that say precisely
-  what the commit changes, and name the task from `tasks.md` when there is one, for example
-  `fix(ipc): refuse an oversized frame (T123)`.
-- Prefer one commit per finished piece of work, with its code, tests and task note together.
+  what the commit changes, for example
+  `fix(ipc): refuse an oversized frame`.
+- Prefer one commit per finished piece of work, with its code and tests together.
 - Keep a pull request to one subject. Pull requests are squash-merged.
-- Update the task's note in `tasks.md` and any contract or ADR your change affects, in the same pull request.
 
 ## Licence
 

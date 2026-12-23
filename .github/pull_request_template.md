@@ -1,6 +1,6 @@
 ## What this changes
 
-<!-- One or two sentences, and the task from specs/001-network-resilience-client/tasks.md (for example T123). -->
+<!-- One or two sentences. -->
 
 ## How it was checked
 
@@ -15,7 +15,6 @@
 ## Before merging
 
 - [ ] A test failed first, for the right reason
-- [ ] The task's note in `tasks.md` (and any contract or ADR) is updated
 - [ ] No endpoint, key or institution-specific value is hardcoded
 - [ ] If this touches the IPC boundary, privileged operations, keys or credentials, routing or DNS, the
       undo path, the profile feed or core configuration: what was reviewed is written below

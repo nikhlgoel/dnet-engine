@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! ETW real-time session; connect-time PID attribution.
 //!
-//! See `specs/001-network-resilience-client/` for the governing specification, and
-//! `docs/adr/0001-etw-attribution.md` for the measurement that decided this exists and the byte-order
+//! ADR-0001 records the measurement that decided this exists and the byte-order
 //! finding that every decoder here depends on.
 //!
 //! - [`attribution`] (T075): what one connect event says. Pure; the process id is the payload's, the ports

@@ -10,7 +10,7 @@ function raw(state: MockState, networks: MockNetworks = 'two', cause: FailureCau
   return rawSnapshot({ state, networks, cause }, 1_000) as Record<string, unknown>;
 }
 
-describe('plain (design-system §17: every string from the service is hostile)', () => {
+describe('plain (every string from the service is hostile)', () => {
   it('turns control, bidi and zero-width characters into ?', () => {
     expect(plain('a\u0007b')).toBe('a?b');
     expect(plain('a\u202eb')).toBe('a?b');

@@ -3,7 +3,7 @@
 //!
 //! The three root public keys, two of which must sign every keys document, and the lowest keys version
 //! this build accepts. They are **not here yet**: they come out of the offline key ceremony described in
-//! `docs/feed-publishing.md`, in which the owner generates three keys on separate media and nothing
+//! the key ceremony, in which the owner generates three keys on separate media and nothing
 //! secret ever touches a networked machine. Until then [`ROOT_KEYS`] is `None`, the service has no feed
 //! machinery at all, and everything that depends on a feed answers that it is not available. That is
 //! the safe state: a build with no anchor cannot be made to accept a feed by anyone.

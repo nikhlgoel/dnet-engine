@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T162 — noticing that the machine was frozen (`docs/research/2026-10-31-solutions.md` section 6).
+//! T162 — noticing that the machine was frozen.
 //!
 //! A laptop that sleeps does not always say so: on Modern Standby the old suspend messages are not a
 //! reliable signal. What cannot be hidden is time. A service that ticks every second and finds that

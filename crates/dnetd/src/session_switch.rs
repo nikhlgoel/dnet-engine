@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T157 — move the session to another carrier and make sure it follows (ADR-0008;
-//! `docs/research/2026-10-31-solutions.md` §1.3 to 1.5).
+//! T157 — move the session to another carrier and make sure it follows (ADR-0008).
 //!
 //! Three small parts, each testable without the core:
 //!
@@ -11,7 +10,7 @@
 //!   use), written by hand so no HTTP library comes near a secret and the reply is read with a bound;
 //! - the **nudge**: right after a switch the far end keeps sending to the old path until it hears from the new
 //!   one, so small connection attempts go through the session every 250 ms until one succeeds or five seconds
-//!   pass. Measured on the pinned core (`testing/spike-carrier`): without it the largest stall was 12.6 s, with it
+//!   pass. Measured on the pinned core (a loopback experiment): without it the largest stall was 12.6 s, with it
 //!   0.02 s for a planned switch.
 //!
 //! **Not wired yet.** Nothing starts a session until the server profile (T158) and the per-device credentials

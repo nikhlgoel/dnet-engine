@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T163 — the cores die with the service (audit E11; `docs/research/2026-10-31-solutions.md` section 5).
+//! T163 — the cores die with the service (audit E11).
 //!
 //! Both cores run as SYSTEM and parse what strangers send them. `kill_on_drop` ends a core when the service
 //! drops its handle, but a **crash** of the service, or a kill of its process, leaves the cores running with

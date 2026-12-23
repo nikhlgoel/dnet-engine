@@ -64,7 +64,7 @@ verify-vendor` scans the built cores and fails the build if one does.
   - No embedded copies. The primary core's upstream build carried its own embedded copy of
     this DLL. We build it with a patched loader instead (see *Primary transport core*), and
     `verify-vendor` scans the built executables to confirm that no copy remains
-    (`docs/adr/0004-vendored-binary-pins.md`, Finding 4).
+    (Finding 4 of the vendoring audit).
   - The DLL is not modified, reverse engineered, or derived from.
   - Per §3(e), DNet Engine does not use the WireGuard LLC, WireGuard project, or Wintun
     names to endorse or promote itself. This attribution notice and the About screen are
@@ -86,7 +86,7 @@ verify-vendor` scans the built cores and fails the build if one does.
   - No DNet Engine profile uses them, and a config contract test keeps it that way.
   - `cargo xtask verify-vendor` fails the build if the driver reappears inside the core.
 - Recorded here because it would otherwise be an undisclosed kernel-mode component of a
-  LocalSystem service (`docs/adr/0004-vendored-binary-pins.md`, Finding 4).
+  LocalSystem service (Finding 4 of the vendoring audit).
 
 ---
 

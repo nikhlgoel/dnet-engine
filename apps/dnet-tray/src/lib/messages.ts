@@ -1,5 +1,5 @@
 /**
- * Every sentence the window says, in one place, with named placeholders (design-system §16: no sentence is a
+ * Every sentence the window says, in one place, with named placeholders (no sentence is a
  * concatenation, so a translation can reorder). English only in v1; the door is kept open.
  *
  * Voice (§14): plain, active, present tense, concrete numbers; says what changed and why. Never "Oops", an

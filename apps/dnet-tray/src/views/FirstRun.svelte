@@ -10,7 +10,7 @@
   const use = en.consent.acceptableUse;
   let step = $state<0 | 1 | 2>(0);
 
-  /** The exact text the person saw is what is recorded with the time (design-system §13). */
+  /** The exact text the person saw is what is recorded with the time. */
   function accept(): void {
     app.acknowledgeAcceptableUse([use.title, use.body, use.consequence, use.note].join('\n'));
     step = 1;

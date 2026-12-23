@@ -4,18 +4,13 @@ What changed, for someone who uses the program. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/); versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-The day-by-day record of how each part was built and tested is
-[`specs/001-network-resilience-client/tasks.md`](specs/001-network-resilience-client/tasks.md). This file is
-the short version.
-
 ## [Unreleased]
 
 ## [0.2.2] - 2026-12-22
 
 **The first release, published as a pre-release.** Everything below is in the repository and tested there, in a simulated
 hostile network, a Windows lab and, where it says so, a clean Windows machine; it has been run on the author's own computers
-and servers, but not across a test matrix of real networks. The checks that need one are listed in
-[`docs/owner-gates.md`](docs/owner-gates.md).
+and servers, but not across a test matrix of real networks.
 
 ### Loss and poor spells that mean something
 
@@ -37,9 +32,8 @@ The Notices page no longer says "a device on this network tried several ports on
 
 - **A Notices page** with a bell in the top bar, and `dnetctl signals`, for what DNet Engine notices that looks like someone on
   the network trying something with your computer: what it was, how serious, when, how many times, and the details (an address,
-  say) to keep or to hand to someone. It says plainly that nothing is ever sent to the other device (see
-  `docs/adr/0011-public-wifi-active-defense.md`, which also records that DNet Engine will never answer or act against another
-  device).
+  say) to keep or to hand to someone. It says plainly that nothing is ever sent to the other device: DNet Engine
+  never answers or acts against another device.
 - **The first thing it notices: another device answering for your router.** The usual public Wi-Fi attack. DNet Engine reads
   your computer's own table of which hardware address answers for the router (it sends nothing) and, if that changes, says so
   with both addresses: a Warning for one change, Critical when two devices keep taking turns. A replaced router also looks like
@@ -73,20 +67,15 @@ The Notices page no longer says "a device on this network tried several ports on
 
 ### Adding a friend takes one step, not ten
 
-- **"Add a friend's device" no longer needs a terminal.** Paste your friend's request, choose the key file you log in to your server with, and click one button: DNet Engine logs in to your server over `ssh` (the one on your computer), adds your friend, and gives you the invite to send back, after the one Windows approval it always asked. Your friend's key still never leaves their computer, and yours never leaves yours. The old way, with the commands to paste yourself, is still there under "I would rather do it by hand". Tested against a real server; see `docs/adr/0013-add-a-friend-over-ssh.md` for what it does and does not guard against.
+- **"Add a friend's device" no longer needs a terminal.** Paste your friend's request, choose the key file you log in to your server with, and click one button: DNet Engine logs in to your server over `ssh` (the one on your computer), adds your friend, and gives you the invite to send back, after the one Windows approval it always asked. Your friend's key still never leaves their computer, and yours never leaves yours. The old way, with the commands to paste yourself, is still there under "I would rather do it by hand". Tested against a real server.
 
-### Remote tools (Parsec) on a restrictive network
+### Remote tools on a restrictive network
 
 - **New servers listen on port 443** (TCP and UDP), the one port a network that allows only web traffic lets out; they used to use
   8443 and 44443, which such a network blocks. Existing servers keep their old ports and now also answer on 443.
 - **The server's exit now accepts a stranger's packet** for the ports a connection uses (a "full cone" exit), which is what lets a
-  friend on a strict mobile network reach you for a direct Parsec link. Turn off with `open_exit` in the server plan.
+  friend on a strict mobile network reach you for a direct link. Turn off with `open_exit` in the server plan.
 - **The server setup checks itself before it hands you the result:** it confirms that each carrier is listening where the result says, that the friend-reachable exit is open, and that the site the TCP method imitates answers from the server, and stops with a plain message if not. New servers imitate a large, well-known site by default.
-- **`docs/parsec-and-restricted-networks.md`** says why Parsec fails on such a network, who needs DNet Engine (only the person on the
-  restricted network, when the other side's network is not strict; both is the most reliable), and the three rules the cloud
-  provider's own firewall still needs (TCP 443, UDP 443, UDP 32768-60999). **Until those are added, none of it works from the
-  internet**, and nothing was tried on a college network.
-
 ### Sign-in pages: the right address, and no waiting after you have signed in
 
 - **"Open login page" now opens the address Windows itself uses** (`www.msftconnecttest.com/redirect`), which a sign-in page of the
@@ -95,7 +84,7 @@ The Notices page no longer says "a device on this network tried several ports on
   sign-in, DNet Engine asks the network every five seconds and connects again the moment it is open, instead of at the next
   retry (up to five minutes later).
 - **A network that only moves the test page** (to https, or between `www.` and the bare name) **is no longer taken for a sign-in page.**
-  Found on a college network; checked by tests, not yet on that network.
+  Found on a restricted network; checked by tests, not yet on that network.
 
 ### A steadier connection, and numbers you can read
 
@@ -108,14 +97,10 @@ The Notices page no longer says "a device on this network tried several ports on
   the time a check takes through the connection, how much it varies and how many checks got no answer, from the checks that were
   already being made. Seen in the lab on one connection (70 ms, 17 ms, 0 % loss); not yet on a real network.
 
-### Read the log yourself, and check Parsec before you try it
+### Read the log yourself
 
 - **`dnetctl logs`** shows the end of the service's own log (what it decided and why) to you, the signed-in person, without
   administrator rights. `--lines N` for how many. It is the lasting answer to a log nobody could open.
-- **`Check-RemoteTools.ps1`** tests, on one computer, what Parsec needs (its names resolving quickly, its website and STUN
-  server reachable, the same public port for every server, IPv6 switched on in Windows) and names the Parsec error each
-  failure would show. Run it on both computers before a session. It is a check of the network path, not a guarantee that the
-  two computers will connect.
 
 ### A clearer window, tray and upgrades
 
@@ -131,7 +116,7 @@ The Notices page no longer says "a device on this network tried several ports on
 
 ### Peer-to-peer programs and remote desktop
 
-- **Programs that connect two computers directly (remote desktop such as Parsec, AnyDesk, TeamViewer, RustDesk,
+- **Programs that connect two computers directly (remote-desktop tools,
   Tailscale; video calls; games) were told an address nobody could reach**, so they reported that they could not make a
   peer-to-peer connection. The names they use to find out their own address (any `stun` or `turn` server, and the
   domains of those programs) are now looked up through the tunnel and answered with their real address. Measured in the
@@ -148,9 +133,9 @@ The Notices page no longer says "a device on this network tried several ports on
 - **Fixed: some programs froze ("not responding") for 11 to 12 seconds whenever they asked for an address type or name
   DNet Engine does not serve** (an IPv6 address, a text record, a name it blocks on purpose, and so on): the program was
   being told "refused", and Windows waits and retries. Those questions are now answered "there is none" at once, and
-  the lookups for Parsec-style names are asked of a plain resolver through the tunnel, which also made the first one
+  the lookups for those names are asked of a plain resolver through the tunnel, which also made the first one
   after connecting fast. Measured in the lab on both methods: every lookup 2 to 340 ms (it was 11 to 12 s). **Both
-  computers need the new build.** Whether two people on the same server now get a Parsec connection was not yet retried.
+  computers need the new build.** Whether two people on the same server now get a direct connection was not yet retried.
 - **New check for you and a friend:** `testing\real-network\Test-PeerLink.ps1`, run on both computers at once with each
   other's address, says whether a direct connection works between you.
 

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! T125 — IPC payloads for connect, disconnect, status and the event stream.
 //!
-//! Contract: `specs/001-network-resilience-client/contracts/ipc-protocol.md`. Written before the
+//! Written before the
 //! implementation (Constitution Principle IV). The caller is hostile input (Principle V), so the
 //! decode side is tested for what it *refuses* as much as for what it accepts.
 //!
