@@ -257,7 +257,7 @@ The Notices page no longer says "a device on this network tried several ports on
 
 ### Known limits
 
-- The kill switch is not a guarantee: see above, and the [README](README.md#read-this-before-relying-on-it).
+- The kill switch is not a guarantee: see above, and the [README](README.md#limits).
 - Rules by program are best-effort and not connected to the service yet.
 - Every method is treated as one that drops open transfers when the network changes, until a recorded
   measurement says otherwise.
