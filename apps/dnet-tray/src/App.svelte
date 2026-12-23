@@ -488,7 +488,7 @@
     flex: 1;
   }
 
-  /* A page is entered with a short rise and fade (design-system §4). It plays when its elements are made, that is,
+  /* A page is entered with a short rise and fade. It plays when its elements are made, that is,
      when the view changes, and never for a state update, which only changes text in place. */
   .stage > :global(*) {
     animation: enter var(--dur-2) var(--ease) backwards;

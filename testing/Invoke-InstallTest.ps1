@@ -67,7 +67,7 @@ if ($UninstallOnly) {
     if (-not (Test-Path $uninstaller)) { Write-Host 'Nothing to uninstall: uninstall.exe is not there.' -ForegroundColor Red; exit 2 }
 }
 else {
-    if (-not $Installer -or -not (Test-Path $Installer)) { Write-Host 'No installer found. Build it first: LOCAL-COMMANDS 7.1 and 7.2.' -ForegroundColor Red; exit 2 }
+    if (-not $Installer -or -not (Test-Path $Installer)) { Write-Host 'No installer found. Build it first (stage-installer, then pnpm installer).' -ForegroundColor Red; exit 2 }
     if (Test-Path $installDir) { Write-Host "$installDir already exists. This test needs a machine without DNet Engine; uninstall it first." -ForegroundColor Red; exit 2 }
     if (Get-Service -Name 'DNetEngine' -ErrorAction SilentlyContinue) { Write-Host 'A DNetEngine service already exists. Remove it first.' -ForegroundColor Red; exit 2 }
     if (Get-Process -Name dnetd -ErrorAction SilentlyContinue) { Write-Host 'A dnetd.exe is running (a development service holds the control pipe). Stop it first: taskkill /im dnetd.exe /f' -ForegroundColor Red; exit 2 }

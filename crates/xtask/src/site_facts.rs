@@ -99,17 +99,10 @@ mod tests {
             !page.contains("Installer Not built"),
             "an installer is written"
         );
-        // What the sentence rests on: the signing scripts and the install test exist, and the task list records the run.
+        // What the sentence rests on: the signing scripts and the install test exist.
         for file in ["installer/Sign-Files.ps1", "testing/Invoke-InstallTest.ps1"] {
             assert!(root().join(file).is_file(), "{file}");
         }
-        let tasks = read("specs/001-network-resilience-client/tasks.md");
-        assert!(
-            tasks.contains(
-                "Install, signing and the release pipeline proven on a clean Windows machine"
-            ),
-            "the record of the run that the page's sentence rests on"
-        );
         assert!(
             !page.contains("not yet built or run on Windows"),
             "the installer has been built and run"
@@ -208,10 +201,7 @@ mod tests {
 
         // The kill switch. While the service does not put the guard in, the page says it is not built; once it does
         // (`engage_guard` in the effects, and the person's choice in `killswitch.rs`), it says what is true of that:
-        // optional, off by default, tried in a lab and not on a real network. While the task is open it never claims
-        // more than that.
-        let tasks = read("specs/001-network-resilience-client/tasks.md");
-        let guard_open = tasks.lines().any(|l| l.starts_with("- [ ] T161 "));
+        // optional, off by default, tried in a lab and not on a real network.
         let wired = read("crates/dnetd/src/effects.rs").contains("fn engage_guard")
             && root().join("crates/dnetd/src/killswitch.rs").is_file();
         if wired {
@@ -224,12 +214,10 @@ mod tests {
                 page.contains("lab virtual machine"),
                 "where it has been tried"
             );
-            if guard_open {
-                assert!(
-                    page.contains("not yet tried on a real network"),
-                    "the task is open: say what has not been done"
-                );
-            }
+            assert!(
+                page.contains("not yet tried on a real network"),
+                "say what has not been done"
+            );
             // Whether the guard survives a restart of the service is a fact about the start-up recovery.
             let keeps = read("crates/dnetd/src/recovery.rs")
                 .contains("pub fn recover_at_start_keeping_the_guard")
@@ -239,8 +227,8 @@ mod tests {
                 keeps,
                 "the page and the start-up recovery must agree on whether the guard survives a restart"
             );
-        } else if guard_open {
-            assert!(page.contains("not built yet"), "the guard is an open task");
+        } else {
+            assert!(page.contains("not built yet"), "the guard is not wired in");
         }
     }
 
@@ -324,50 +312,6 @@ mod tests {
         );
     }
 
-    // ------------------------------------------------------------------ the task list's own table
-
-    /// The "Where it stands" table at the top of the task list is counted from the checkboxes below it. It is
-    /// written by hand and a count that is not true is worse than none, so this fails when they drift.
-    #[test]
-    fn the_task_lists_status_table_matches_its_checkboxes() {
-        let tasks = read("specs/001-network-resilience-client/tasks.md");
-        let (mut done, mut partly, mut open) = (0usize, 0usize, 0usize);
-        for line in tasks.lines() {
-            let rest = line.trim_start();
-            let Some(rest) = rest.strip_prefix("- [") else {
-                continue;
-            };
-            let mut chars = rest.chars();
-            let (Some(mark), Some(']')) = (chars.next(), chars.next()) else {
-                continue;
-            };
-            let after = chars.as_str().trim_start().trim_start_matches('*');
-            if !after.starts_with('T') || !after[1..].starts_with(|c: char| c.is_ascii_digit()) {
-                continue;
-            }
-            match mark {
-                'x' => done += 1,
-                '~' => partly += 1,
-                ' ' => open += 1,
-                _ => {}
-            }
-        }
-        let row = tasks
-            .lines()
-            .find(|l| l.starts_with("| **All phases**"))
-            .expect("the table has its total row");
-        let numbers: Vec<usize> = row
-            .split('|')
-            .filter_map(|c| c.trim().trim_matches('*').parse().ok())
-            .collect();
-        assert_eq!(
-            numbers,
-            [done, partly, open],
-            "the status table says {numbers:?}; the checkboxes say {:?}",
-            [done, partly, open]
-        );
-    }
-
     // ------------------------------------------------------------------ the footer
 
     #[test]
@@ -411,46 +355,6 @@ mod tests {
     }
 
     // ------------------------------------------------------------------ the page as a whole
-
-    /// Every task and decision the page names exists.
-    #[test]
-    fn every_task_and_decision_named_exists() {
-        let page = text_of(&page());
-        let tasks = read("specs/001-network-resilience-client/tasks.md");
-        let words: Vec<&str> = page
-            .split(|c: char| !c.is_ascii_alphanumeric() && c != '-')
-            .collect();
-        for word in &words {
-            if word.len() == 4
-                && word.starts_with('T')
-                && word[1..].chars().all(|c| c.is_ascii_digit())
-            {
-                assert!(
-                    tasks.contains(&format!("] {word} ")),
-                    "the page names {word}, which is not a task"
-                );
-            }
-        }
-        let mut named = 0;
-        for word in &words {
-            let word = word.trim_matches('-');
-            if let Some(number) = word.strip_prefix("ADR-") {
-                if number.len() == 4 && number.chars().all(|c| c.is_ascii_digit()) {
-                    named += 1;
-                    let found = std::fs::read_dir(root().join("docs/adr"))
-                        .unwrap()
-                        .filter_map(Result::ok)
-                        .any(|e| {
-                            e.file_name()
-                                .to_string_lossy()
-                                .starts_with(&format!("{number}-"))
-                        });
-                    assert!(found, "the page names ADR-{number}, which does not exist");
-                }
-            }
-        }
-        assert!(named >= 2, "the page names its decisions ({named} found)");
-    }
 
     /// Fragment links resolve and identifiers are unique.
     #[test]

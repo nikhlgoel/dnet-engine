@@ -19,7 +19,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 $tar = Join-Path $env:TEMP 'dnet-source.tar'
 Push-Location $root
 try {
-    tar --exclude=./target --exclude=./.git --exclude=./testing/spike-ui --exclude=./testing/spike-r4/results --exclude=./apps/dnet-tray/node_modules --exclude=./apps/dnet-tray/dist --exclude=./apps/dnet-tray/src-tauri/target -cf $tar .
+    tar --exclude=./target --exclude=./.git --exclude=./testing/spike-ui --exclude=./testing/spike-r4 --exclude=./apps/dnet-tray/node_modules --exclude=./apps/dnet-tray/dist --exclude=./apps/dnet-tray/src-tauri/target -cf $tar .
 } finally { Pop-Location }
 
 # The source goes in on stdin. A binary stream is only reliable through cmd's redirection, which both

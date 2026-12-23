@@ -19,7 +19,7 @@
 //! server's own loopback services, a cloud-metadata address, private addresses and a name that resolves to
 //! loopback; and one open transfer survives a switch to the REALITY carrier and back, with the nudge.
 //! Skipped, loudly, where the vendored core, Python or OpenSSL is missing. Loopback has no delay or loss, so the
-//! timings are a lower bound. The negative control for the refusals is `testing/spike-carrier` (`harden`: the
+//! timings are a lower bound. The negative control for the refusals is a loopback experiment (`harden`: the
 //! same probes reach the service when the rules are absent); the control inside this test is the origin, which
 //! must be reachable by the same path.
 

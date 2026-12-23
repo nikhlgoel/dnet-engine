@@ -2,7 +2,7 @@
  * The window's state, in one place. Components read it and call its methods; they do not talk to the bridge
  * themselves, so there is one path for every action and one place that decides what a consent needs.
  *
- * Nothing runs while the window is hidden (ADR-0007 R2, design-system §18): the subscription is dropped and
+ * Nothing runs while the window is hidden (ADR-0007 R2): the subscription is dropped and
  * the heartbeat timer cleared, and both come back on the first visible moment. A hidden window that kept a
  * timer would defeat the reason the web view is destroyed after a grace period at all.
  */
@@ -250,7 +250,7 @@ export class AppState {
     );
   }
 
-  /** Record the acknowledgement with the time and the exact text the person saw (design-system §13). */
+  /** Record the acknowledgement with the time and the exact text the person saw. */
   acknowledgeAcceptableUse(shown: string): void {
     this.acknowledged = true;
     write(ACKNOWLEDGED_KEY, JSON.stringify({ at: new Date().toISOString(), text: shown }));

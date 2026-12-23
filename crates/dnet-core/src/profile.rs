@@ -21,7 +21,7 @@ use crate::error::DomainError;
 use crate::ids::ProfileId;
 use crate::tier::{recorded_survival, FailoverTier, SurvivalMeasurement};
 
-/// Which supervised process serves a profile (research.md R1).
+/// Which supervised process serves a profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum CoreBinding {
     /// The primary transport core: Hysteria 2 and VLESS+REALITY.

@@ -18,7 +18,6 @@
 //!
 //! `dnetd` is Windows-only (constitution v1 scope); off Windows it only type-checks.
 //!
-//! See `specs/001-network-resilience-client/` for the governing specification.
 
 // Reached only through the Windows service entry points today; the Linux entry point
 // will use them too. Their unit tests run on every platform.

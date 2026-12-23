@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T058: the VLESS+REALITY outbound for the primary core (CC-11; Research-Critique §4.3).
+//! T058: the VLESS+REALITY outbound for the primary core (CC-11).
 //!
 //! REALITY borrows the TLS handshake of a real third-party site, the **target domain**. The
 //! endpoint forwards anything that fails REALITY authentication to that site, so an active
@@ -17,7 +17,7 @@
 //! - No certificate options are emitted: REALITY authenticates the endpoint by its key.
 //!
 //! **Known risk.** The core's documentation warns that uTLS has had repeated fingerprinting
-//! vulnerabilities (Research-Critique §6.2). The fingerprint is a client parameter so that it
+//! vulnerabilities. The fingerprint is a client parameter so that it
 //! can be changed without touching the endpoint (ADR-0002 §5.4).
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;

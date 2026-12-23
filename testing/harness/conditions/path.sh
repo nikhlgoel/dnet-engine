@@ -6,7 +6,7 @@
 #
 # NOTE ON H7: this drops the utm's transit link, simulating the *path* failing.
 # It does not detach a Windows NIC. Host-side interface failover is exercised
-# separately - see HARNESS-NOTES.md.
+# separately.
 set -euo pipefail
 # Shared helpers. Conditions are applied on the transit-facing interface, so the
 # host's own connectivity is never touched.

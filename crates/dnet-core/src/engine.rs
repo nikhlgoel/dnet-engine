@@ -17,7 +17,7 @@
 //!                           └────────────── nothing usable left ◀───────────────────────────┘
 //! ```
 //!
-//! **Policy decisions made here** (each is tested, and recorded in `tasks.md`):
+//! **Policy decisions made here** (each is tested):
 //! - A new connect forgets every earlier viability: a profile blocked on one network may work on
 //!   the next.
 //! - Races include only profiles that can be probed through a proxy. AmneziaWG cannot (it needs an

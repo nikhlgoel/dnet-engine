@@ -39,7 +39,7 @@ jobs:
         with:
           tool: cargo-audit,cargo-deny
       # A vulnerability fails the job. A warning (unmaintained, unsound) does not, but is printed: the ones accepted so
-      # far are listed in docs/security/dependencies-and-advisories.md with the reason, and a new one shows here.
+      # far are listed in .cargo/audit.toml with the reason, and a new one shows here.
       - name: The workspace
         run: cargo audit
       - name: The window shell (its own lock file)
@@ -91,7 +91,7 @@ jobs:
           latest=$(gh api repos/SagerNet/sing-box/releases/latest --jq .tag_name)
           echo "primary core: pinned $pin, latest stable $latest"
           if [ "$pin" != "$latest" ]; then
-            echo "::warning title=The primary core pin is behind::pinned $pin, latest stable $latest. Read the release notes and move the pin (docs/security/dependencies-and-advisories.md)."
+            echo "::warning title=The primary core pin is behind::pinned $pin, latest stable $latest. Read the release notes and move the pin."
           fi
           pin=$(grep -A3 'dest: "amneziawg-go"' crates/xtask/src/fetch_vendor.rs | grep -o 'commit: "[^"]*"' | cut -d'"' -f2)
           behind=$(gh api "repos/amnezia-vpn/amneziawg-go/compare/$pin...master" --jq .total_commits)

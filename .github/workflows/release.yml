@@ -1,7 +1,7 @@
 # T114 — build the Windows installer from a version tag and leave it as a DRAFT release for the owner to
 # test and publish. Nothing here publishes anything, signs anything or submits to winget: the rendered
 # winget manifests are attached for the owner to submit once the installer has passed the T114 checks
-# (docs/owner-gates.md).
+#.
 #
 # Every artifact is attested (build provenance, Sigstore): with no code-signing certificate in v1, the
 # attestation and the published SHA-256 are how a person can check that an installer came from this

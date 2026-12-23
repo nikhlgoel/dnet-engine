@@ -1,4 +1,4 @@
-// Size budget for the built window (ADR-0007 R6, design-system §17): JavaScript ≤ 150 KB gzipped, fonts ≤ 60 KB.
+// Size budget for the built window (ADR-0007 R6): JavaScript ≤ 150 KB gzipped, fonts ≤ 60 KB.
 // Runs after `vite build`; a build over budget fails, so growth is a decision and not an accident.
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { extname, join } from 'node:path';

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! T027 — `FailoverTier`: whether established connections survive a change of network
-//! interface (data-model §2.1, research.md R9, FR-016a).
+//! interface (FR-016a).
 //!
 //! **Tier is set from measurement and never inferred from the profile kind.** Tier 1 is a
 //! property of the pinned core versions, proven only by HV-07 (SPIKE-R9, T085): an open

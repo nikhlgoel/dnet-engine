@@ -21,16 +21,6 @@ tracing = { workspace = true }
 [dev-dependencies]
 tempfile = { workspace = true }
 proptest = { workspace = true }
-# For the SPIKE-R4 runner (examples/spike_r4.rs) only.
-dnet-supervisor = { workspace = true }
+# For the examples.
 anyhow = { workspace = true }
-serde = { workspace = true }
-serde_json = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "time", "net", "io-util", "test-util", "signal"] }
-tracing-subscriber = { workspace = true }
-
-# The runner's pure helpers (profile selection, parameter parsing, the negative control) have
-# unit tests. `cargo test` runs an example's tests only when the example opts in.
-[[example]]
-name = "spike_r4"
-test = true

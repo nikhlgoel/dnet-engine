@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! The tray icon's pictures: the tunnel mark with its doorway showing the state (design-system §5, the lamps).
+//! The tray icon's pictures: the tunnel mark with its doorway showing the state (the lamps).
 //!
 //! The pictures are drawn once, from `docs/design/icon/`, and carried in the program as PNG so the tray needs no
 //! drawing code and no file at run time. Each state is a different *shape* (see [`dnet_view::tray::Lamp`]), so the
@@ -8,7 +8,7 @@
 //! **Only one state moves.** While the service is finding a way through, the doorway fills and drains, a breath of
 //! about a second and a half (the same period as the window's probe scan, `--probe-period`). Nothing else animates,
 //! because nothing else is being tried: a tray icon that moved while connected, or while failed, would say something
-//! was happening that is not (design-system principle 11).
+//! was happening that is not.
 
 use std::time::Duration;
 

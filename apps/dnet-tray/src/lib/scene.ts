@@ -1,6 +1,5 @@
 /**
- * The scene: a figure of dots whose form is the state, orbiting networks, and dotted beams between them
- * (design-system §5 and §6). Ported from `docs/design/preview.html`, which the owner reviewed.
+ * The scene: a figure of dots whose form is the state, orbiting networks, and dotted beams between them.
  *
  * It is a canvas, drawn in 2D with perspective projection. No 3D or animation library (ADR-0007 R8). It is
  * decoration: every meaning in it is also text in the DOM, and the canvas is `aria-hidden`.

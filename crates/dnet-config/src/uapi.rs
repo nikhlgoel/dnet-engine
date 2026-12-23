@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T050 — the AmneziaWG UAPI client wire format (research.md §R5).
+//! T050 — the AmneziaWG UAPI client wire format.
 //!
 //! AmneziaWG is configured at runtime over its UAPI named pipe (under
 //! `\\.\pipe\ProtectedPrefix\Administrators\...`; the exact leaf is the adapter name and

@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * "DNET" in a 5×7 dot matrix (design-system §9). On first open the dots light in sequence, once; none of that
+   * "DNET" in a 5×7 dot matrix. On first open the dots light in sequence, once; none of that
    * under reduced motion (the stylesheet turns the animation off).
    */
   const GLYPH: Record<string, readonly string[]> = {

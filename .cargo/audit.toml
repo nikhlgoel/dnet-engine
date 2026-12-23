@@ -1,9 +1,9 @@
-# Advisories accepted, each with its reason; docs/security/dependencies-and-advisories.md is the record and the weekly
+# Advisories accepted, each with its reason. This file is the record, and the weekly
 # Advisories run rechecks. Remove an entry when the reason stops being true.
 [advisories]
 ignore = [
     # curve25519-dalek 4.x: a wrong result in the AVX-512 backend. That backend is compiled only with a nightly compiler and
     # `curve25519_dalek_backend = "simd"` (its `backend/mod.rs`); every build here uses a stable compiler, so the code is not in
-    # the program. The fix is 5.x, which needs ed25519-dalek 3 (we stay on 2.x on purpose, the contributor rules).
+    # the program. The fix is 5.x, which needs ed25519-dalek 3 (we stay on 2.x on purpose).
     "RUSTSEC-2026-0620",
 ]

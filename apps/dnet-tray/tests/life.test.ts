@@ -1,6 +1,6 @@
 /**
  * The window's life (T206): the logo that shows the state, the opening, and the rule that behind all of it holds —
- * nothing moves unless something is really happening (design-system principle 11), and everything rests when the
+ * nothing moves unless something is really happening, and everything rests when the
  * person asks for no motion.
  */
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';

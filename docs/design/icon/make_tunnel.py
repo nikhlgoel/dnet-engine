@@ -1,7 +1,7 @@
 """The polished Tunnel mark: master art, small-size art, and the tray's state frames, as SVG.
 
 Colours are the app's own tokens (docs/design/tokens.css, dark): base #1b2523, paper #f1ebdd, ok #4fdcb0,
-probe #ecc95e, warn #f5a55c, fail #ff8478. The art is flat (no gradient, no glow: design-system section 2).
+probe #ecc95e, warn #f5a55c, fail #ff8478. The art is flat (no gradient, no glow).
 
 Run:  python make_tunnel.py   -> writes svg/*.svg next to this file.
 """

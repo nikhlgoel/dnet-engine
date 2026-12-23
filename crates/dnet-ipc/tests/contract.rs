@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! T022 — IPC contract tests IPC-01 to IPC-09.
 //!
-//! Contract: `specs/001-network-resilience-client/contracts/ipc-protocol.md`.
-//!
 //! Written before the implementation (Constitution Principle IV). Every test in this
 //! file is expected to FAIL until tasks T032–T035 land. The functions under test have
 //! `todo!()` bodies, so the suite compiles and then fails at runtime for the right

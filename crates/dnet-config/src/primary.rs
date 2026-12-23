@@ -25,7 +25,7 @@ use crate::hysteria2::{hysteria2_outbound, Hysteria2Outbound, Hysteria2Transport
 use crate::reality::{reality_outbound, RealityTransport, VlessOutbound};
 use crate::session::{Experimental, SelectorOutbound, SessionEndpoint};
 
-/// FakeIP pools (CC-02, research.md R3). Documented defaults. A tunnel hands out addresses from only
+/// FakeIP pools (CC-02). Documented defaults. A tunnel hands out addresses from only
 /// one half of each (see [`FakeIpHalf`]); these are the whole pools, which nothing else may use.
 pub const FAKEIP_INET4: &str = dnet_core::fakeip::INET4_POOL;
 pub const FAKEIP_INET6: &str = dnet_core::fakeip::INET6_POOL;

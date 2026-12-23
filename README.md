@@ -9,8 +9,7 @@ the network under it changes.
 
 > **A free, open-source project** for anyone on a network that gets in the way. "DNet Engine" names
 > the technology. The finished program may get a different name; that would change only what people
-> see, not the engine's own names (the service, the pipe, the data folder), which stay
-> ([ADR-0009](docs/adr/0009-product-identity-and-identifiers.md)).
+> see, not the engine's own names (the service, the pipe, the data folder), which stay.
 > A one-page summary of what it does and does not do is at
 > [nikhlgoel.github.io/dnet-engine](https://nikhlgoel.github.io/dnet-engine/) (source in [`site/`](site/)).
 
@@ -105,9 +104,6 @@ network and, where it says so, a clean Windows machine; it never means a live ne
 | Release signing | Releases are signed with the project's own key and attested; Windows does not trust that key, so it will say "unknown publisher". See [`docs/release-signing.md`](docs/release-signing.md) for what that does and does not give |
 | Keeping traffic in the tunnel at the operating-system level (the kill switch) | Built, off by default, and checked in a lab virtual machine; not tried on a real network, and one connection method is not covered yet |
 
-[`specs/001-network-resilience-client/tasks.md`](specs/001-network-resilience-client/tasks.md) is the
-authoritative, dated delivery status.
-
 ## How it works
 
 ```text
@@ -140,7 +136,7 @@ authoritative, dated delivery status.
 build attestation ([`docs/release-signing.md`](docs/release-signing.md)). Windows calls the publisher unknown, because the
 project signs with its own key; check the file first, then choose *More info* → *Run anyway*. It is a pre-release: the checks
 that need several real networks have not been run ([Status](#status)). Once the package is in the Windows Package Manager
-repository, `winget install DNetEngine.DNetEngine` ([`docs/winget.md`](docs/winget.md)).
+repository, `winget install DNetEngine.DNetEngine`.
 
 ## Building and testing
 
@@ -188,14 +184,6 @@ The crates are small and each has one job:
 | `apps/dnet-tray` | The tray icon and the window: a native tray, and a Svelte page in a Tauri shell (not part of the Cargo workspace) |
 | `xtask` | Build tooling |
 
-## Documentation
-
-- [`docs/Research-Critique.md`](docs/Research-Critique.md): the decisions and their reasons.
-- [`specs/001-network-resilience-client/`](specs/001-network-resilience-client/): the specification,
-  plan, contracts and tasks.
-- [`docs/adr/`](docs/adr/): decisions that amend the above.
-- [`docs/design/`](docs/design/): the interface design system and a live preview.
-
 ## Security
 
 The service is the privilege boundary and is treated as one: a caller is authenticated before anything
@@ -216,6 +204,6 @@ GPL-3.0-or-later. Third-party components, their licences and the obligations the
 
 ## Contributing
 
-Work is spec-driven and test-first: a change starts from a task in `tasks.md`, begins with a failing
+Work is test-first ([CONTRIBUTING.md](CONTRIBUTING.md)): a change begins with a failing
 test, and ends with the whole output of the test run read. Commit messages follow the conventional
 format and say precisely what that commit changed.

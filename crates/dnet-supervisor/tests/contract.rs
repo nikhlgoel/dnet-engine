@@ -6,7 +6,6 @@
 //! real by `WindowsCoreRuntime`; its OS effects are exercised by the crate's `process`
 //! and `orphans` tests and by SPIKE-R4.
 //!
-//! See `specs/001-network-resilience-client/contracts/core-config.md` §3.1.
 
 use std::cell::RefCell;
 use std::time::Duration;

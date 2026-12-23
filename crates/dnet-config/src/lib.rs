@@ -16,7 +16,6 @@
 //! mapping to the exact pinned schema is verified end-to-end at the SPIKE-R4 gate (T055)
 //! against the real core, not guessed at here.
 //!
-//! See `specs/001-network-resilience-client/contracts/core-config.md`.
 
 pub mod amneziawg;
 pub mod bind;

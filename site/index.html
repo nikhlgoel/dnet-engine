@@ -153,7 +153,7 @@
               connection is back or you take the guard out. But one connection method (the AmneziaWG one) cannot be covered yet, and
               nothing has shown it holds on a real network.</dd></div>
             <div><dt>Being done</dt><dd>The guard is firewall rules tied to the service, put in once the tunnel is up and taken out only when you
-              disconnect, with a button, a command and an offline command to take it out (ADR-0006, task T161). It survives a restart of the
+              disconnect, with a button, a command and an offline command to take it out. It survives a restart of the
               service. Still to do: cover the AmneziaWG method, and try it with a real tunnel.</dd></div>
             <div><dt>Where it stands</dt><dd>Built and checked in a lab virtual machine (ten of ten checks); not yet tried on a real network.</dd></div>
           </dl>
@@ -164,7 +164,7 @@
           <dl>
             <div><dt>Why</dt><dd>A rule by destination name or address is reliable. A rule by program depends on spotting the program as
               it connects, which can miss short-lived connections.</dd></div>
-            <div><dt>Being done</dt><dd>The part that watches connections is built and tested, but not yet connected to the service (ADR-0001).
+            <div><dt>Being done</dt><dd>The part that watches connections is built and tested, but not yet connected to the service.
               The window labels these rules best-effort until it is.</dd></div>
             <div><dt>Where it stands</dt><dd>Built and tested; not yet connected to the service.</dd></div>
           </dl>
@@ -175,7 +175,7 @@
           <dl>
             <div><dt>Why</dt><dd>Today every method is treated as one that drops open transfers when it switches. A method is only called
               better after a recorded measurement says it survives, never because of its name.</dd></div>
-            <div><dt>Being done</dt><dd>The switch itself is proven on a single computer (tasks T157 and T169). The measurement on two real
+            <div><dt>Being done</dt><dd>The switch itself is proven on a single computer. The measurement on two real
               networks is a lab step that needs a person; its result is then a data file, not a code change.</dd></div>
             <div><dt>Where it stands</dt><dd>No method has yet been measured to keep an open transfer alive.</dd></div>
           </dl>
@@ -218,13 +218,10 @@
           <ul>
             <li>Rules by program, connected to the service</li>
             <li>A recorded measurement that a method keeps open transfers alive</li>
-            <li>Networks that have only IPv6 (T166)</li>
+            <li>Networks that have only IPv6</li>
           </ul>
         </section>
       </div>
-      <p class="more">The dated, authoritative list is
-        <a href="https://github.com/nikhlgoel/dnet-engine/blob/master/specs/001-network-resilience-client/tasks.md">tasks.md</a>
-        in the repository.</p>
     </section>
   </main>
 
@@ -244,10 +241,10 @@
       <section aria-labelledby="f-docs">
         <h2 id="f-docs">The documents</h2>
         <ul>
-          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/docs/Research-Critique.md">Why it is built this way</a></li>
-          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/specs/001-network-resilience-client/tasks.md">What is done, dated</a></li>
-          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/docs/network-budget.md">What it sends over the network</a></li>
-          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/docs/owner-gates.md">What only a person on Windows can check</a></li>
+          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/CHANGELOG.md">What changed</a></li>
+          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/SECURITY.md">Reporting a security problem</a></li>
+          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/CONTRIBUTING.md">Contributing</a></li>
+          <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/docs/release-signing.md">How releases are signed</a></li>
         </ul>
       </section>
       <section aria-labelledby="f-licence">

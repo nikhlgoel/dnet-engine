@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Request and response types, the error model, and wire-level validators.
 //!
-//! Contract: `specs/001-network-resilience-client/contracts/ipc-protocol.md`.
 //! The pure decision and codec layer is implemented here (T033); wiring it to a real
 //! pipe and dispatching requests is T034.
 //!

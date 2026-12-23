@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Cloud provisioning, server bootstrap, keepalive, cleanup.
 //!
-//! See `specs/001-network-resilience-client/` for the governing specification, and
 //! `contracts/provisioning.md` for the contract this crate implements (PR-01…PR-16).
 //!
 //! Nothing here talks to a real cloud. A job runs against a [`provider::Provider`], and the contract tests

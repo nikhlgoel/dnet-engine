@@ -6,7 +6,6 @@
 //! `dnet-netstate` bring-up seam. AWG-05/06 (single-transaction obfuscation, no key
 //! leak) are asserted on the generated UAPI request.
 //!
-//! See `specs/001-network-resilience-client/contracts/core-config.md` §2.2.
 
 use std::cell::RefCell;
 use std::net::{IpAddr, Ipv4Addr};

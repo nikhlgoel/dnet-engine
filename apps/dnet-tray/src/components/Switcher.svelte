@@ -1,6 +1,6 @@
 <script lang="ts">
   /**
-   * Ctrl+K: go to a view or do the one thing the window does (design-system §6). It duplicates the dock and the
+   * Ctrl+K: go to a view or do the one thing the window does. It duplicates the dock and the
    * switch; nothing is reachable only from here.
    */
   import type { ViewId } from '../lib/app.svelte';

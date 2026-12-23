@@ -27,9 +27,9 @@ use std::net::IpAddr;
 use crate::error::DomainError;
 use crate::rule::IpCidr;
 
-/// The IPv4 pool (CC-02, research.md R3).
+/// The IPv4 pool (CC-02).
 pub const INET4_POOL: &str = "198.18.0.0/15";
-/// The IPv6 pool (CC-02, research.md R3).
+/// The IPv6 pool (CC-02).
 pub const INET6_POOL: &str = "fc00::/18";
 
 fn pools() -> [IpCidr; 2] {

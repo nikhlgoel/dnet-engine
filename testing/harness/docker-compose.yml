@@ -11,7 +11,7 @@
 # The client under test is `dnetd` on the Windows host, because dnetd is a
 # Windows service and cannot run in a Linux container. Conditions are applied
 # on the utm container's transit-facing interface, so they shape the whole
-# client-to-endpoint path. See HARNESS-NOTES.md for what this does and does
+# client-to-endpoint path. What this does and does
 # not cover.
 
 name: dnet-harness
@@ -43,7 +43,7 @@ services:
       # The next two are only ever used from this host, so they are published on loopback. The
       # control port runs a report script and must never be reachable from a network. The profile
       # ports above stay on all interfaces because the off-LAN SPIKE-R4 run needs them; the cloud
-      # firewall rule in testing/spike-r4/README.md is what limits them to the client.
+      # host firewall rule is what limits them to the client.
       - "127.0.0.1:8080:8080/tcp"   # plain HTTP origin, for baseline comparison
       - "127.0.0.1:9090:9090/tcp"   # harness control + ground-truth reporting
     volumes:
@@ -72,7 +72,7 @@ services:
     volumes:
       # The endpoint shapes its own egress, which is the download path. netem's
       # `root` qdisc is egress-only, so shaping only the utm would leave bulk
-      # downloads undegraded - measured and confirmed, see HARNESS-NOTES.md.
+      # downloads undegraded - measured and confirmed.
       - ./conditions:/opt/conditions:ro
       - ./.state:/opt/state
     healthcheck:

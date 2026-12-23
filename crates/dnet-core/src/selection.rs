@@ -8,7 +8,7 @@
 //!   change; otherwise the request is refused rather than quietly downgraded.
 //! - Every Tier 2 selection carries `warn_tier2`, so the interface warns *before* connecting
 //!   even when no Tier 1 profile existed to prefer. Tier is measured, and today none is Tier 1,
-//!   so the warning is always shown (owner decision 2026-09-12, tasks.md T027).
+//!   so the warning is always shown.
 
 use crate::ids::ProfileId;
 use crate::profile::{ConnectionProfile, Viability};

@@ -41,8 +41,7 @@ DNet Engine has no telemetry and sends nothing to its developers or to any serve
 | GitHub | when your server is being set up (the server downloads two programs) | to fetch the server programs, whose checksums are checked |
 
 It keeps a log of what it did on your own computer and never records where you go. Adding a friend's device logs in to
-your server with your own `ssh`. See also [network-budget.md](network-budget.md) and
-[security/threat-model.md](security/threat-model.md).
+your server with your own `ssh`.
 
 ## Removing it
 

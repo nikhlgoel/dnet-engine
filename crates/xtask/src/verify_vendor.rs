@@ -11,7 +11,7 @@
 //! API, and whose §3(a) forbids extraction from other products. Compatibility rests on
 //! aggregation under GPLv3 §5: DNet Engine's own code neither links nor loads the DLL, and
 //! no GPL-covered executable we build carries the DLL inside it.
-//! See `docs/adr/0004-vendored-binary-pins.md` (Finding 4) and `research.md` §R6.
+//! See `THIRD-PARTY-NOTICES.md`.
 //!
 //! This check fails the build. It is not advisory.
 
@@ -57,7 +57,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     }
     eprintln!();
     eprintln!("This check enforces a binding licence obligation recorded in");
-    eprintln!("docs/adr/0004-vendored-binary-pins.md. Bundling Wintun source would place");
+    eprintln!("THIRD-PARTY-NOTICES.md. Bundling Wintun source would place");
     eprintln!("GPLv2 code into a GPLv3 work, and an embedded copy would place proprietary");
     eprintln!("code inside a GPL executable. Ship only the vendor-signed prebuilt DLL, as a");
     eprintln!("separate file; rebuild the cores with `cargo xtask fetch-vendor`.");
@@ -287,7 +287,7 @@ fn check_licence_texts(repo_root: &Path, failures: &mut Vec<String>) -> Result<(
     Ok(())
 }
 
-/// Where `testing/spike-r4/Invoke-SpikeR4.ps1` writes its run artifacts, relative to the repo root.
+/// Where the local packet-capture experiment writes its run artifacts, relative to the repo root.
 fn spike_results_dir() -> PathBuf {
     Path::new("testing").join("spike-r4").join("results")
 }

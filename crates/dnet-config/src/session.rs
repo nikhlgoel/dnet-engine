@@ -5,7 +5,7 @@
 //! The session is an endpoint of the primary core whose socket is dialled through a **selector** over the
 //! carriers (Hysteria 2, VLESS+REALITY). The person's connections end in the core's own network stack and
 //! ride the session, so switching the selector moves the session to another carrier without ending them.
-//! Verified against the pinned core, built with the endpoint's tag, by `testing/spike-carrier`: the same
+//! Verified against the pinned core, built with the endpoint's tag, by a loopback experiment: the same
 //! connection survived switches in both directions between the QUIC and the TCP carrier, and the control
 //! (user streams riding the carrier directly) was broken by killing it.
 //!

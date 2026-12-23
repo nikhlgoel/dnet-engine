@@ -1,5 +1,5 @@
 /**
- * Design-system §17 rules 1 and 2: every string from the service is text, and is stripped before it is
+ * Every string from the service is text, and is stripped before it is
  * shown. A Wi-Fi name is chosen by whoever runs the access point, so it is hostile input like the rest.
  *
  * Control characters would drive a terminal if a string were ever printed; bidirectional controls would
