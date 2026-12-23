@@ -1,6 +1,6 @@
 # Phase 0 simulation harness (T010).
 #
-# Topology, per contracts/harness.md §2:
+# Topology:
 #
 #   [ Windows host: dnetd under test ]
 #              |  edge network, via published ports

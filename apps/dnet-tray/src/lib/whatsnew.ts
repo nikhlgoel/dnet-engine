@@ -54,7 +54,7 @@ export const RELEASES: readonly Release[] = [
           'never leaves their computer.',
       },
       {
-        title: 'Better on restrictive networks, and for Parsec',
+        title: 'Better on restrictive networks',
         body:
           'New servers use port 443 and accept a friend’s connection for direct play; peer-to-peer programs work through the ' +
           'tunnel. Not yet tried on a real restrictive network.',
@@ -91,17 +91,12 @@ export const RELEASES: readonly Release[] = [
   {
     version: '0.2.1',
     date: '2026-12-05',
-    headline: 'Read the log yourself, and check Parsec before you try it',
+    headline: 'Read the log yourself',
     items: [
       {
         title: 'Read the log without administrator rights',
         body:
           'Type dnetctl logs to see the end of the service’s own log: what it decided and why. It used to sit in a folder only administrators could open, which made problems hard to look into.',
-      },
-      {
-        title: 'Check Parsec before you try it',
-        body:
-          'Check-RemoteTools tests what Parsec needs from your network (its names, its website, its STUN server, one consistent public port, IPv6 switched on) and names the Parsec error a failure would show. Run it on both computers.',
       },
     ],
   },
@@ -113,7 +108,7 @@ export const RELEASES: readonly Release[] = [
       {
         title: 'Remote desktop tools can connect',
         body:
-          'Parsec, AnyDesk, TeamViewer, RustDesk, Tailscale and video calls were told an address nobody could reach. ' +
+          'Remote desktop tools and video calls were told an address nobody could reach. ' +
           'Their helper servers now answer with the real address, so a direct connection can form. Tested in the lab; try it and say how it went.',
       },
       {
@@ -138,11 +133,6 @@ export const RELEASES: readonly Release[] = [
         body:
           'The tray icon is now a colour orb you can read at a glance, its menu tells you the state and how long you have been connected, ' +
           'and this screen tells you what each upgrade changed.',
-      },
-      {
-        title: 'Tools to check it yourself',
-        body:
-          'Compare-Speed tells you whether DNet is slowing your connection or your line is. Test-PeerLink tells you whether two computers can reach each other directly.',
       },
     ],
   },

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Contract tests PRV-01 … PRV-09 (contracts/provisioning.md §5), and the guarantees around them.
+//! Contract tests PRV-01 … PRV-09, and the guarantees around them.
 //!
 //! Every test runs a whole job through the public API against [`MockProvider`]. **No test creates a real
 //! cloud resource**: the mock is the only provider the crate ships, and it keeps what it is asked to make in

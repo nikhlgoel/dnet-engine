@@ -136,15 +136,9 @@ The Notices page no longer says "a device on this network tried several ports on
   the lookups for those names are asked of a plain resolver through the tunnel, which also made the first one
   after connecting fast. Measured in the lab on both methods: every lookup 2 to 340 ms (it was 11 to 12 s). **Both
   computers need the new build.** Whether two people on the same server now get a direct connection was not yet retried.
-- **New check for you and a friend:** `testing\real-network\Test-PeerLink.ps1`, run on both computers at once with each
-  other's address, says whether a direct connection works between you.
 
-### Speed check and a cleaner exit
+### A cleaner exit
 
-- **New check: is DNet Engine slowing my connection?** `testing\real-network\Compare-Speed.ps1` runs the same downloads
-  direct and through each method, one after the other in the same minute, spends a capped amount of data, leaves DNet
-  Engine disconnected, and says plainly when your own connection is the limit. In the lab, and on a connection that gave
-  about 3.5 Mbit/s with or without it, DNet Engine matched the line. A faster line has not been measured yet.
 - **A full quit now also removes the tunnel library's Windows Firewall rule** (it stayed behind before). The program
   makes it again the next time it runs, and connecting after a quit was checked to still work.
 

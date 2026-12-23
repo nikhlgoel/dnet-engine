@@ -19,7 +19,7 @@ use serde_json::{json, Map, Value};
 /// The only format this build writes or reads.
 const VERSION: u64 = 1;
 
-/// The longest profile id a client may name (contracts/ipc-protocol.md).
+/// The longest profile id a client may name.
 const MAX_PROFILE_ID_LEN: usize = 64;
 
 /// What the person last asked for.
