@@ -57,7 +57,7 @@ pub fn run(repo_root: &Path) -> Result<()> {
     }
     eprintln!();
     eprintln!("This check enforces a binding licence obligation recorded in");
-    eprintln!(".specify/memory/constitution.md. Bundling Wintun source would place");
+    eprintln!("docs/adr/0004-vendored-binary-pins.md. Bundling Wintun source would place");
     eprintln!("GPLv2 code into a GPLv3 work, and an embedded copy would place proprietary");
     eprintln!("code inside a GPL executable. Ship only the vendor-signed prebuilt DLL, as a");
     eprintln!("separate file; rebuild the cores with `cargo xtask fetch-vendor`.");

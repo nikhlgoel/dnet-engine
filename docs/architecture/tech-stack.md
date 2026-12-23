@@ -1,6 +1,6 @@
 # Tech Stack
 
-**Status**: Authoritative for v1 · **Governed by**: [`.specify/memory/constitution.md`](../../.specify/memory/constitution.md) v1.3.0
+**Status**: Authoritative for v1
 
 Deviating from anything here requires a recorded ADR. "It would be cleaner another way" is not a reason.
 

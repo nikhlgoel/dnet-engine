@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 
 /// Names DNet Engine must not use in branding, UI, installer, or marketing.
 ///
-/// Two independent obligations, both recorded in `.specify/memory/constitution.md`:
+/// Two independent obligations, both recorded in `THIRD-PARTY-NOTICES.md`:
 ///
 /// - **Obligation 1** — the primary transport core's licence carries a GPLv3 §7(e)
 ///   term declining to grant trademark rights.

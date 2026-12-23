@@ -4,10 +4,9 @@
 
 When documents disagree, this is the order of precedence:
 
-1. [`.specify/memory/constitution.md`](../.specify/memory/constitution.md) — governing principles and binding obligations
-2. [`specs/001-network-resilience-client/`](../specs/001-network-resilience-client/) — spec, plan, contracts, tasks
-3. [`adr/`](adr/) — decisions that amend the above
-4. Everything else in this directory — explanatory, not normative
+1. [`specs/001-network-resilience-client/`](../specs/001-network-resilience-client/) — spec, plan, contracts, tasks
+2. [`adr/`](adr/) — decisions that amend the above
+3. Everything else in this directory — explanatory, not normative
 
 ## Structure
 

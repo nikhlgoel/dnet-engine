@@ -190,7 +190,6 @@ The crates are small and each has one job:
 
 ## Documentation
 
-- [`.specify/memory/constitution.md`](.specify/memory/constitution.md): the binding principles.
 - [`docs/Research-Critique.md`](docs/Research-Critique.md): the decisions and their reasons.
 - [`specs/001-network-resilience-client/`](specs/001-network-resilience-client/): the specification,
   plan, contracts and tasks.
