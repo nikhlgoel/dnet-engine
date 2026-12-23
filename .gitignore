@@ -69,7 +69,7 @@ vendor/**/.download/
 # ---------- Secrets and environment ----------
 # Nothing here should ever reach the repository. Cloud API signing keys in
 # particular are stored under DPAPI at runtime, never on disk in the tree
-# (see contracts/provisioning.md PR-03, PR-04).
+# (PR-03, PR-04).
 .env
 .env.*
 !.env.example

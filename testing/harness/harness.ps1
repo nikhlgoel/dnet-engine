@@ -37,7 +37,7 @@ $UTM = 'dnet-utm'
 $ENDPOINT = 'dnet-endpoint'
 $COMPOSE = @('compose', '-f', 'docker-compose.yml')
 
-# Condition ID -> (script, argument). Mirrors contracts/harness.md §1.
+# Condition ID -> (script, argument).
 $CONDITIONS = @{
     'H1'      = @('degrade.sh', 'H1')
     'H2'      = @('block.sh', 'H2')

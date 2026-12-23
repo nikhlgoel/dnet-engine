@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Cloud provisioning, server bootstrap, keepalive, cleanup.
 //!
-//! `contracts/provisioning.md` for the contract this crate implements (PR-01…PR-16).
+//! The provisioning contract this crate implements is PR-01…PR-16.
 //!
 //! Nothing here talks to a real cloud. A job runs against a [`provider::Provider`], and the contract tests
 //! (PRV-01…PRV-09) run it against a mock that creates nothing. A concrete provider is one implementation

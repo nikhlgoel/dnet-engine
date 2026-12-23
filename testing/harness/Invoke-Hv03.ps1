@@ -3,7 +3,7 @@
   HV-03 - proves the harness can distinguish obfuscated from unobfuscated traffic.
 
 .DESCRIPTION
-  This is the Phase 0 exit gate (T020, contracts/harness.md §5).
+  This is the Phase 0 exit gate (T020).
 
   A harness that passes everything proves nothing. Before any obfuscation claim
   can be trusted, the harness must be shown to actually DETECT the thing it
