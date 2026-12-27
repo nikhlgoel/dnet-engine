@@ -31,6 +31,11 @@ struct Shell {
     ready: AtomicBool,
 }
 
+/// An elevated web view goes nowhere but its own built-in page.
+fn built_in_page_only(url: &tauri::Url) -> bool {
+    url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost")
+}
+
 /// Show the window until it is closed. Does not return.
 pub fn run(staging: Staging) -> ! {
     if !win::only_one() {
@@ -80,7 +85,8 @@ pub fn run(staging: Staging) -> ! {
                     &format!("the web view could not be started: {error}"),
                 ),
             };
-            let window = WebviewWindowBuilder::new(app, WINDOW, WebviewUrl::App("setup.html".into()))
+            let page = WebviewUrl::App("setup.html".into());
+            let window = WebviewWindowBuilder::new(app, WINDOW, page)
                 .with_environment(environment)
                 .title("DNet Engine setup")
                 // The web view's own files stay out of the person's profile, which unelevated programs can change.
@@ -92,8 +98,7 @@ pub fn run(staging: Staging) -> ! {
                 .center()
                 // Shown when the page says it is up, so there is no blank frame.
                 .visible(false)
-                // An elevated web view goes nowhere but its own built-in page.
-                .on_navigation(|url| url.scheme() == "tauri" || url.host_str() == Some("tauri.localhost"))
+                .on_navigation(built_in_page_only)
                 .build();
             // An error returned from here would end the program with nothing shown.
             if let Err(error) = &window {
