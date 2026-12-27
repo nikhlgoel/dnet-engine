@@ -128,6 +128,18 @@ describe('home', () => {
     await accessible();
   });
 
+  it('goes back with one press from the code screen once the last server is removed', async () => {
+    const mock = await show();
+    await press(w.nav.servers);
+    await waitFor(() => screen.getByRole('heading', { name: w.servers.title }));
+    mock.set({ servers: [], selected: '' });
+    await waitFor(() => screen.getByRole('heading', { name: w.add.firstTitle }));
+    await press(w.add.haveCode);
+    await waitFor(() => screen.getByRole('heading', { name: w.add.codeTitle }));
+    mock.emit('back');
+    await waitFor(() => screen.getByRole('heading', { name: w.add.firstTitle }));
+  });
+
   it('shows the way to add a server, not an empty list, once the last one is removed', async () => {
     const mock = await show();
     await press(w.nav.servers);

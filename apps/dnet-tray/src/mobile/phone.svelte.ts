@@ -113,7 +113,8 @@ export class Phone {
     else if (this.before) this.before = false;
     else if (this.state.draft) void this.run('forget_invite').then(() => this.take({ ...this.state, draft: null }));
     else if (this.page === 'add' && this.adding !== 'first') this.adding = 'first';
-    else if (this.page === 'home' && this.empty && this.adding !== 'first') this.adding = 'first';
+    // With no server left the add screen also stands in for the Servers page (App.svelte).
+    else if ((this.page === 'home' || this.page === 'servers') && this.empty && this.adding !== 'first') this.adding = 'first';
     else if (this.route.length > 1) this.route = this.route.slice(0, -1);
     else if (this.page !== 'home') this.route = ['home'];
     else void this.run('exit');
