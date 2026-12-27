@@ -88,6 +88,18 @@ pub(crate) const RUST_WITHOUT_TEXT: Exceptions = &[
     ("webview2-com-macros", Instead::Mit),
 ];
 
+/// The same for the phone app, whose crates are others. A list of its own, so that neither list can name what its
+/// program does not carry.
+const ANDROID_RUST_WITHOUT_TEXT: Exceptions = &[
+    ("alloc-stdlib", Instead::TextOf("alloc-no-stdlib")),
+    // The same repositories as the crates whose text is used.
+    ("asn1-rs-impl", Instead::TextOf("asn1-rs")),
+    ("jni-sys-macros", Instead::TextOf("jni-sys")),
+    // Apache-2.0 only; `jni-sys` ships that text (beside its MIT one).
+    ("flatbuffers", Instead::TextOf("jni-sys")),
+    ("seahash", Instead::Mit),
+];
+
 pub(crate) const NPM_WITHOUT_TEXT: Exceptions = &[
     ("is-reference", Instead::Mit),
     ("locate-character", Instead::Mit),
@@ -708,7 +720,7 @@ pub(crate) fn write_for_android(repo_root: &Path, core: &Path, to: &Path) -> Res
     all.push_str(&render(
         "Rust crates built into libdnet_mobile",
         &packages,
-        RUST_WITHOUT_TEXT,
+        ANDROID_RUST_WITHOUT_TEXT,
         &mut used,
     )?);
     let packages = npm_packages(&repo_root.join("apps/dnet-tray"), &["svelte"])?;
@@ -735,6 +747,7 @@ pub(crate) fn write_for_android(repo_root: &Path, core: &Path, to: &Path) -> Res
         ));
     }
 
+    check_all_used(&used, &[ANDROID_RUST_WITHOUT_TEXT])?;
     if let Some(folder) = to.parent() {
         std::fs::create_dir_all(folder)?;
     }
