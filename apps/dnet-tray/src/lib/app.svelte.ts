@@ -8,7 +8,7 @@
  */
 import type { ActionId, Look } from './describe';
 import { look as describe, STALE_AFTER_S } from './describe';
-import { InviteFlow, JoinFlow, WizardFlow } from './flows.svelte';
+import { WizardFlow } from './flows.svelte';
 import { en } from './messages';
 import type { Bridge, Outcome } from './bridge';
 import { plain } from './sanitize';
@@ -27,8 +27,6 @@ export type ViewId =
   | 'about'
   | 'firstrun'
   | 'wizard'
-  | 'join'
-  | 'invite'
   | 'joincode'
   | 'people';
 export type ThemePref = 'system' | 'dark' | 'light';
@@ -115,10 +113,7 @@ export class AppState {
   report = $state<string | null>(null);
   reportBusy = $state(false);
   reportError = $state<string | null>(null);
-  /** The longer flows keep their place here, not in their pages. */
-  join = $state.raw(JoinFlow.restore());
   wizard = $state.raw(WizardFlow.restore());
-  invite = $state.raw(InviteFlow.restore());
   view = $state<ViewId>('status');
   /** The server an owner is adding a friend's device to, while the invite page is open (T188). */
   inviteFor = $state<string | null>(null);
@@ -499,7 +494,7 @@ export class AppState {
   }
 
   /** Ask for a connection, whatever the switch shows: what the switch does when off, and what Retry does. */
-  private async turnOn(): Promise<void> {
+  async turnOn(): Promise<void> {
     this.notice = null;
     // Nothing is switched on before the acceptable-use acknowledgement (FR-032).
     if (!this.acknowledged) {

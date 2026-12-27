@@ -3,10 +3,11 @@
 //! installed, in the server lab (`testing/server-lab`). Every step has an expected answer, refusals included.
 //!
 //! ```text
-//! door_lab <owner-credentials.json> <door host:port> <server-ip-in-codes> [code [host-the-joiner-uses]]
+//! door_lab <owner-credentials.json> <door host:port> <server-ip-in-codes> [code|pass [host-the-joiner-uses] | check <pass-file>]
 //! ```
 //!
-//! With `code` it only makes a join code for the server and prints it (to try on a phone or a computer). Without,
+//! With `code` or `pass` it only makes one for the server and prints it (to try on a phone or a computer), and with
+//! `check <file>` it uses the pass in the file. Without,
 //! it runs the whole story and leaves the server with the owner alone. **Lab servers only**: it adds and removes
 //! devices.
 
@@ -63,6 +64,18 @@ impl Lab {
             },
         )?;
         Ok(code)
+    }
+
+    /// What "Add someone" does in both apps (ADR-0019): a pass for a new device.
+    fn pass(&self, who: &Member, name: &str, can_invite: bool) -> Result<String, DoorError> {
+        door::add_device(
+            self.ip,
+            name,
+            can_invite,
+            door::template("Lab server", &self.host, &who.credentials)?,
+            |op| self.ask(who, op).map(drop),
+            |code, name, key| door::join(&self.door, code, name, key),
+        )
     }
 
     fn join(&self, code: &JoinCode, name: &str) -> Result<(Member, SessionKeys), DoorError> {
@@ -303,6 +316,21 @@ fn story(lab: &mut Lab, owner: &Member) -> Result<(), DoorError> {
     );
     // The wrong codes above used up this address's attempts, as they are meant to: let a few come back.
     std::thread::sleep(std::time::Duration::from_secs(30));
+    let pass = lab.pass(owner, "Pass phone", false)?;
+    let read = door::read_pass(&pass).ok_or(DoorError::Pass)??;
+    let added = Member {
+        credentials: read.credentials,
+    };
+    let me = lab.list(&added)?.me;
+    lab.check(
+        "a pass alone is enough to be on the server",
+        read.host == lab.host && me.name == "Pass phone" && !me.can_invite,
+    );
+    lab.ask(owner, &Op::Remove { key: me.public_key })?;
+    lab.check(
+        "and removing that person ends it",
+        matches!(lab.list(&added), Err(DoorError::NotAMember)),
+    );
     let at_end = lab.list(owner)?;
     lab.check(
         "the server is left as it began",
@@ -341,6 +369,28 @@ fn run() -> Result<u32, String> {
     if args.get(3).map(String::as_str) == Some("code") {
         let code = lab.code(&owner, false).map_err(|e| e.to_string())?;
         println!("{}", code.text());
+        std::process::exit(0);
+    }
+    if args.get(3).map(String::as_str) == Some("pass") {
+        println!(
+            "{}",
+            lab.pass(&owner, "Lab guest", true)
+                .map_err(|e| e.to_string())?
+        );
+        std::process::exit(0);
+    }
+    // `check <file>`: the pass in the file, read from a screen say, is used as the new device would.
+    if args.get(3).map(String::as_str) == Some("check") {
+        let text = std::fs::read_to_string(args.get(4).ok_or("which file?")?)
+            .map_err(|e| e.to_string())?;
+        let read = door::read_pass(&text)
+            .ok_or("not a pass")?
+            .map_err(|e| e.to_string())?;
+        let added = Member {
+            credentials: read.credentials,
+        };
+        let me = lab.list(&added).map_err(|e| e.to_string())?.me;
+        println!("on {} at {} as {}", read.label, read.host, me.name);
         std::process::exit(0);
     }
     story(&mut lab, &owner).map_err(|e| format!("stopped: {e}"))?;

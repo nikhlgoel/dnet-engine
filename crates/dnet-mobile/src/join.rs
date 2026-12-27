@@ -10,6 +10,7 @@ use dnet_config::secret::Secret;
 use dnet_config::transport::{hysteria_streams, reality_streams};
 use dnet_provision::client_keys::SessionKeys;
 use dnet_provision::devices::DeviceRequest;
+use dnet_provision::door;
 use serde_json::{json, Value};
 
 use crate::{fields, text, Answer};
@@ -27,9 +28,13 @@ pub(crate) fn request(args: &Value) -> Answer {
     }))
 }
 
-/// Read a pasted or scanned invite made for this phone's key.
+/// Read what was pasted or scanned: a pass, which carries its own key (ADR-0019), or an invite made for this phone's.
 pub(crate) fn read_invite(args: &Value) -> Answer {
     let pasted = text(args, "invite")?;
+    if let Some(read) = door::read_pass(pasted) {
+        let joined = read.map_err(|e| e.to_string())?;
+        return server_fields(&joined.label, &joined.host, &joined.credentials);
+    }
     let private = text(args, "privateKey")?;
     let bytes: [u8; 32] = STANDARD
         .decode(private)

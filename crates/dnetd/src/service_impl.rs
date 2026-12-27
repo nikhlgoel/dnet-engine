@@ -31,7 +31,7 @@ use dnet_ipc::authz::ConsoleSession;
 use dnet_ipc::protocol::{encode_state_snapshot, FeedImport, IpcError, Request, RequestClass};
 use dnet_ipc::service::Service;
 use dnet_ipc::wire::{EventBus, Subscription};
-use dnet_provision::door::{DoorError, JoinCode, Op};
+use dnet_provision::door::{DoorError, Op};
 
 use crate::configure::{added_reply, dns_reply, rule_added_reply, Configurator, APPLIED};
 use crate::domain::DomainState;
@@ -127,7 +127,6 @@ pub struct DnetService {
     /// T262: how a server is asked about its people, the join not yet saved, the answers waiting to be asked
     /// for, and the names of devices last listed.
     door: Arc<dyn crate::members::Door>,
-    joiner: crate::members::Joiner,
     answers: crate::members::Answers,
     member_names: Mutex<std::collections::HashMap<String, String>>,
     /// Changes that redirect traffic, waiting for an elevated client to approve them (T160).
@@ -379,7 +378,6 @@ impl DnetService {
             joining: crate::devices::Joining::new(),
             inviting: crate::devices::Inviting::new(),
             door: Arc::new(crate::members::NetworkDoor),
-            joiner: crate::members::Joiner::default(),
             answers: crate::members::Answers::default(),
             member_names: Mutex::new(std::collections::HashMap::new()),
             stop: Arc::new(tokio::sync::Notify::new()),
@@ -1489,13 +1487,19 @@ impl DnetService {
             Request::AcceptInvite { invite, label } => {
                 // What the invite names is shown to the person who approves it; an invite that cannot be read is
                 // refused before anything is held, so this is only the wording.
-                Some(match dnet_config::invite::Invite::decode(invite) {
-                    Ok(read) => format!(
+                let read = match dnet_provision::door::read_pass(invite) {
+                    Some(pass) => pass.ok().map(|j| (j.label, j.host)),
+                    None => dnet_config::invite::Invite::decode(invite)
+                        .ok()
+                        .map(|i| (i.label().to_string(), i.host().to_string())),
+                };
+                Some(match read {
+                    Some((named, host)) => format!(
                         "Adding the server \"{}\" at {} from a friend's invite",
-                        shown(label.as_deref().unwrap_or_else(|| read.label())),
-                        shown(read.host())
+                        shown(label.as_deref().unwrap_or(&named)),
+                        shown(&host)
                     ),
-                    Err(_) => "Adding a server from a friend's invite".to_string(),
+                    None => "Adding a server from a friend's invite".to_string(),
                 })
             }
             Request::SetEndpointEnabled {
@@ -1522,7 +1526,6 @@ impl DnetService {
             }
             // T262: these hand out access to a server or take it away.
             Request::CreateJoinCode { .. }
-            | Request::JoinWithCode { .. }
             | Request::RemoveMember { .. }
             | Request::SetMemberInvite { allowed: true, .. } => {
                 self.describe_membership_change(request)
@@ -1589,10 +1592,13 @@ impl DnetService {
         match request {
             Request::CreateJoinCode {
                 endpoint,
+                name,
                 can_invite,
                 ..
             } => Some(format!(
-                "Making a join code for the server \"{}\": whoever types it within ten minutes can use that server{}",
+                "Adding \"{}\" to the server \"{}\": whoever gets the code that is shown can use that server until you \
+                 remove them{}",
+                shown(name),
                 server(endpoint)?,
                 if *can_invite {
                     " and add other people"
@@ -1600,10 +1606,6 @@ impl DnetService {
                     ""
                 }
             )),
-            Request::JoinWithCode { code, .. } => Some(match JoinCode::parse(code) {
-                Ok(code) => format!("Joining the server at {} with a join code", code.address()),
-                Err(_) => "Joining a server with a join code".to_string(),
-            }),
             Request::RemoveMember { endpoint, key } => Some(format!(
                 "Taking {} off the server \"{}\"",
                 device(key),
@@ -1623,10 +1625,10 @@ impl DnetService {
         Some(match request {
             Request::CreateJoinCode {
                 endpoint,
+                name,
                 can_invite,
                 ..
-            } => self.create_join_code(*endpoint, *can_invite),
-            Request::JoinWithCode { code, name } => self.join_with_code(code, name),
+            } => self.create_join_code(*endpoint, name, *can_invite),
             Request::ListMembers { endpoint } => self
                 .members_of(*endpoint)
                 .map(|list| dnet_ipc::members::encode_member_list(&list)),
@@ -1647,13 +1649,48 @@ impl DnetService {
         })
     }
 
-    fn create_join_code(&self, endpoint: EndpointId, can_invite: bool) -> Result<String, IpcError> {
+    fn create_join_code(
+        &self,
+        endpoint: EndpointId,
+        name: &str,
+        can_invite: bool,
+    ) -> Result<String, IpcError> {
         let facts = self.facts_of(endpoint)?;
         let through = self.connected_to(endpoint);
         let made = blocking(|| {
-            crate::members::make_code(self.door.as_ref(), &facts, through, can_invite)
+            crate::members::add_person(self.door.as_ref(), &facts, through, name, can_invite)
         })?;
-        Ok(dnet_ipc::members::encode_code_made(&made))
+        Ok(dnet_ipc::members::encode_pass_made(&made))
+    }
+
+    /// The server a pasted text adds, and whether the text is a pass. A pass carries its own key (ADR-0019); an
+    /// owner's invite answers the request this computer made.
+    fn invited(
+        &self,
+        invite: &str,
+        label: Option<&str>,
+        state: &DomainState,
+    ) -> Result<(dnet_ipc::protocol::NewEndpoint, bool), IpcError> {
+        if let Some(read) = dnet_provision::door::read_pass(invite) {
+            let joined = read.map_err(crate::members::Failure::Door)?;
+            // Added beside: a pass can come from anyone, so it never takes the place of a server already here.
+            let taken = |label: &str| state.endpoints().iter().any(|e| e.label() == label);
+            let label = label.map_or_else(|| free_label(&joined.label, taken), str::to_owned);
+            let new =
+                dnet_ipc::protocol::NewEndpoint::new(&label, &joined.host, joined.credentials)?;
+            return Ok((new, true));
+        }
+        // The key read out is dropped by whoever only checks; approving reads it again.
+        let accepted = self
+            .joining
+            .accept(invite, unix_millis() / 1000)
+            .map_err(devices_refusal)?;
+        let new = dnet_ipc::protocol::NewEndpoint::new(
+            label.unwrap_or(&accepted.label),
+            &accepted.host,
+            accepted.credentials,
+        )?;
+        Ok((new, false))
     }
 
     fn set_member_invite(
@@ -1671,37 +1708,6 @@ impl DnetService {
         let through = self.connected_to(endpoint);
         blocking(|| crate::members::ask(self.door.as_ref(), &facts, through, op))?;
         Ok(APPLIED.to_string())
-    }
-
-    fn join_with_code(&self, code: &str, name: &str) -> Result<String, IpcError> {
-        let configurator = self.before_change()?;
-        let code = JoinCode::parse(code).map_err(crate::members::Failure::Door)?;
-        let address = code.address().to_string();
-        {
-            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            if let Some(known) = state
-                .endpoints()
-                .iter()
-                .find(|e| e.address().host() == address)
-            {
-                return Err(IpcError::InvalidRequest {
-                    detail: format!(
-                        "this computer already has the server at that address, \"{}\": remove it first to join again",
-                        shown(known.label())
-                    ),
-                });
-            }
-        }
-        let joined = blocking(|| self.joiner.redeem(self.door.as_ref(), &code, name))?;
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        let taken = |label: &str| state.endpoints().iter().any(|e| e.label() == label);
-        let label = free_label(&joined.label, taken);
-        let new = dnet_ipc::protocol::NewEndpoint::new(&label, &joined.host, joined.credentials)?;
-        let id = configurator.add_endpoint(&mut state, &new)?;
-        // Saved: the key that was waiting for it is no longer needed.
-        self.joiner.done();
-        self.reload(&state);
-        Ok(added_reply(id))
     }
 
     fn leave_server(&self, endpoint: EndpointId) -> Result<String, IpcError> {
@@ -1753,17 +1759,8 @@ impl DnetService {
             }
             Request::AcceptInvite { invite, label } => {
                 let configurator = self.before_change()?;
-                // The key read out is dropped here; approving reads it again.
-                let accepted = self
-                    .joining
-                    .accept(invite, unix_millis() / 1000)
-                    .map_err(devices_refusal)?;
-                let new = dnet_ipc::protocol::NewEndpoint::new(
-                    label.as_deref().unwrap_or(&accepted.label),
-                    &accepted.host,
-                    accepted.credentials,
-                )?;
                 let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let (new, _) = self.invited(invite, label.as_deref(), &state)?;
                 configurator.check_add_endpoint(&state, &new)?;
             }
             Request::FinishDevice {
@@ -1806,10 +1803,6 @@ impl DnetService {
                 if !me.can_invite {
                     return Err(crate::members::Failure::Door(DoorError::NotAllowed).into());
                 }
-            }
-            Request::JoinWithCode { code, .. } => {
-                self.before_change()?;
-                JoinCode::parse(code).map_err(crate::members::Failure::Door)?;
             }
             Request::RemoveMember { endpoint, key }
             | Request::SetMemberInvite { endpoint, key, .. } => {
@@ -1876,6 +1869,10 @@ impl DnetService {
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(id);
             tracing::info!(change = %id, "a change was approved by an elevated client");
+            // T269: a pass is the new device's key. It goes to whoever asked, never to whoever approved.
+            if matches!(held.request, Request::CreateJoinCode { .. }) {
+                return answer.map(|_| APPLIED.to_string());
+            }
             return answer;
         }
         // A change that fails (a connection is up, say) stays held until it expires, so the person
@@ -2126,18 +2123,12 @@ impl DnetService {
                 .map_err(devices_refusal),
             Request::AcceptInvite { invite, label } => {
                 let configurator = self.before_change()?;
-                let accepted = self
-                    .joining
-                    .accept(invite, unix_millis() / 1000)
-                    .map_err(devices_refusal)?;
-                let new = dnet_ipc::protocol::NewEndpoint::new(
-                    label.as_deref().unwrap_or(&accepted.label),
-                    &accepted.host,
-                    accepted.credentials,
-                )?;
+                let (new, pass) = self.invited(invite, label.as_deref(), &state)?;
                 let id = configurator.add_endpoint(&mut state, &new)?;
                 // Saved: the key that was waiting for it is no longer needed.
-                self.joining.complete();
+                if !pass {
+                    self.joining.complete();
+                }
                 self.reload(&state);
                 Ok(added_reply(id))
             }
@@ -2274,7 +2265,6 @@ impl DnetService {
             | Request::CancelProvisioning => Self::not_available("this configuration change"),
             // Answered by `apply_with_a_server` above.
             Request::CreateJoinCode { .. }
-            | Request::JoinWithCode { .. }
             | Request::ListMembers { .. }
             | Request::RemoveMember { .. }
             | Request::SetMemberInvite { .. }
@@ -3470,7 +3460,7 @@ mod tests {
         let invite = invite_for(&owner, endpoint, &text, "10.9.0.3");
 
         let accept = Request::AcceptInvite {
-            invite: invite.clone(),
+            invite: invite.clone().into(),
             label: None,
         };
         // Adding a server redirects traffic, so it waits for an elevated approval, naming what it would add.
@@ -3502,7 +3492,7 @@ mod tests {
         // The key waited only for this server: a second paste finds nothing waiting.
         assert!(matches!(
             friend.dispatch(&Request::AcceptInvite {
-                invite,
+                invite: invite.into(),
                 label: None
             }),
             Err(IpcError::InvalidRequest { .. })
@@ -3518,7 +3508,7 @@ mod tests {
         ask_to_join(&asha, "Asha");
         let invite = invite_for(&owner, endpoint, &for_ravi, "10.9.0.3");
         match asha.dispatch(&Request::AcceptInvite {
-            invite,
+            invite: invite.into(),
             label: None,
         }) {
             Err(IpcError::InvalidRequest { detail }) => {
@@ -3671,7 +3661,7 @@ mod tests {
                 request: "SENTINEL not a request".to_owned(),
             }),
             friend.dispatch(&Request::AcceptInvite {
-                invite: "DNET-INVITE-1:SENTINEL".to_owned(),
+                invite: "DNET-INVITE-1:SENTINEL".into(),
                 label: None,
             }),
         ] {
@@ -5476,6 +5466,7 @@ mod tests {
     fn claimed(endpoint: EndpointId, can_invite: bool, claim: &str) -> Request {
         Request::CreateJoinCode {
             endpoint,
+            name: "Ravi laptop".to_owned(),
             can_invite,
             claim: claim.to_owned(),
         }
@@ -5495,6 +5486,17 @@ mod tests {
             Err(IpcError::ApprovalRequired { .. })
         ));
         assert!(!svc.dispatch(&Request::ListPending).unwrap().contains(CLAIM));
+        code_from(svc.dispatch(&create(endpoint, false)));
+    }
+
+    #[test]
+    fn t269_whoever_approves_is_not_sent_the_pass() {
+        let door = Arc::new(FakeDoor::owner());
+        let (mut svc, endpoint) = owner_with_a_door(&door);
+        svc.hold_changes = true;
+        let id = held_id(svc.dispatch(&create(endpoint, false)));
+        let told = svc.dispatch(&Request::ApproveChange { id }).unwrap();
+        assert!(!told.contains("DNET-PASS"), "the approver was sent the key");
         code_from(svc.dispatch(&create(endpoint, false)));
     }
 
@@ -5531,17 +5533,17 @@ mod tests {
         }
     }
 
-    fn join(code: &str) -> Request {
-        Request::JoinWithCode {
-            code: code.to_owned(),
-            name: "Ravi laptop".to_owned(),
+    fn join(pass: &str) -> Request {
+        Request::AcceptInvite {
+            invite: pass.into(),
+            label: None,
         }
     }
 
     fn code_from(reply: Result<String, IpcError>) -> String {
-        dnet_ipc::members::decode_code_made(&reply.unwrap())
+        dnet_ipc::members::decode_pass_made(&reply.unwrap())
             .unwrap()
-            .code
+            .pass
     }
 
     fn endpoints_of(svc: &DnetService) -> Vec<Value> {
@@ -5559,62 +5561,43 @@ mod tests {
     }
 
     #[test]
-    fn t262_a_code_from_the_owner_adds_the_server_on_another_computer_after_an_approval() {
+    fn t269_a_pass_from_the_owner_adds_the_server_on_another_computer_after_an_approval() {
         let servers = Arc::new(FakeDoor::owner());
         let (owner, endpoint) = owner_with_a_door(&servers);
-        let code = code_from(owner.dispatch(&create(endpoint, false)));
+        let pass = code_from(owner.dispatch(&create(endpoint, false)));
+        assert!(pass.starts_with("DNET-PASS-1:"), "{pass}");
+        assert_eq!(servers.ops(), ["invite", "join"]);
 
         let theirs = Arc::new(FakeDoor::owner());
-        servers.hand_over_to(&theirs);
         let (friend, _file) = holding_configurable_service();
         let friend = with_door(friend, &theirs);
-        let id = match friend.dispatch(&join(&code.to_lowercase())) {
+        let id = match friend.dispatch(&join(&pass)) {
             Err(IpcError::ApprovalRequired { id, what }) => {
                 assert!(what.contains("203.0.113.10"), "{what}");
+                assert!(what.contains("my server"), "{what}");
                 id
             }
             other => panic!("{other:?}"),
         };
-        assert!(theirs.ops().is_empty(), "nothing is asked before approval");
+        assert!(
+            endpoints_of(&friend).is_empty(),
+            "nothing is added before approval"
+        );
         json_of(friend.dispatch(&Request::ApproveChange { id }));
         assert_eq!(endpoints_of(&friend)[0]["label"], "my server");
-        // Asked again, the window hears how it went: once.
-        let lowercased = join(&code.to_lowercase());
-        assert!(json_of(friend.dispatch(&lowercased))["endpoint"].is_string());
-        assert!(matches!(
-            friend.dispatch(&lowercased),
-            Err(IpcError::InvalidRequest { .. }) | Err(IpcError::ApprovalRequired { .. })
-        ));
-        assert_eq!(endpoints_of(&friend).len(), 1);
+        assert!(
+            theirs.ops().is_empty(),
+            "a pass asks the server for nothing"
+        );
     }
 
     #[test]
-    fn t262_a_refused_code_is_told_to_whoever_asked_and_nothing_stays_held() {
-        let theirs = Arc::new(FakeDoor::refusing(DoorError::WrongCode));
+    fn t269_a_damaged_pass_is_refused_before_anyone_is_asked_to_approve() {
         let (friend, _file) = holding_configurable_service();
-        let friend = with_door(friend, &theirs);
-        let code = dnet_provision::door::JoinCode::new("203.0.113.10".parse().unwrap())
-            .unwrap()
-            .text();
-        let id = held_id(friend.dispatch(&join(&code)));
-        assert!(friend.dispatch(&Request::ApproveChange { id }).is_err());
-        assert!(!friend
-            .dispatch(&Request::ListPending)
-            .unwrap()
-            .contains("join code"));
-        let said = detail(friend.dispatch(&join(&code)));
-        assert!(said.contains("did not take the code"), "{said}");
+        let said = detail(friend.dispatch(&join("DNET-PASS-1:half.of")));
+        assert!(said.contains("damaged or incomplete"), "{said}");
+        assert!(pending_ids(&friend).is_empty());
         assert!(endpoints_of(&friend).is_empty());
-    }
-
-    #[test]
-    fn t262_a_mistyped_code_is_refused_before_anyone_is_asked_to_approve() {
-        let door = Arc::new(FakeDoor::owner());
-        let (friend, _file) = holding_configurable_service();
-        let friend = with_door(friend, &door);
-        let said = detail(friend.dispatch(&join("AAAA-BBBB-CCCC-DDDD")));
-        assert!(said.contains("not a join code"), "{said}");
-        assert!(door.ops().is_empty());
     }
 
     #[test]
@@ -5633,6 +5616,16 @@ mod tests {
         let said = detail(svc.dispatch(&create(endpoint, true)));
         assert!(said.contains("only the owner"), "{said}");
         assert_eq!(inviter.ops(), ["list"]);
+    }
+
+    #[test]
+    fn t269_a_server_that_cannot_be_reached_says_to_connect_first_and_holds_nothing() {
+        let door = Arc::new(FakeDoor::refusing(DoorError::Unreachable));
+        let (mut svc, endpoint) = owner_with_a_door(&door);
+        svc.hold_changes = true;
+        let said = detail(svc.dispatch(&create(endpoint, false)));
+        assert!(said.contains("Connect to it first"), "{said}");
+        assert!(pending_ids(&svc).is_empty());
     }
 
     #[test]
@@ -5699,18 +5692,12 @@ mod tests {
     }
 
     #[test]
-    fn t262_a_name_already_used_here_gets_a_number_and_a_server_already_here_is_refused() {
+    fn t269_a_pass_is_added_beside_a_server_of_the_same_name_never_over_it() {
         let servers = Arc::new(FakeDoor::owner());
         let (owner, endpoint) = owner_with_a_door(&servers);
         let code = code_from(owner.dispatch(&create(endpoint, false)));
-        // The owner's own computer already has this server.
-        let said = detail(owner.dispatch(&join(&code)));
-        assert!(said.contains("already has the server"), "{said}");
 
-        let theirs = Arc::new(FakeDoor::owner());
-        servers.hand_over_to(&theirs);
         let (friend, _file) = configurable_service();
-        let friend = with_door(friend, &theirs);
         friend
             .dispatch(&Request::AddEndpoint(Box::new(new_endpoint("my server"))))
             .unwrap();
@@ -5720,5 +5707,6 @@ mod tests {
             .map(|e| e["label"].clone())
             .collect();
         assert!(labels.contains(&Value::from("my server 2")), "{labels:?}");
+        assert!(labels.contains(&Value::from("my server")), "{labels:?}");
     }
 }

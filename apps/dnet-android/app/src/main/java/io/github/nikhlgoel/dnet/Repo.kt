@@ -27,6 +27,9 @@ object Repo {
         private set
     var update: JSONObject? = null
         private set
+    /** The port on this phone that leads to the connected server's door, for adding people (ADR-0019). */
+    @Volatile var toServer = 0
+
     /** An invite that has been read and waits for the person to say yes. */
     var draft: JSONObject? = null
         set(value) {
@@ -38,6 +41,12 @@ object Repo {
     fun init(context: Context) {
         store = Store(context)
         kept = store.load()
+        // T269: the screens that held a private key while waiting are gone, and so is what they held.
+        if (kept.has("pending") || kept.has("codeJoin")) {
+            kept.remove("pending")
+            kept.remove("codeJoin")
+            store.save(kept)
+        }
     }
 
     /** A copy of what is kept. */

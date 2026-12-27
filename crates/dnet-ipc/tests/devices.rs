@@ -184,3 +184,13 @@ proptest! {
         }
     }
 }
+
+#[test]
+fn t269_a_pasted_invite_or_pass_never_prints_in_a_log() {
+    let request = Request::AcceptInvite {
+        invite: "DNET-PASS-1:c2VjcmV0.aW52".into(),
+        label: None,
+    };
+    let printed = format!("{request:?}");
+    assert!(!printed.contains("c2VjcmV0"), "{printed}");
+}

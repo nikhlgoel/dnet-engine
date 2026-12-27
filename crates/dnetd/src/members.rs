@@ -6,8 +6,7 @@
 //!
 //! - **The answer of an approved change** ([`Answers`]). The approval is given by another, elevated program, which
 //!   gets the reply; the window asks again and is handed it, a failure included.
-//! - **The key of a join not yet saved** ([`Joiner`]). The server answers the same key again, so a join whose save
-//!   failed is finished with the same code instead of taking a second place on the server.
+//! - **Nothing of a person added.** Their pass is handed to whoever asked and kept nowhere else (ADR-0019).
 //!
 //! How the door is reached is behind [`Door`], so the order of things is tested without a network.
 
@@ -15,12 +14,9 @@ use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use dnet_ipc::members::{CodeMade, Member, MemberList};
+use dnet_ipc::members::{Member, MemberList, PassMade};
 use dnet_ipc::protocol::{IpcError, Request};
-use dnet_provision::client_keys::SessionKeys;
-use dnet_provision::door::{
-    self, targets, DoorError, JoinCode, Joined, Members, Op, CODE_LIFETIME_S,
-};
+use dnet_provision::door::{self, targets, DoorError, JoinCode, Members, Op, CODE_LIFETIME_S};
 use serde_json::Value;
 
 use crate::devices::ServerFacts;
@@ -118,8 +114,8 @@ impl From<Failure> for IpcError {
                     .to_owned()
             }
             Failure::Door(DoorError::Unreachable) => {
-                "the server could not be reached. If you are connected to a different server, \
-                 disconnect first; if join codes were never turned on for this server, turn them on"
+                "DNet could not reach this server to do that. Connect to it first. If you are \
+                 connected to it, adding people was never turned on for it: turn it on once"
                     .to_owned()
             }
             Failure::Door(error @ DoorError::Key) => {
@@ -191,58 +187,38 @@ pub fn list(
     })
 }
 
-/// Make a code on the server `facts`, carrying the invite a joiner is to fill in.
-pub fn make_code(
+/// Add a device to the server `facts`: the server is told to take one more, the join is done for that device, and
+/// its pass is what comes back (ADR-0019). The server is only reached through the connection to it, or directly
+/// where its door is open to the internet.
+pub fn add_person(
     door: &dyn Door,
     facts: &ServerFacts,
     through_tunnel: bool,
+    name: &str,
     can_invite: bool,
-) -> Result<CodeMade, Failure> {
+) -> Result<PassMade, Failure> {
+    if facts.credentials.session.is_none() {
+        return Err(Failure::NoSession);
+    }
     let address = door.resolve(&facts.host).ok_or(Failure::NoAddress)?;
-    let code = JoinCode::new(address)?;
-    let op = Op::Invite {
-        psk: code.psk()?,
+    let pass = door::add_device(
+        address,
+        name,
         can_invite,
-        template: door::template(&facts.label, &facts.host, &facts.credentials)?,
-    };
-    ask(door, facts, through_tunnel, &op)?;
-    Ok(CodeMade {
-        code: code.text(),
-        valid_for_s: CODE_LIFETIME_S,
-        can_invite,
-    })
+        door::template(&facts.label, &facts.host, &facts.credentials)?,
+        |op| match ask(door, facts, through_tunnel, op) {
+            Ok(_) => Ok(()),
+            Err(Failure::Door(error)) => Err(error),
+            // The session and the address were both there above.
+            Err(_) => Err(DoorError::Unreachable),
+        },
+        |code, name, key| door.join(&targets(address, through_tunnel), code, name, key),
+    )?;
+    Ok(PassMade { pass, can_invite })
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// The key of a join that has not been saved yet.
-#[derive(Default)]
-pub struct Joiner {
-    waiting: Mutex<Option<(String, SessionKeys)>>,
-}
-
-impl Joiner {
-    /// Use `code` to join as `name`. What comes back still has to be saved; [`Self::done`] says it was.
-    pub fn redeem(&self, door: &dyn Door, code: &JoinCode, name: &str) -> Result<Joined, Failure> {
-        let text = code.text();
-        let mut waiting = lock(&self.waiting);
-        if !matches!(waiting.as_ref(), Some((held, _)) if *held == text) {
-            let keys = SessionKeys::generate().map_err(|_| DoorError::Key)?;
-            *waiting = Some((text, keys));
-        }
-        let Some((_, keys)) = waiting.as_ref() else {
-            return Err(DoorError::Key.into());
-        };
-        let direct = targets(code.address(), false);
-        let answer = door.join(&direct, code, name, keys.public_b64())?;
-        Ok(door::joined(&answer, keys.private_b64())?)
-    }
-
-    pub fn done(&self) {
-        *lock(&self.waiting) = None;
-    }
 }
 
 /// An approved change: what was asked, when it was approved and how it went.
@@ -282,7 +258,6 @@ pub fn answers_later(request: &Request) -> bool {
     matches!(
         request,
         Request::CreateJoinCode { .. }
-            | Request::JoinWithCode { .. }
             | Request::RemoveMember { .. }
             | Request::SetMemberInvite { .. }
     )
@@ -336,11 +311,6 @@ pub mod fake {
 
         pub fn ops(&self) -> Vec<String> {
             lock(&self.asked).iter().map(|(op, _)| op.clone()).collect()
-        }
-
-        /// Take what another computer's door was handed, as one server would have it.
-        pub fn hand_over_to(&self, other: &Self) {
-            lock(&other.invited).clone_from(&lock(&self.invited));
         }
     }
 

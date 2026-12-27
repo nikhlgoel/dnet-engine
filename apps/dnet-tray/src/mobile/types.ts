@@ -124,9 +124,9 @@ export interface MemberList {
   members: Member[];
 }
 
-export interface JoinCodeMade {
-  code: string;
-  validForSeconds: number;
+/** A new person's pass: the text their device scans or pastes (ADR-0019). */
+export interface PassMade {
+  pass: string;
   canInvite: boolean;
 }
 

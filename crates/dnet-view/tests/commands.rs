@@ -826,7 +826,7 @@ async fn a_friend_asks_to_join_and_gets_the_text_to_send() {
 async fn an_invite_is_sent_as_pasted_and_names_the_new_server() {
     let link = FakeLink::new(|request| match request {
         Request::AcceptInvite { invite, label } => {
-            assert_eq!(invite, "DNET-INVITE-1:abc");
+            assert_eq!(&**invite, "DNET-INVITE-1:abc");
             assert_eq!(label.as_deref(), Some("Ravi server"));
             done(json!({ "endpoint": SERVER_ID }))
         }
@@ -1394,15 +1394,15 @@ async fn a_code_is_collected_with_the_secret_it_was_asked_for_with() {
         if counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
             refusal("ApprovalRequired", "waiting for approval")
         } else {
-            done(json!({ "code": "4K7M-QX2T-9PHD-W3RA", "valid_for_s": 600, "can_invite": false }))
+            done(json!({ "pass": "DNET-PASS-1:a2V5.aW52aXRl", "can_invite": false }))
         }
     });
     let seen = link.seen.clone();
     let bridge = Bridge::new(link);
-    bridge.create_join_code(ENDPOINT, false).await;
-    let made = bridge.create_join_code(ENDPOINT, false).await;
+    bridge.create_join_code(ENDPOINT, "Ravi phone", false).await;
+    let made = bridge.create_join_code(ENDPOINT, "Ravi phone", false).await;
     assert_eq!(made["ok"], json!(true), "{made}");
-    bridge.create_join_code(ENDPOINT, false).await;
+    bridge.create_join_code(ENDPOINT, "Ravi phone", false).await;
 
     let claims: Vec<String> = seen
         .lock()

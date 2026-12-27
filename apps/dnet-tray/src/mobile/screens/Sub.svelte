@@ -176,7 +176,7 @@
     {#each w.help.steps as step (step)}<p class="say">{step}</p>{/each}
     <button class="btn" onclick={() => void report(false)}>{w.help.report}</button>
     <button class="btn" onclick={() => void report(true)}>{w.help.copy}</button>
-    {#if copied}<p class="quiet" role="status">{w.add.copied}</p>{/if}
+    {#if copied}<p class="quiet" role="status">{w.people.copied}</p>{/if}
     <p class="quiet">{w.help.reportSay}</p>
     <button class="linkish" onclick={() => open('source')}>{w.help.guide}</button>
   {:else if app.page === 'about'}

@@ -33,8 +33,8 @@ Windows has no exception for a single program there. The project has not tested 
 ## On a phone
 
 Android 10 or later, 64-bit. On the newest release, download `DNetEngine-<version>-android.apk`, open it on the phone,
-allow your browser to install apps when asked, and choose *Install*. Add your server with its invite, QR code or a join
-code.
+allow your browser to install apps when asked, and choose *Install*. To add a server, scan the QR code or paste the
+link that its owner shows you.
 
 ## Get a server
 
@@ -45,15 +45,13 @@ any Ubuntu or Debian server.
 
 **A friend's.** No cloud account needed:
 
-1. You: *Servers* → *Join a friend’s server* → *Make my request*. Send the text to your friend. Do step 3 within about
-   6 hours.
-2. Your friend: *Servers* → *Add a friend’s device*. They paste your request, choose *Add my friend*, approve, and send
-   you the invite.
-3. You: paste the invite, choose *Add the server*, and approve.
+1. Your friend, connected to their server: *Servers* → *People* → *Add someone*. A QR code and a link appear.
+2. You, on a computer: *Servers* → *Add a friend’s server*, paste the link, choose *Add server*, and approve.
+   On a phone: *Scan their code*, or *Paste their link*.
 
-To approve, choose *Approve…*, answer Windows, then type `yes` in the second window. The invite holds the server's
-access details, so send it to nobody else. Whoever runs a server can see what any server sees of your traffic, and
-everyone on it shares its speed.
+To approve on Windows, choose *Approve…*, answer Windows, then type `yes` in the second window. Whoever gets the code or
+link can use that server until its owner removes them, so give it only to the person it is for. Whoever runs a server
+can see what any server sees of your traffic, and everyone on it shares its speed.
 
 ## Connect
 

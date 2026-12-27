@@ -1,15 +1,16 @@
 <script lang="ts">
   /**
-   * T262 — who can use the server in use, and adding someone with a short code (ADR-0018). The server decides what
-   * this phone may do; the page shows only the buttons that answer would allow.
+   * T262, T269 — who can use the server in use, and adding someone by one scan or one pasted link (ADR-0019). The
+   * server is asked through the connection to it, so the page first asks for that. It shows only the buttons the
+   * server's answer would allow.
    */
-  import { onMount, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import Qr from '../../components/Qr.svelte';
   import { plain } from '../../lib/sanitize';
   import Back from '../Back.svelte';
   import type { Phone } from '../phone.svelte';
   import Toggle from '../Toggle.svelte';
-  import type { JoinCodeMade, Member, MemberList } from '../types';
+  import type { Member, MemberList, PassMade } from '../types';
   import { fill, w } from '../words';
 
   let { app }: { app: Phone } = $props();
@@ -18,21 +19,21 @@
   const id = untrack(() => app.state.selected);
 
   let list = $state.raw<MemberList | null>(null);
-  let made = $state.raw<{ code: string; until: number } | null>(null);
-  let now = $state(Date.now());
+  /** The new person's QR and link, on screen until "Done". Holding it is holding their place on the server. */
+  let made = $state.raw<string | null>(null);
+  let theirName = $state('');
   let busy = $state(false);
   let alsoInvite = $state(false);
   let removing = $state<string | null>(null);
   let leaving = $state(false);
   let copied = $state(false);
 
-  const secondsLeft = $derived(made === null ? 0 : Math.max(0, Math.ceil((made.until - now) / 1000)));
-  const timeLeft = $derived(`${Math.floor(secondsLeft / 60)}:${String(secondsLeft % 60).padStart(2, '0')}`);
+  const connected = $derived(app.state.connection.state === 'connected' && app.state.selected === id);
+  const serverName = $derived(app.state.servers.find((s) => s.id === id)?.label ?? '');
 
-  onMount(() => {
-    const timer = setInterval(() => (now = Date.now()), 1000);
-    void load();
-    return () => clearInterval(timer);
+  // Read the list once the connection to the server is there.
+  $effect(() => {
+    if (connected) untrack(() => void load());
   });
 
   async function ask<T>(command: string, args: Record<string, unknown> = {}): Promise<T | undefined> {
@@ -50,10 +51,14 @@
 
   async function make() {
     copied = false;
-    const answer = await ask<JoinCodeMade>('member_code', { canInvite: alsoInvite });
-    if (!answer) return;
-    made = { code: plain(answer.code, 19), until: Date.now() + answer.validForSeconds * 1000 };
-    now = Date.now();
+    const answer = await ask<PassMade>('add_person', { name: theirName.trim(), canInvite: alsoInvite });
+    if (answer) made = plain(answer.pass, 8192);
+  }
+
+  async function done() {
+    made = null;
+    theirName = '';
+    await load();
   }
 
   async function change(what: 'remove' | 'allow' | 'disallow', member: Member) {
@@ -87,22 +92,30 @@
   {#if app.problem}<p class="problem" role="alert">{app.problem}</p>{/if}
   {#if busy}<p class="quiet" role="status">{w.people.asking}</p>{/if}
 
-  {#if list}
+  {#if made}
+    <p class="say">{w.people.scanSay}</p>
+    <div class="picture"><Qr text={made} label={w.people.picture} /></div>
+    <p class="warning" role="status">{w.people.passWarning}</p>
+    <div class="stack">
+      <button class="btn primary" onclick={() => void app.run('share', { text: made })}>{w.people.share}</button>
+      <div class="also">
+        <button class="linkish" onclick={() => void copy(made ?? '')}>{copied ? w.people.copied : w.people.copy}</button>
+        <button class="linkish" disabled={busy} onclick={done}>{w.people.done}</button>
+      </div>
+    </div>
+  {:else if !connected}
+    <p class="say">{fill(w.people.connectFirst, { server: serverName })}</p>
+    <button class="btn primary" onclick={() => void app.turnOn()}>{w.people.connect}</button>
+  {:else if list}
     <h2>{w.people.add}</h2>
     {#if !list.me.canInvite}
       <p class="quiet">{w.people.notAllowed}</p>
-    {:else if made && secondsLeft > 0}
-      <p class="plate big selectable" data-testid="join-code">{made.code}</p>
-      <p class="quiet">{fill(w.people.expires, { time: timeLeft })}</p>
-      <div class="picture"><Qr text={made.code} label={w.people.picture} /></div>
-      <div class="stack">
-        <button class="btn primary" onclick={() => void app.run('share', { text: made?.code })}>{w.people.share}</button>
-        <button class="btn" onclick={() => void copy(made?.code ?? '')}>{copied ? w.people.copied : w.people.copy}</button>
-        <button class="linkish" disabled={busy} onclick={make}>{w.people.another}</button>
-      </div>
     {:else}
       <p class="say">{w.people.say}</p>
-      {#if made}<p class="warning" role="status">{w.people.expired}</p>{/if}
+      <label class="field">
+        {w.people.theirName}
+        <input type="text" bind:value={theirName} maxlength="32" autocomplete="off" />
+      </label>
       {#if list.me.owner}
         <div class="rows"><Toggle title={w.people.alsoInvite} help={w.people.alsoInviteSay} checked={alsoInvite} onchange={(on) => (alsoInvite = on)} /></div>
       {/if}
@@ -156,16 +169,20 @@
 </div>
 
 <style>
-  .big {
-    font-family: var(--font-num);
-    font-size: var(--fs-xl);
-    text-align: center;
-    overflow-wrap: anywhere;
-  }
-
   .picture {
     display: flex;
     justify-content: center;
+  }
+
+  /* Sized by the screen's height too, so that what can be done with the code stays above the bar. */
+  .picture :global(svg) {
+    width: min(100%, 37vh);
+  }
+
+  .also {
+    display: flex;
+    justify-content: center;
+    gap: var(--s-7);
   }
 
   .person {

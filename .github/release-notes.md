@@ -19,22 +19,24 @@ The other files are used by the apps' updates and by server setup.
 
 ## First steps
 
-1. Get a server: **Servers** → **Set up a server** shows the steps for Oracle Cloud's free tier or any Ubuntu or Debian server. Or ask a friend for a code or invite.
-2. Add it: type or scan the code, or paste the invite.
-3. Connect.
+1. Get a server: **Servers** → **Set up a server** shows the steps for Oracle Cloud's free tier or any Ubuntu or Debian server. Or ask a friend to add you (below).
+2. Connect.
+
+**Add a friend or another device:** while connected, open **Servers** → **People** → **Add someone**. Scan the QR code with the phone app, or send the link and paste it under **Add a friend’s server** on a computer.
 
 ## New in ${VERSION}
 
 - **DNet for Android:** QR or code setup, ad and tracker blocking, per-app routing, notification controls, widget.
-- **Join codes:** add a person or device with a short code; remove them any time.
+- **Add someone in one step:** one QR code or link adds a phone or computer; remove them any time.
 - **Updates from inside both apps**, signed with the project's key.
 - **Smoother calls and screen sharing**, and a more accurate ping and response time.
 - A new window design, and its own install and uninstall window.
 
-Already have a server? Run the server setup on it again. Full list: [changelog](https://github.com/nikhlgoel/dnet-engine/blob/v${VERSION}/CHANGELOG.md).
+Already have a server? Turn on adding people once (People page on a computer), or run the server setup again. Full list: [changelog](https://github.com/nikhlgoel/dnet-engine/blob/v${VERSION}/CHANGELOG.md).
 
 ## Next version
 
+- Added-person codes that expire or work only once.
 - Tests on real college and office networks, and switching between two real networks.
 - Tighter checks in the phone's in-page advert remover.
 - The phone app built by the same public pipeline as the Windows files.

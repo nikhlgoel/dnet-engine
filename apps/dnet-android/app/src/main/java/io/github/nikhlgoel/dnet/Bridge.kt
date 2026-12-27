@@ -142,15 +142,15 @@ class Bridge(private val activity: MainActivity) : WebViewCompat.WebMessageListe
         val context = activity.applicationContext
         when (command) {
             "state" -> return state()
-            "join_request" -> return joinRequest(args.optString("name"))
             "read_invite" -> return readInvite(args.getString("invite"))
             "forget_invite" -> Repo.draft = null
             "add_server" -> addServer()
-            "join_code" -> joinWithCode(args.getString("code"), args.optString("name"))
             "members" -> return Core.ask("members", forServer(args.getString("id"))).apply { remove("ok") }
-            "member_code" -> return Core.ask(
-                "member_code",
-                forServer(args.getString("id")).put("canInvite", args.optBoolean("canInvite")),
+            "add_person" -> return Core.ask(
+                "add_person",
+                forServer(args.getString("id"))
+                    .put("name", args.optString("name"))
+                    .put("canInvite", args.optBoolean("canInvite")),
             ).apply { remove("ok") }
             "member_change" -> changeMember(args.getString("id"), args.getString("change"), args.optString("key"))
             "select_server" -> {
@@ -303,23 +303,10 @@ class Bridge(private val activity: MainActivity) : WebViewCompat.WebMessageListe
 
     private fun label(text: String) = text.trim().filter { !it.isISOControl() }.take(48).ifEmpty { "My server" }
 
-    /** This phone's key for the next server: made once, kept until an invite has used it. */
-    private fun joinRequest(name: String): JSONObject {
-        val wanted = name.trim().ifEmpty { Build.MODEL }
-        var pending = Repo.read().optJSONObject("pending")
-        if (pending == null || pending.getString("name") != wanted.take(pending.getString("name").length)) {
-            val made = Core.ask("join_request", JSONObject().put("name", wanted))
-            made.remove("ok")
-            Repo.edit { it.put("pending", made) }
-            pending = made
-        }
-        return JSONObject().put("name", pending.getString("name")).put("text", pending.getString("text"))
-    }
-
+    /** A pass carries everything, its own key too (ADR-0019): there is nothing to ask for first. */
     private fun readInvite(invite: String): JSONObject {
-        val pending = Repo.read().optJSONObject("pending")
-            ?: throw Refused("Make this phone's request first: the invite answers it.")
-        val read = Core.ask("read_invite", JSONObject().put("invite", invite).put("privateKey", pending.getString("privateKey")))
+        if (PASS !in invite) throw Refused("That is not a DNet code. On their device they tap Add someone: scan or paste what it shows.")
+        val read = Core.ask("read_invite", JSONObject().put("invite", invite))
         read.remove("ok")
         Repo.draft = read
         return visible(read)
@@ -331,22 +318,18 @@ class Bridge(private val activity: MainActivity) : WebViewCompat.WebMessageListe
         .put("methods", server.getJSONArray("methods"))
 
     private fun addServer() {
-        saveServer(Repo.draft ?: throw Refused("Open the invite again."), "pending")
+        saveServer(Repo.draft ?: throw Refused("Open the code again."))
         Repo.draft = null
     }
 
-    /** Keep a server just added, make it the one in use, and forget the key that was waiting for it. */
-    private fun saveServer(draft: JSONObject, waiting: String, replaces: Boolean = true) {
+    /** Keep a server just added and make it the one in use. */
+    private fun saveServer(draft: JSONObject) {
         val id = UUID.randomUUID().toString()
         Repo.edit { state ->
-            val host = draft.getString("host")
-            // A second invite from the same server replaces the first. A code never does: it is refused when the
-            // phone already has that server, so a server it names by another's address is added beside it.
-            val kept = objects(state.optJSONArray("servers")).filter { !replaces || it.getString("host") != host }
+            // A pass can come from anyone: it is added beside, so it cannot take the place of a server already here.
             val server = JSONObject(draft.toString()).put("id", id).put("label", label(draft.getString("label")))
-            state.put("servers", JSONArray(kept + server))
+            state.put("servers", JSONArray(objects(state.optJSONArray("servers")) + server))
             state.put("selected", id)
-            state.remove(waiting)
         }
         Repo.note("change", "Server added", Repo.selected()?.optString("label").orEmpty())
         maybeLists()
@@ -361,29 +344,6 @@ class Bridge(private val activity: MainActivity) : WebViewCompat.WebMessageListe
         if (Repo.selected() == null) DnetVpnService.off(context) else if (wasSelected) DnetVpnService.reload(context)
     }
 
-    /**
-     * Join with a code (ADR-0018). The key made for a code is kept until the server is saved: the server answers the
-     * same key again, so a join that was cut off is finished with the same code.
-     */
-    private fun joinWithCode(typed: String, name: String) {
-        val code = typed.uppercase().filter { it.isLetterOrDigit() }
-        val wanted = name.trim().ifEmpty { Build.MODEL }
-        var waiting = Repo.read().optJSONObject("codeJoin")
-        if (waiting == null || waiting.optString("code") != code || waiting.optString("name") != wanted) {
-            val keys = Core.ask("join_request", JSONObject().put("name", wanted))
-            waiting = JSONObject().put("code", code).put("name", wanted).put("privateKey", keys.getString("privateKey"))
-            val made = waiting
-            Repo.edit { it.put("codeJoin", made) }
-        }
-        val held = JSONArray(objects(Repo.read().optJSONArray("servers")).map { it.getString("host") })
-        val joined = Core.ask(
-            "join_code",
-            JSONObject().put("code", code).put("name", wanted).put("privateKey", waiting.getString("privateKey")).put("held", held),
-        )
-        joined.remove("ok")
-        saveServer(joined, "codeJoin", replaces = false)
-    }
-
     /** What the shared code needs to ask a server's door as this phone. */
     private fun forServer(id: String): JSONObject {
         val server = Repo.server(id) ?: throw Refused("That server is no longer on this phone.")
@@ -391,7 +351,8 @@ class Bridge(private val activity: MainActivity) : WebViewCompat.WebMessageListe
             .put("host", server.getString("host"))
             .put("label", server.getString("label"))
             .put("credentials", server.getString("credentials"))
-            .put("connected", Repo.connection.state == "connected" && Repo.selected()?.optString("id") == id)
+            // The way through the tunnel to this server's door, only while it is the one connected to.
+            .put("via", if (Repo.connection.state == "connected" && Repo.selected()?.optString("id") == id) Repo.toServer else 0)
     }
 
     private fun changeMember(id: String, change: String, key: String) {
@@ -494,8 +455,9 @@ class Bridge(private val activity: MainActivity) : WebViewCompat.WebMessageListe
         val SETTINGS = setOf(
             "method", "protection", "encryptedDnsBlock", "theme", "autoUpdate", "alertLost", "reduceMotion", "solid", "consentedUse", "pageFilter",
         )
-        val FAR = setOf("join_code", "members", "member_code", "member_change")
+        val FAR = setOf("members", "add_person", "member_change")
         const val RULES_MAX = 200
+        const val PASS = "DNET-PASS-1:"
         val ADDRESS = Regex(
             """\b(?:\d{1,3}\.){3}\d{1,3}\b|\[[0-9a-fA-F:.]+]|\b(?:[0-9a-fA-F]{1,4}:){3,}[0-9a-fA-F:]*|\b(?:[A-Za-z0-9_-]+\.)+[A-Za-z]{2,}\b""",
         )

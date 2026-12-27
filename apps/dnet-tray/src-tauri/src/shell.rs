@@ -841,12 +841,6 @@ async fn finish_server(
     Ok(outcome)
 }
 
-/// A friend's computer asks to join a server: the text to send to its owner (T188).
-#[tauri::command]
-async fn request_join(shell: Shared<'_>, name: String) -> Result<Value, String> {
-    Ok(shell.bridge.request_join(&name).await)
-}
-
 /// The owner's invite, pasted: the server is added after an approval, with this computer's own key (T188).
 #[tauri::command]
 async fn accept_invite(
@@ -859,80 +853,18 @@ async fn accept_invite(
     Ok(outcome)
 }
 
-/// The owner adds a friend's device to one of their servers: the script to run on it (T188).
-#[tauri::command]
-async fn prepare_device(
-    shell: Shared<'_>,
-    endpoint: String,
-    text: String,
-) -> Result<Value, String> {
-    Ok(shell.bridge.prepare_device(&endpoint, &text).await)
-}
-
-/// What that script printed, pasted back: the invite to send to the friend (T188).
-#[tauri::command]
-async fn finish_device(
-    shell: Shared<'_>,
-    endpoint: String,
-    text: String,
-    report: String,
-) -> Result<Value, String> {
-    Ok(shell.bridge.finish_device(&endpoint, &text, &report).await)
-}
-
-/// The owner's friend added to their server over the owner's own `ssh`, without a terminal (T233, ADR-0013). The window names a
-/// server the service holds, pastes the friend's request, and says which user and key file to log in with; the script that runs
-/// is the service's, asked for here, never the page's.
-#[tauri::command]
-async fn add_device_over_ssh(
-    shell: Shared<'_>,
-    endpoint: String,
-    text: String,
-    user: String,
-    key: String,
-) -> Result<Value, String> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    // One at a time: a page cannot start a second login to the server while the first is running.
-    static RUNNING: AtomicBool = AtomicBool::new(false);
-    if RUNNING
-        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-        .is_err()
-    {
-        return Ok(serde_json::json!({
-            "ok": false, "code": "ServiceBusy",
-            "reason": "A friend is already being added. Wait for it to finish."
-        }));
-    }
-    let outcome = shell
-        .bridge
-        .add_device_over_ssh(
-            &dnet_view::ssh_add::SystemSsh::new(),
-            &endpoint,
-            &text,
-            &user,
-            &key,
-        )
-        .await;
-    RUNNING.store(false, Ordering::Release);
-    Ok(outcome)
-}
-
-/// A code that lets one device on to a server for ten minutes (T262, ADR-0018).
+/// A new device's pass for a server (T269, ADR-0019).
 #[tauri::command]
 async fn create_join_code(
     shell: Shared<'_>,
     endpoint: String,
+    name: String,
     can_invite: bool,
 ) -> Result<Value, String> {
-    let outcome = shell.bridge.create_join_code(&endpoint, can_invite).await;
-    shell.wake.notify_one();
-    Ok(outcome)
-}
-
-/// Join the server a code was made for.
-#[tauri::command]
-async fn join_with_code(shell: Shared<'_>, code: String, name: String) -> Result<Value, String> {
-    let outcome = shell.bridge.join_with_code(&code, &name).await;
+    let outcome = shell
+        .bridge
+        .create_join_code(&endpoint, &name, can_invite)
+        .await;
     shell.wake.notify_one();
     Ok(outcome)
 }
@@ -1408,14 +1340,9 @@ pub fn run() {
             remove_endpoint,
             prepare_server,
             finish_server,
-            request_join,
             accept_invite,
-            prepare_device,
-            finish_device,
-            add_device_over_ssh,
             list_ssh_keys,
             create_join_code,
-            join_with_code,
             list_members,
             remove_member,
             set_member_invite,

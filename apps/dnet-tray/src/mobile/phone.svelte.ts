@@ -33,11 +33,6 @@ export class Phone {
   busy = $state('');
   /** The screen that says Android is about to ask its question. */
   before = $state(false);
-  /** Where adding a server stands: the first screen, or the request and the three ways to take an invite. */
-  adding = $state<'first' | 'request' | 'code'>('first');
-  /** A join code as typed or scanned. */
-  code = $state('');
-  request = $state<{ name: string; text: string } | null>(null);
   note = $state('');
   apps = $state<AppInfo[] | null>(null);
 
@@ -84,14 +79,6 @@ export class Phone {
 
   async invite(text: string): Promise<void> {
     this.note = '';
-    // A short join code, scanned or pasted, goes to the code screen.
-    if (isCode(text)) {
-      this.problem = '';
-      this.code = text.trim();
-      this.adding = 'code';
-      if (this.page !== 'add' && !this.empty) this.go('add');
-      return;
-    }
     // The answer is what was read: showing it does not wait for the next screen update.
     const draft = await this.run<State['draft']>('read_invite', { invite: text.trim() });
     if (!draft) return;
@@ -112,22 +99,9 @@ export class Phone {
     if (this.dialog) this.dialog = null;
     else if (this.before) this.before = false;
     else if (this.state.draft) void this.run('forget_invite').then(() => this.take({ ...this.state, draft: null }));
-    else if (this.page === 'add' && this.adding !== 'first') this.adding = 'first';
-    // With no server left the add screen also stands in for the Servers page (App.svelte).
-    else if ((this.page === 'home' || this.page === 'servers') && this.empty && this.adding !== 'first') this.adding = 'first';
     else if (this.route.length > 1) this.route = this.route.slice(0, -1);
     else if (this.page !== 'home') this.route = ['home'];
     else void this.run('exit');
-  }
-
-  async startRequest(): Promise<void> {
-    this.adding = 'request';
-    await this.makeRequest(this.state.device);
-  }
-
-  async makeRequest(name: string): Promise<void> {
-    const made = await this.run<{ name: string; text: string }>('join_request', { name });
-    if (made) this.request = made;
   }
 
   /** The button on Home: the question about the network's rules once, Android's own once, then connect. */
@@ -152,11 +126,6 @@ export class Phone {
   set(key: string, value: unknown): void {
     void this.run('set', { key, value });
   }
-}
-
-/** Whether this is a join code: sixteen letters and digits, however they are spaced. An invite is far longer. */
-export function isCode(text: string): boolean {
-  return /^[0-9a-z]{16}$/i.test(text.replace(/[\s-]/g, ''));
 }
 
 /** A rate or an amount, in the units a person reads. */

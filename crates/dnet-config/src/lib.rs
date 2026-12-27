@@ -27,6 +27,7 @@ pub mod hysteria2;
 #[cfg(windows)]
 pub mod install_trust;
 pub mod invite;
+mod pack;
 pub mod persist;
 pub mod primary;
 pub mod probe;

@@ -38,6 +38,37 @@ pub enum RequestClass {
     Approval,
 }
 
+/// Text a person pasted that holds keys: an invite or a pass (T269). It prints as nothing, so that no log line
+/// can carry it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Pasted(String);
+
+impl std::fmt::Debug for Pasted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Pasted(..)")
+    }
+}
+
+impl std::ops::Deref for Pasted {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.0
+    }
+}
+
+impl From<String> for Pasted {
+    fn from(text: String) -> Self {
+        Self(text)
+    }
+}
+
+impl From<&str> for Pasted {
+    fn from(text: &str) -> Self {
+        Self(text.to_owned())
+    }
+}
+
 /// Every request the service accepts.
 ///
 /// `Connect` carries optional profile and endpoint selectors (contract §Connect); both `None`
@@ -208,7 +239,7 @@ pub enum Request {
     /// a person has approved, adds the server. `label` names the server here; without it the invite's name is
     /// used.
     AcceptInvite {
-        invite: String,
+        invite: Pasted,
         label: Option<String>,
     },
     /// The owner adds a friend's device to one of their servers (T188): `request` is the text the friend sent.
@@ -224,18 +255,16 @@ pub enum Request {
         request: String,
         report: String,
     },
-    /// T262: a code that lets one device on to this server, for ten minutes (ADR-0018).
+    /// T262, T269: add a device to this server. The answer is its pass: the text or QR the new device takes
+    /// (ADR-0019).
     CreateJoinCode {
         endpoint: EndpointId,
+        /// What the new device is called in the server's list.
+        name: String,
         can_invite: bool,
         /// Random, made by whoever asks and never listed: an approved code is handed only to a request that
         /// carries it, so another program cannot collect it by asking for the same thing.
         claim: String,
-    },
-    /// T262: join a server with the code its owner read out.
-    JoinWithCode {
-        code: String,
-        name: String,
     },
     /// T262: who is on the server, as far as this device may see.
     ListMembers {
@@ -492,7 +521,6 @@ impl Request {
             | PrepareDevice { .. }
             | FinishDevice { .. }
             | CreateJoinCode { .. }
-            | JoinWithCode { .. }
             | ListMembers { .. }
             | RemoveMember { .. }
             | SetMemberInvite { .. }
@@ -1439,7 +1467,7 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
                 None => None,
             };
             Request::AcceptInvite {
-                invite: invite.to_owned(),
+                invite: invite.into(),
                 label,
             }
         }
@@ -1464,7 +1492,10 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
             }
         }
         "CreateJoinCode" => {
-            only_fields(&value, &["request", "endpoint", "can_invite", "claim"])?;
+            only_fields(
+                &value,
+                &["request", "endpoint", "name", "can_invite", "claim"],
+            )?;
             let claim = field_str(&value, "claim")?;
             if !crate::members::is_claim(claim) {
                 return Err(invalid(
@@ -1473,17 +1504,9 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
             }
             Request::CreateJoinCode {
                 endpoint: parse_endpoint_id(field_str(&value, "endpoint")?)?,
+                name: check_device_name(field_str(&value, "name")?)?.to_owned(),
                 can_invite: field_bool(&value, "can_invite")?,
                 claim: claim.to_owned(),
-            }
-        }
-        "JoinWithCode" => {
-            only_fields(&value, &["request", "code", "name"])?;
-            let code = field_str(&value, "code")?;
-            check_pasted("code", code, crate::members::MAX_TYPED_CODE_CHARS)?;
-            Request::JoinWithCode {
-                code: code.to_owned(),
-                name: check_device_name(field_str(&value, "name")?)?.to_owned(),
             }
         }
         "ListMembers" => {
@@ -1581,7 +1604,6 @@ pub fn encode_request(request: &Request) -> String {
         Request::PrepareDevice { .. } => "PrepareDevice",
         Request::FinishDevice { .. } => "FinishDevice",
         Request::CreateJoinCode { .. } => "CreateJoinCode",
-        Request::JoinWithCode { .. } => "JoinWithCode",
         Request::ListMembers { .. } => "ListMembers",
         Request::RemoveMember { .. } => "RemoveMember",
         Request::SetMemberInvite { .. } => "SetMemberInvite",
@@ -1666,16 +1688,14 @@ pub fn encode_request(request: &Request) -> String {
         }
         Request::CreateJoinCode {
             endpoint,
+            name,
             can_invite,
             claim,
         } => {
             object.insert("endpoint".into(), Value::String(endpoint.to_string()));
+            object.insert("name".into(), Value::String(name.clone()));
             object.insert("can_invite".into(), Value::Bool(*can_invite));
             object.insert("claim".into(), Value::String(claim.clone()));
-        }
-        Request::JoinWithCode { code, name } => {
-            object.insert("code".into(), Value::String(code.clone()));
-            object.insert("name".into(), Value::String(name.clone()));
         }
         Request::ListMembers { endpoint } | Request::LeaveServer { endpoint } => {
             object.insert("endpoint".into(), Value::String(endpoint.to_string()));
@@ -1697,7 +1717,7 @@ pub fn encode_request(request: &Request) -> String {
             object.insert("name".into(), Value::String(name.clone()));
         }
         Request::AcceptInvite { invite, label } => {
-            object.insert("invite".into(), Value::String(invite.clone()));
+            object.insert("invite".into(), Value::String(invite.to_string()));
             if let Some(label) = label {
                 object.insert("label".into(), Value::String(label.clone()));
             }

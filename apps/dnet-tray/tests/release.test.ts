@@ -207,13 +207,13 @@ describe('off is explained as off (#2)', () => {
 });
 
 describe('a friend with an invite (#3)', () => {
-  it('has a first-run choice that leads to Join', async () => {
+  it('has a first-run choice that leads to adding their server', async () => {
     mount({}, false);
     await waitFor(() => expect(document.querySelector('dialog[open]')).not.toBeNull());
     await fireEvent.click(screen.getByRole('button', { name: 'I understand', hidden: true }));
     await fireEvent.click(await screen.findByRole('button', { name: 'Continue' }));
     await click(en.firstRun.friend);
-    await screen.findByRole('heading', { level: 1, name: en.views.join.title });
+    await screen.findByRole('heading', { level: 1, name: en.views.joinCode.title });
   });
 
   it('finds Join first on an empty Servers page', async () => {
@@ -261,40 +261,6 @@ async function toPasteStep(): Promise<void> {
 }
 
 describe('a flow keeps its place (#4)', () => {
-  it('Join keeps the name and the request when the person looks away', async () => {
-    await openServers();
-    await click(en.views.endpoints.join);
-    await click(en.views.joinCode.inviteInstead);
-    await paste('A name for this computer', 'Ravi laptop');
-    await click('Make my request');
-    const sent = (await screen.findByTestId('join-request')).textContent;
-    await go('Home');
-    await go('Servers');
-    await click(en.views.endpoints.join);
-    await click(en.views.joinCode.inviteInstead);
-    expect((await screen.findByTestId('join-request')).textContent).toBe(sent);
-    expect((screen.getByLabelText('A name for this computer') as HTMLInputElement).value).toBe('Ravi laptop');
-  });
-
-  it('Join asks for the same request again after the window was destroyed', async () => {
-    const mock = await openServers();
-    await click(en.views.endpoints.join);
-    await click(en.views.joinCode.inviteInstead);
-    await paste('A name for this computer', 'Ravi laptop');
-    await click('Make my request');
-    await screen.findByTestId('join-request');
-    await paste('The invite', 'DNET-INVITE-1:bW9jay1pbnZpdGU');
-    cleanup();
-    expect(JSON.stringify(window.localStorage)).not.toContain('DNET-INVITE');
-
-    const ask = vi.spyOn(mock, 'requestJoin');
-    await openServers({}, mock);
-    await click(en.views.endpoints.join);
-    await click(en.views.joinCode.inviteInstead);
-    await screen.findByTestId('join-request');
-    expect(ask).toHaveBeenCalledWith('Ravi laptop');
-  });
-
   it('the setup guide comes back to its step, with what was typed, and never stores what the server printed', async () => {
     const mock = await openServers();
     await toPasteStep();
@@ -331,45 +297,6 @@ describe('a flow keeps its place (#4)', () => {
     expect(await screen.findByText(en.wizard.expired)).toBeTruthy();
   });
 
-  it('does not carry one server’s request to another after the list could not be read once', async () => {
-    const two = [
-      { id: 'e1', label: 'endpoint-1', address: '203.0.113.9:44443', enabled: true, health: 'Healthy' as const },
-      { id: 'e2', label: 'endpoint-2', address: '203.0.113.10:44443', enabled: true, health: 'Healthy' as const },
-    ];
-    const mock = await openServers({ endpoints: two });
-    await toInvite('endpoint-1');
-    await screen.findByLabelText('Your key file');
-    await paste('Your friend’s request', REQUEST);
-    await go('Home');
-    await go('Servers');
-    await screen.findByRole('button', { name: 'People on endpoint-1' });
-    await toInvite('endpoint-1', () => vi.spyOn(mock, 'endpoints').mockRejectedValueOnce(new Error('busy')));
-    await screen.findByRole('alert');
-    await go('Home');
-    await go('Servers');
-    await toInvite('endpoint-2');
-    const box = (await screen.findByLabelText('Your friend’s request')) as HTMLTextAreaElement;
-    expect(box.value).toBe('');
-  });
-
-  it('adding a friend keeps the request and the invite when the person looks away', async () => {
-    await openServers();
-    await toInvite('endpoint-1');
-    await screen.findByLabelText('Your key file');
-    await paste('Your friend’s request', REQUEST);
-    await go('Home');
-    await go('Servers');
-    await toInvite('endpoint-1');
-    expect(((await screen.findByLabelText('Your friend’s request')) as HTMLTextAreaElement).value).toBe(REQUEST);
-    await click('Add my friend');
-    const invite = (await screen.findByTestId('invite-text')).textContent;
-    await go('Home');
-    await go('Servers');
-    await toInvite('endpoint-1');
-    expect((await screen.findByTestId('invite-text')).textContent).toBe(invite);
-    expect(JSON.stringify(window.localStorage)).not.toContain('DNET-INVITE');
-    expect(JSON.stringify(window.localStorage)).not.toContain('DNET-DEVICE-REPORT');
-  });
 });
 
 describe('Activity (#5)', () => {

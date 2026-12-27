@@ -84,7 +84,7 @@ export interface Mock extends Bridge {
 }
 
 /** The one join code the pretend phone takes. */
-export const MOCK_CODE = '4K7M-QX2T-9PHD-W3RA';
+export const MOCK_PASS = 'DNET-PASS-1:example.pass';
 
 const person = (c: string, name: string, owner: boolean, invitedBy: string | null, me: boolean): Member => ({
   key: `${c.repeat(42)}A=`, name, owner, canInvite: owner, invitedBy, me,
@@ -116,35 +116,31 @@ export function mockBridge(initial: Partial<State> = {}, apps: AppInfo[] = []): 
       let result: unknown = null;
       if (command === 'state') result = structuredClone(s);
       if (command === 'apps') result = apps;
-      if (command === 'join_request') result = { name: args.name || s.device, text: 'dnetdev1.example-request' };
       if (command === 'read_invite') {
+        if (!String(args.invite).includes('DNET-PASS-1:')) throw new Error('that is not a DNet code');
         const draft = { label: 'Home server', host: '203.0.113.7', methods: ['hy2', 'reality'] };
         // As the app does: the answer comes first, and no screen update is owed before it.
         mock.state = { ...mock.state, draft };
         result = draft;
       }
       if (command === 'add_server' && s.draft) {
+        // A phone with no server yet that takes a link is somebody's friend, not the owner.
+        if (s.servers.length === 0) roster = [person('C', 'first device', true, null, false), person('I', s.device, false, 'first device', true)];
         mock.set({ servers: [...s.servers, { ...s.draft, id: String(s.servers.length + 1) }], selected: String(s.servers.length + 1), draft: null });
       }
       if (command === 'set') mock.set({ settings: { ...s.settings, [args.key as string]: args.value } });
       if (command === 'connect') mock.set({ connection: { ...s.connection, state: 'connected', server: 'Home server', method: 'hy2', delayMs: 48, lockdown: false } });
       if (command === 'disconnect') mock.set({ connection: { ...s.connection, state: 'off' } });
-      if (command === 'join_code') {
-        const typed = String(args.code).toUpperCase().replace(/[\s-]/g, '');
-        if (typed !== MOCK_CODE.replaceAll('-', '')) throw new Error('the server did not take the code: it may be mistyped, already used, or older than ten minutes');
-        const id = String(s.servers.length + 1);
-        roster = [person('C', 'first device', true, null, false), person('I', String(args.name), false, 'first device', true)];
-        mock.set({ servers: [...s.servers, { id, label: 'Shared server', host: '203.0.113.9', methods: ['hy2', 'reality'] }], selected: id });
-      }
       const mine = () => roster.find((p) => p.me);
       if (command === 'members') {
         const me = mine();
         if (!me) throw new Error('the server could not be reached');
         result = structuredClone({ me, members: me.owner ? roster : roster.filter((p) => p.me || (me.canInvite && p.invitedBy === me.name)) });
       }
-      if (command === 'member_code') {
+      if (command === 'add_person') {
         if (!mine()?.canInvite) throw new Error('you have not been given the right to add people to this server');
-        result = { code: MOCK_CODE, validForSeconds: 600, canInvite: args.canInvite === true };
+        roster = [...roster, person('P', String(args.name || 'Friend'), false, 'first device', args.canInvite === true)];
+        result = { pass: MOCK_PASS, canInvite: args.canInvite === true };
       }
       if (command === 'member_change') {
         if (args.change === 'remove') roster = roster.filter((p) => p.key !== args.key);
@@ -152,7 +148,7 @@ export function mockBridge(initial: Partial<State> = {}, apps: AppInfo[] = []): 
         else roster = roster.map((p) => (p.key === args.key ? { ...p, canInvite: args.change === 'allow' } : p));
       }
       if (command === 'save_certificate') result = 'DNet-filter.crt';
-      if (command === 'paste') result = 'dnetjoin1.example-invite';
+      if (command === 'paste') result = MOCK_PASS;
       return result as T;
     },
   };

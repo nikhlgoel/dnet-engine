@@ -29,7 +29,6 @@
   }
 
   function add() {
-    app.adding = 'code';
     app.go('add');
   }
 </script>

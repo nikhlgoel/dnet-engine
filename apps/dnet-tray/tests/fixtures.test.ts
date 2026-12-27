@@ -7,7 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ACTION_FOR_CAUSE, ACTION_LABEL, chips, look, strip } from '../src/lib/describe';
-import { parseJoinCode, parseMembers } from '../src/lib/tauri';
+import { parseMembers, parsePass } from '../src/lib/tauri';
 import {
   FAILURE_CAUSES,
   parseComponents,
@@ -249,10 +249,10 @@ describe('join codes (T262)', () => {
     ]);
   });
 
-  it('reads a code, and refuses anything that is not one', () => {
-    expect(parseJoinCode(sent('join-code'))).toEqual({ code: '4K7M-QX2T-9PHD-W3RA', validForSeconds: 600, canInvite: false });
-    expect(parseJoinCode({ ...sent('join-code'), code: '<b>' })).toBeNull();
-    expect(parseJoinCode({ ...sent('join-code'), validForSeconds: 6000 })).toBeNull();
+  it('reads a pass, and refuses anything that is not one', () => {
+    expect(parsePass(sent('join-code'))).toEqual({ pass: 'DNET-PASS-1:a2V5.aW52aXRl', canInvite: false });
+    expect(parsePass({ ...sent('join-code'), pass: '<b>' })).toBeNull();
+    expect(parsePass({ ...sent('join-code'), pass: 'DNET-PASS-1:a b' })).toBeNull();
     expect(parseMembers({ ...sent('members'), me: { name: 'x' } })).toBeNull();
   });
 });

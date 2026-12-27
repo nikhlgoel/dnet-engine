@@ -30,7 +30,7 @@ const DEVICE_NAME = /^(?! )[A-Za-z0-9 ._-]{1,32}(?<! )$/;
 /** A public key as the service prints one: 32 bytes in base64, not all zero. */
 const MOCK_DEVICE_KEY = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
 /** The one code the mock service takes. */
-export const MOCK_JOIN_CODE = '4K7M-QX2T-9PHD-W3RA';
+export const MOCK_PASS = 'DNET-PASS-1:a2V5.aW52aXRl';
 const memberKey = (c: string): string => `${c.repeat(42)}A=`;
 
 export type MockState = 'off' | 'probe' | 'ok' | 'warn' | 'fail';
@@ -345,11 +345,6 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       reason: `${what} waits for approval (change ${change}). Approve it with \`dnetctl approve ${change}\` and answer the Windows prompt; it is dropped after ten minutes`,
     };
   };
-  /** A friend's computer that has asked to join, and the devices an owner has made a script for. */
-  let joining: { name: string } | null = null;
-  const preparedDevices = new Set<string>();
-  /** Invites made after an approval and waiting to be asked for once. */
-  const readyInvites = new Set<string>();
   /** The answers of approved changes to a server's people, each handed over once (T262). */
   const answers = new Map<string, unknown>();
   /** Who is on each server. A server nobody has touched has this computer, as its owner, and one friend. */
@@ -519,126 +514,43 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       if (endpoints.some((e) => e.label === input.label)) return refuse('a server with that name already exists');
       return applyOrHold(`Adding the server "${input.label}" at ${input.host} made by the setup guide`, addServer(input.label, input.host));
     },
-    async requestJoin(name) {
-      if (!DEVICE_NAME.test(name)) {
-        return refuse('`name` must be 1 to 32 letters, digits, spaces, dots, dashes or underscores');
-      }
-      joining = { name };
-      return {
-        ok: true,
-        request: {
-          name,
-          text: `DNET-DEVICE-REQUEST ${JSON.stringify({ version: 1, name, public_key: MOCK_DEVICE_KEY })}`,
-          validForMinutes: 360,
-        },
-      };
-    },
     async acceptInvite(invite, label) {
       const blocked = idleOnly();
       if (blocked) return blocked;
-      if (joining === null) return refuse('this computer has not asked to join a server; start from the first step');
-      if (!/DNET-INVITE-1:[A-Za-z0-9_-]+/.test(invite)) return refuse('the invite cannot be used: that is not an invite');
+      if (!/DNET-PASS-1:[A-Za-z0-9._-]+/.test(invite)) return refuse('that code or link is damaged or incomplete: ask for it again');
       const name = (label ?? '').trim() === '' ? 'Shared server' : (label ?? '').trim();
       if (endpoints.some((e) => e.label === name)) return refuse('a server with that name already exists');
+      const add = addServer(name, '203.0.113.9');
+      // What a pass gives: a place on somebody else's server, beside its owner.
       return applyOrHold(`Adding the server "${name}" at 203.0.113.9 from a friend's invite`, () => {
-        joining = null;
-        return addServer(name, '203.0.113.9')();
+        const id = add();
+        roster.set(id, [
+          { key: memberKey('C'), name: 'first device', owner: true, canInvite: true, invitedBy: null, me: false },
+          { key: memberKey('I'), name: 'This computer', owner: false, canInvite: false, invitedBy: 'first device', me: true },
+        ]);
+        return id;
       });
-    },
-    async prepareDevice(endpoint, request) {
-      if (!endpoints.some((e) => e.id === endpoint)) return refuse('there is no server with that id');
-      const name = /"name":"([^"]{1,32})"/.exec(request)?.[1];
-      if (!request.includes('DNET-DEVICE-REQUEST ') || name === undefined || !DEVICE_NAME.test(name)) {
-        return refuse('the request cannot be used: that is not a device request');
-      }
-      preparedDevices.add(`${endpoint}:${name}`);
-      return {
-        ok: true,
-        prepared: { name, script: `#!/bin/sh\n# mock script: add ${name}\necho "DNET-DEVICE-REPORT {}"\n`, validForMinutes: 360 },
-      };
-    },
-    async addDeviceOverSsh(endpoint, request, user, key) {
-      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$/.test(user)) return refuse('that is not a user name');
-      if (!/^[A-Za-z]:\\|^\//.test(key)) return refuse('give the full path of the key file');
-      if (options.sshFails === true) return refuse('the server did not accept that key for the user "' + user + '"');
-      const prepared = await this.prepareDevice(endpoint, request);
-      if (!prepared.ok) return prepared;
-      return { ok: true, report: 'DNET-DEVICE-REPORT {}' };
     },
     async sshKeys() {
       return ['C:\\Users\\me\\.ssh\\id_ed25519', 'C:\\Users\\me\\Downloads\\ssh-key-2026.key'];
     },
-    async finishDevice(endpoint, request, report) {
-      const name = /"name":"([^"]{1,32})"/.exec(request)?.[1] ?? '';
-      const key = `${endpoint}:${name}`;
-      const invited = { name, address: '10.9.0.3', invite: 'DNET-INVITE-1:bW9jay1pbnZpdGU' };
-      // As the service does: an invite holds the server's access details, so making one waits for approval, and
-      // asking again once it is approved returns it.
-      if (readyInvites.delete(key)) return { ok: true, invited };
-      if (!preparedDevices.has(key)) {
-        return refuse('no device is being added with that request on that server; start again from the first step');
-      }
-      if (!report.includes('DNET-DEVICE-REPORT')) return refuse('the result cannot be used: the server printed no device report');
-      const label = endpoints.find((e) => e.id === endpoint)?.label ?? '';
-      const make = (): string => {
-        preparedDevices.delete(key);
-        readyInvites.add(key);
-        return key;
-      };
-      if (options.holdChanges !== true) {
-        make();
-        readyInvites.delete(key);
-        return { ok: true, invited };
-      }
-      const what = `Making an invite for the device "${name}" on the server "${label}"; it holds that server's access details`;
-      const change = hold(what, () => void make());
-      return {
-        ok: false,
-        code: 'ApprovalRequired',
-        reason: `${what} waits for approval (change ${change}). Approve it with \`dnetctl approve ${change}\` and answer the Windows prompt; it is dropped after ten minutes`,
-      };
-    },
-    async createJoinCode(endpoint, canInvite) {
+    async createJoinCode(endpoint, name, canInvite) {
       const known = endpoints.find((e) => e.id === endpoint);
       if (!known) return refuse('there is no server with that id');
-      if (options.noDoor === true) return refuse('the server could not be reached');
+      if (options.noDoor === true) return refuse('DNet could not reach this server to do that. Connect to it first.');
+      if (!DEVICE_NAME.test(name)) return refuse('a name may hold letters, numbers, spaces, dots, dashes and underscores');
       const mine = people(endpoint);
       const me = mine.find((p) => p.me);
       if (canInvite && !me?.owner) return refuse('only the owner of this server can do that');
       if (!me?.canInvite) return refuse('you have not been given the right to add people to this server');
-      const made = { code: MOCK_JOIN_CODE, validForSeconds: 600, canInvite };
-      const key = `code:${endpoint}:${canInvite}`;
+      const made = { pass: MOCK_PASS, canInvite };
+      const join = (): void => {
+        mine.push({ key: `${'D'.repeat(43)}=`, name, owner: false, canInvite, invitedBy: me.name, me: false });
+      };
+      const key = `code:${endpoint}:${name}:${canInvite}`;
       if (answers.delete(key)) return { ok: true, made };
-      const what = `Making a join code for the server "${known.label}": whoever types it within ten minutes can use that server`;
-      return heldOrDone(what, key, { ok: true as const, made }, () => undefined);
-    },
-    async joinWithCode(code, name) {
-      const blocked = idleOnly();
-      if (blocked) return blocked;
-      if (!DEVICE_NAME.test(name)) return refuse('`name` must be 1 to 32 letters, digits, spaces, dots, dashes or underscores');
-      const typed = code.toUpperCase().replace(/[\s-]/g, '');
-      if (!/^[0-9A-Z]{16}$/.test(typed)) return refuse('that is not a join code: check it and type it again');
-      const key = `join:${typed}:${name}`;
-      const waiting = answers.get(key);
-      if (waiting !== undefined) {
-        answers.delete(key);
-        return waiting as { ok: true; id: string } | { ok: false; reason: string };
-      }
-      if (typed !== MOCK_JOIN_CODE.replaceAll('-', '')) {
-        const refusal = refuse('the server did not take the code: it may be mistyped, already used, or older than ten minutes');
-        if (options.holdChanges !== true) return refusal;
-        const change = hold('Joining the server at 203.0.113.9 with a join code', () => void answers.set(key, refusal));
-        return waits('Joining the server at 203.0.113.9 with a join code', change);
-      }
-      const add = addServer('Shared server', '203.0.113.9');
-      let id = '';
-      return heldOrDone('Joining the server at 203.0.113.9 with a join code', key, () => ({ ok: true as const, id }), () => {
-        id = add();
-        roster.set(id, [
-          { key: memberKey('C'), name: 'first device', owner: true, canInvite: true, invitedBy: null, me: false },
-          { key: memberKey('I'), name, owner: false, canInvite: false, invitedBy: 'first device', me: true },
-        ]);
-      });
+      const what = `Adding "${name}" to the server "${known.label}": whoever gets the code that is shown can use that server until you remove them`;
+      return heldOrDone(what, key, { ok: true as const, made }, join);
     },
     async members(endpoint) {
       if (!endpoints.some((e) => e.id === endpoint)) return refuse('there is no server with that id');

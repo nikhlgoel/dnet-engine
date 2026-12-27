@@ -28,8 +28,6 @@
   import Notices from './views/Notices.svelte';
   import Endpoints from './views/Endpoints.svelte';
   import FirstRun from './views/FirstRun.svelte';
-  import Invite from './views/Invite.svelte';
-  import Join from './views/Join.svelte';
   import JoinCode from './views/JoinCode.svelte';
   import People from './views/People.svelte';
   import Rules from './views/Rules.svelte';
@@ -70,7 +68,7 @@
   const beatText = $derived(app.installing ? t.update.installingTitle : down ? t.heartbeat.down : beat.text);
   // The pages that belong to Servers keep it lit, so a person always knows where they are.
   const navCurrent = $derived(
-    app.view === 'wizard' || app.view === 'join' || app.view === 'invite' || app.view === 'joincode' || app.view === 'people' ? 'endpoints' : app.view,
+    app.view === 'wizard' || app.view === 'joincode' || app.view === 'people' ? 'endpoints' : app.view,
   );
 
   // Theme and motion are attributes of the root, where the design tokens look for them.
@@ -269,10 +267,6 @@
         <JoinCode {app} />
       {:else if app.view === 'people'}
         <People {app} />
-      {:else if app.view === 'join'}
-        <Join {app} />
-      {:else if app.view === 'invite'}
-        <Invite {app} />
       {/if}
     </main>
 

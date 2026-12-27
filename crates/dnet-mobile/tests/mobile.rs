@@ -518,3 +518,28 @@ fn the_filter_will_not_start_on_no_rules_at_all() {
     );
     assert_eq!(started["ok"], false, "{started}");
 }
+
+/// T269 — the app stays outside its own tunnel, so to add someone it needs a way in: a port on the phone itself that
+/// leads to the server's door and nowhere else.
+#[test]
+fn the_app_gets_a_way_to_the_servers_door_through_the_tunnel() {
+    let c = config(json!({ "toServer": 41000 }));
+    let inbound = c["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["tag"] == "to-server")
+        .expect("the way in");
+    assert_eq!(inbound["listen"], "127.0.0.1");
+    assert_eq!(inbound["listen_port"], 41000);
+    let first = &c["route"]["rules"][0];
+    assert_eq!(first["inbound"], json!(["to-server"]), "{first}");
+    assert_eq!(first["override_address"], "192.0.2.1");
+    assert_eq!(first["override_port"], 80);
+    assert_ne!(first["outbound"], "direct");
+    assert!(config(json!({}))["inbounds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|i| i["tag"] != "to-server"));
+}

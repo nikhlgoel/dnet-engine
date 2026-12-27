@@ -356,24 +356,24 @@ async fn who_is_on_a_server() {
 #[tokio::test]
 async fn a_code_that_was_made_and_one_that_waits_for_approval() {
     let made = FakeLink::new(|_| {
-        done(json!({ "code": "4K7M-QX2T-9PHD-W3RA", "valid_for_s": 600, "can_invite": false }))
+        done(json!({ "pass": "DNET-PASS-1:a2V5.aW52aXRl", "can_invite": false }))
     });
     let out = dnet_view::Bridge::new(made)
-        .create_join_code("00000000-0000-4000-8000-000000000001", false)
+        .create_join_code("00000000-0000-4000-8000-000000000001", "Ravi phone", false)
         .await;
     golden("join-code", &out);
 
     let held = FakeLink::new(|_| refusal("ApprovalRequired", "approve it first"));
     let out = dnet_view::Bridge::new(held)
-        .create_join_code("00000000-0000-4000-8000-000000000001", false)
+        .create_join_code("00000000-0000-4000-8000-000000000001", "Ravi phone", false)
         .await;
     assert_eq!(out["ok"], json!(false));
     assert_eq!(out["code"], json!("ApprovalRequired"));
 
-    // Anything that is not a code is never shown as one.
-    let odd = FakeLink::new(|_| done(json!({ "code": "<b>", "valid_for_s": 600 })));
+    // Anything that is not a pass is never shown as one.
+    let odd = FakeLink::new(|_| done(json!({ "pass": "<b>", "can_invite": false })));
     let out = dnet_view::Bridge::new(odd)
-        .create_join_code("00000000-0000-4000-8000-000000000001", false)
+        .create_join_code("00000000-0000-4000-8000-000000000001", "Ravi phone", false)
         .await;
     assert_eq!(out["ok"], json!(false), "{out}");
 }

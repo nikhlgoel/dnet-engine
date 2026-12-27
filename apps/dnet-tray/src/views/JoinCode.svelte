@@ -1,5 +1,5 @@
 <script lang="ts">
-  /** T262 — join a server with the short code its owner reads out (ADR-0018). */
+  /** T269 — add a friend's server from the link they send, or the text of their code (ADR-0019). */
   import PendingChanges from '../components/PendingChanges.svelte';
   import type { AppState } from '../lib/app.svelte';
   import { en } from '../lib/messages';
@@ -8,52 +8,59 @@
 
   const t = en.views.joinCode;
 
-  let code = $state('');
-  let name = $state<string>(en.views.join.defaultName);
+  let link = $state('');
+  let name = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
   let held = $state(false);
+  /** How many servers there were when the server was held for approval. */
+  let before = 0;
   let dropped = $state(false);
   let done = $state(false);
   let asked = $state(0);
 
   const connected = $derived(app.tunnelUp);
 
-  /** The first time it waits for approval; asked again after it, the server's answer is handed over. */
-  async function join(): Promise<void> {
+  async function count(): Promise<number> {
+    return (await app.bridge.endpoints()).length;
+  }
+
+  async function add(event: Event): Promise<void> {
+    event.preventDefault();
     busy = true;
     error = null;
     dropped = false;
-    const outcome = await app.bridge.joinWithCode(code.trim(), name.trim());
+    try {
+      before = await count();
+    } catch {
+      before = 0;
+    }
+    const outcome = await app.bridge.acceptInvite(link.trim(), name.trim() === '' ? undefined : name.trim());
     busy = false;
     if (outcome.ok) {
-      held = false;
+      link = '';
       done = true;
-      code = '';
     } else if (outcome.code === 'ApprovalRequired') {
+      // The service holds the server until the person approves it: the link is not kept here.
+      link = '';
       held = true;
       asked += 1;
     } else {
-      held = false;
       error = outcome.reason;
     }
   }
 
-  function submit(event: Event): void {
-    event.preventDefault();
-    void join();
-  }
-
-  async function settled(applied: boolean, gone: boolean): Promise<void> {
+  /** A waiting change was approved or dropped in the list: has the server arrived? */
+  async function settled(): Promise<void> {
     if (!held) return;
-    if (gone) {
+    try {
+      const arrived = (await count()) > before;
       held = false;
-      dropped = true;
-      return;
+      done = arrived;
+      dropped = !arrived;
+    } catch {
+      // No answer now: the list above is still on screen and can be used again.
     }
-    // The question was left unanswered (the prompt was closed): it is still waiting.
-    if (!applied && (await app.bridge.pending().catch(() => [])).length > 0) return;
-    await join();
   }
 </script>
 
@@ -70,34 +77,30 @@
       </div>
     </div>
   {:else if held}
-    <PendingChanges {app} {asked} onsettled={(applied, gone) => void settled(applied, gone)} />
+    <PendingChanges {app} {asked} onsettled={() => void settled()} />
     <p class="notice" role="status">{t.held}</p>
   {:else}
-    <form class="form" onsubmit={submit}>
+    <form class="form" onsubmit={add}>
       <div class="field">
-        <label for="jc-code">{t.codeLabel}</label>
-        <input id="jc-code" class="code" bind:value={code} required maxlength="48" autocomplete="off" autocapitalize="characters" spellcheck="false" />
-        <span class="help">{t.codeHelp}</span>
+        <label for="jc-link">{t.linkLabel}</label>
+        <textarea id="jc-link" class="link" bind:value={link} rows="4" spellcheck="false" autocomplete="off" required></textarea>
+        <span class="help">{t.linkHelp}</span>
       </div>
       <div class="field">
         <label for="jc-name">{t.nameLabel}</label>
-        <input id="jc-name" bind:value={name} required maxlength="32" autocomplete="off" spellcheck="false" />
-        <span class="help">{t.nameHelp}</span>
+        <input id="jc-name" bind:value={name} maxlength="64" autocomplete="off" />
       </div>
       {#if dropped}<p class="notice" role="status">{t.dropped}</p>{/if}
       {#if error}<p class="notice" role="alert">{error}</p>{/if}
-      {#if busy}<p class="notice" role="status">{t.joining}</p>{/if}
+      {#if connected}<p class="notice" role="status">{t.disconnectFirst}</p>{/if}
       <div class="actions">
-        <button type="submit" class="btn primary" disabled={busy || connected || code.trim() === '' || name.trim() === ''}>{t.join}</button>
+        <button type="submit" class="btn primary" disabled={busy || connected || link.trim() === ''}>{t.add}</button>
       </div>
     </form>
   {/if}
 
   <div class="actions leave">
     <button type="button" class="btn" onclick={() => app.go('endpoints')}>{t.back}</button>
-    {#if !done && !held}
-      <button type="button" class="btn quiet" onclick={() => app.go('join')}>{t.inviteInstead}</button>
-    {/if}
   </div>
 </section>
 
@@ -116,10 +119,9 @@
     max-width: 560px;
   }
 
-  .code {
+  .link {
     font-family: var(--font-num);
-    font-size: var(--fs-xl);
-    text-transform: uppercase;
+    word-break: break-all;
   }
 
   .actions {

@@ -17,6 +17,7 @@ use dnet_core::feed::applied::ClientDefinitions;
 use dnet_core::ids::ProfileId;
 use dnet_core::profile::{ConnectionProfile, ProfileKind, ProfileParams};
 use dnet_core::rule::{IpCidr, RoutingRule, RuleAction, RuleMatcher};
+use dnet_provision::door;
 use serde_json::{json, Value};
 
 use crate::{fields, text, Answer};
@@ -188,6 +189,7 @@ pub(crate) fn build(args: &Value) -> Answer {
     adapt(&mut config);
     apps_and_second(&mut config, args, built_in, to_second)?;
     browser_filter(&mut config, args, built_in)?;
+    to_server(&mut config, args)?;
 
     fields(json!({ "config": config.to_string(), "methods": tags }))
 }
@@ -299,6 +301,42 @@ fn apps_and_second(
     if let Some(route) = config["route"]["rules"].as_array_mut() {
         let at = built_in.min(route.len());
         route.splice(at..at, added);
+    }
+    Ok(())
+}
+
+/// T269 — a port on the phone that leads to the server's door through the tunnel, for adding people (ADR-0019): the
+/// app's own connections stay outside the tunnel. Whatever connects there reaches that one address and no other, and
+/// the door itself asks for the device's key or a code.
+fn to_server(config: &mut Value, args: &Value) -> Result<(), String> {
+    let Some(port) = args.get("toServer").and_then(Value::as_u64) else {
+        return Ok(());
+    };
+    let port = u16::try_from(port)
+        .ok()
+        .filter(|port| *port != 0)
+        .ok_or_else(|| "the connection could not be configured".to_owned())?;
+    config["inbounds"]
+        .as_array_mut()
+        .ok_or_else(|| "the connection could not be configured".to_owned())?
+        .push(json!({
+            "type": "direct",
+            "tag": "to-server",
+            "listen": "127.0.0.1",
+            "listen_port": port,
+            "network": "tcp",
+        }));
+    if let Some(rules) = config["route"]["rules"].as_array_mut() {
+        rules.insert(
+            0,
+            json!({
+                "inbound": ["to-server"],
+                "action": "route",
+                "outbound": GROUP,
+                "override_address": door::THROUGH_TUNNEL.to_string(),
+                "override_port": door::PORT,
+            }),
+        );
     }
     Ok(())
 }

@@ -74,36 +74,9 @@ export interface FinishServerInput {
   report: string;
 }
 
-/** What a friend's computer sends to the owner: a name and the public half of a key made on this computer. */
-export interface JoinRequest {
-  name: string;
-  /** The text to send. It holds no secret. */
-  text: string;
-  /** How long this computer keeps the key waiting for the invite. */
-  validForMinutes: number;
-}
-
-/** The script that adds a friend's device to the owner's server. */
-export interface PreparedDevice {
-  name: string;
-  script: string;
-  validForMinutes: number;
-}
-
-/** What the owner sends back to the friend. */
-export interface InvitedDevice {
-  name: string;
-  /** The address the server gave the device. */
-  address: string;
-  /** The invite. It holds the server's details, never a private key. */
-  invite: string;
-}
-
-/** A code that lets one device on to a server (T262). */
-export interface JoinCodeMade {
-  /** As it is read out: `4K7M-QX2T-9PHD-W3RA`. */
-  code: string;
-  validForSeconds: number;
+/** A new device's pass: the text it scans or pastes (ADR-0019). */
+export interface PassMade {
+  pass: string;
   /** Whether whoever uses it may add others. */
   canInvite: boolean;
 }
@@ -173,26 +146,13 @@ export interface Bridge {
   /** Finish it with what the server printed. The service checks it belongs to this setup. */
   finishServer(input: FinishServerInput): Promise<Outcome & { id?: string }>;
 
-  /** A friend's computer asks to join a server: it makes a key of its own and answers with the text to send. */
-  requestJoin(name: string): Promise<Outcome & { request?: JoinRequest }>;
-  /** The owner's invite, pasted. The server is added after an approval, with this computer's own key. */
+  /** A pass or an owner's invite, pasted. The server is added after an approval. */
   acceptInvite(invite: string, label?: string): Promise<Outcome & { id?: string }>;
-  /** The owner adds a friend's device to a server: the script to run on it. */
-  prepareDevice(endpoint: string, request: string): Promise<Outcome & { prepared?: PreparedDevice }>;
-  /**
-   * The owner's computer adds the friend's device to the server over the owner's own ssh: the script is the service's, the
-   * address is the server's stored one, and what it printed comes back as `report` for `finishDevice` (T233, ADR-0013).
-   */
-  addDeviceOverSsh(endpoint: string, request: string, user: string, key: string): Promise<Outcome & { report?: string }>;
   /** Key files on this computer that look like the one used to log in to a server: paths only. */
   sshKeys(): Promise<string[]>;
-  /** What that script printed, pasted: the invite to send to the friend. */
-  finishDevice(endpoint: string, request: string, report: string): Promise<Outcome & { invited?: InvitedDevice }>;
 
-  /** A code for one device, good for ten minutes. Waits for approval the first time; asked again, hands it over. */
-  createJoinCode(endpoint: string, canInvite: boolean): Promise<Outcome & { made?: JoinCodeMade }>;
-  /** Join the server a code was made for, as a device called `name`. */
-  joinWithCode(code: string, name: string): Promise<Outcome & { id?: string }>;
+  /** A new device's pass. Waits for approval the first time; asked again, hands it over. */
+  createJoinCode(endpoint: string, name: string, canInvite: boolean): Promise<Outcome & { made?: PassMade }>;
   /** Who is on the server, as far as this computer may see. */
   members(endpoint: string): Promise<Outcome & { list?: MemberList }>;
   removeMember(endpoint: string, key: string): Promise<Outcome>;

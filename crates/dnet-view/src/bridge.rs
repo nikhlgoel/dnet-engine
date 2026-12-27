@@ -35,7 +35,7 @@ pub struct Bridge<L> {
     link: L,
     /// T262: for each code asked for and not yet handed over, the random text that collects it. It stays on
     /// this side of the page and is never listed by the service.
-    claims: Mutex<HashMap<(String, bool), String>>,
+    claims: Mutex<HashMap<(String, String, bool), String>>,
 }
 
 impl<L: Link> Bridge<L> {
@@ -493,31 +493,31 @@ impl<L: Link> Bridge<L> {
             .ok_or_else(|| "The service gave no script.".to_owned())
     }
 
-    /// A code that lets one device on to `endpoint` for ten minutes. The first time it waits for an approval;
-    /// asked again after it, the code is handed over.
-    pub async fn create_join_code(&self, endpoint: &str, can_invite: bool) -> Value {
-        let asked = (endpoint.to_owned(), can_invite);
+    /// Add a device called `name` to `endpoint`: what comes back is its pass, to show as a QR or send (ADR-0019).
+    /// The first time it waits for an approval; asked again after it, the pass is handed over.
+    pub async fn create_join_code(&self, endpoint: &str, name: &str, can_invite: bool) -> Value {
+        let asked = (endpoint.to_owned(), name.to_owned(), can_invite);
         let Some(claim) = self.claim_for(&asked) else {
             return refused("This computer could not make a random number.", "Refused");
         };
         let wire = json!({
-            "request": "CreateJoinCode", "endpoint": endpoint, "can_invite": can_invite, "claim": claim,
+            "request": "CreateJoinCode", "endpoint": endpoint, "name": name, "can_invite": can_invite, "claim": claim,
         });
         self.checked(wire, |reply| {
-            // Collected: the next code is a new request.
+            // Collected: the next one is a new request.
             self.claims
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .remove(&asked);
-            let made = dnet_ipc::members::decode_code_made(&reply.to_string())
+            let made = dnet_ipc::members::decode_pass_made(&reply.to_string())
                 .map_err(|_| "The service's answer was not what was expected.".to_owned())?;
-            Ok(json!({ "code": made.code, "validForSeconds": made.valid_for_s, "canInvite": made.can_invite }))
+            Ok(json!({ "pass": made.pass, "canInvite": made.can_invite }))
         })
         .await
     }
 
     /// The claim of the code being waited for, or a new one.
-    fn claim_for(&self, asked: &(String, bool)) -> Option<String> {
+    fn claim_for(&self, asked: &(String, String, bool)) -> Option<String> {
         let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(claim) = claims.get(asked) {
             return Some(claim.clone());
@@ -527,19 +527,6 @@ impl<L: Link> Bridge<L> {
         let claim: String = random.iter().map(|b| format!("{b:02x}")).collect();
         claims.insert(asked.clone(), claim.clone());
         Some(claim)
-    }
-
-    /// Join the server a code was made for, as a device called `name`.
-    pub async fn join_with_code(&self, code: &str, name: &str) -> Value {
-        let wire = json!({ "request": "JoinWithCode", "code": code, "name": name });
-        self.checked(wire, |reply| {
-            let id = reply
-                .get("endpoint")
-                .and_then(Value::as_str)
-                .ok_or_else(|| "The service added the server but did not say which.".to_owned())?;
-            Ok(json!({ "id": crate::text::plain(id, 64) }))
-        })
-        .await
     }
 
     /// Who is on `endpoint`, as far as this computer may see.

@@ -1,20 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! T262 — join codes and the people on a server, from a phone (ADR-0018). The same protocol a computer speaks
-//! (`dnet_provision::door`); the app hands in what it stored for the server and gets back what to show.
+//! T262, T269 — the people on a server, and adding one, from a phone (ADR-0018, ADR-0019). The same protocol a
+//! computer speaks (`dnet_provision::door`); the app hands in what it stored for the server and gets back what to
+//! show. The app's own connections stay outside its tunnel, so while connected it hands in `via`: a loopback port of
+//! the network core that leads to the server's door through the tunnel.
 //!
 //! These calls go to the network and block for as long as the server takes, so the app gives them their own thread.
 
 use std::net::{Ipv4Addr, SocketAddr, ToSocketAddrs};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use base64::engine::general_purpose::STANDARD;
-use base64::Engine as _;
 use dnet_config::credentials::EndpointCredentials;
-use dnet_provision::client_keys::SessionKeys;
-use dnet_provision::door::{self, targets, DoorError, JoinCode, Members, Op, CODE_LIFETIME_S};
+use dnet_provision::door::{self, targets, DoorError, JoinAnswer, JoinCode, Members, Op};
 use serde_json::{json, Value};
 
-use crate::{fields, join, text, Answer};
+use crate::{fields, text, Answer};
 
 /// One thing asked of a server's door as a member of it.
 type Manage<'a> = &'a dyn Fn(&[SocketAddr], &str, &[u8; 32], &Op) -> Result<Value, DoorError>;
@@ -52,9 +51,9 @@ fn resolve(host: &str) -> Result<Ipv4Addr, String> {
 
 fn said(error: DoorError) -> String {
     match error {
-        DoorError::Unreachable => {
-            "the server could not be reached. If join codes were never turned \
-             on for this server, turn them on from DNet Engine on a computer"
+        DoorError::Unreachable | DoorError::NotThere => {
+            "DNet could not reach this server to do that. Connect to it first. If you are connected, \
+             adding people was never turned on for it: do that once from DNet Engine on a computer"
                 .to_owned()
         }
         other => other.to_string(),
@@ -65,8 +64,8 @@ fn said(error: DoorError) -> String {
 struct Server {
     host: String,
     credentials: EndpointCredentials,
-    /// Whether the phone is connected to this very server.
-    connected: bool,
+    /// The core's loopback port that leads to this server's door, while the phone is connected to this very server.
+    via: Option<u16>,
 }
 
 fn server(args: &Value) -> Result<Server, String> {
@@ -76,8 +75,23 @@ fn server(args: &Value) -> Result<Server, String> {
             text(args, "credentials")?.as_bytes(),
         )
         .map_err(|_| "what is stored for this server could not be read".to_owned())?,
-        connected: args.get("connected").and_then(Value::as_bool) == Some(true),
+        via: args
+            .get("via")
+            .and_then(Value::as_u64)
+            .and_then(|port| u16::try_from(port).ok())
+            .filter(|port| *port != 0),
     })
+}
+
+/// Where this server's door is asked: through the tunnel when there is one, else straight at its own port.
+fn places(server: &Server, address: Ipv4Addr) -> Vec<SocketAddr> {
+    let direct = targets(address, false);
+    match server.via {
+        Some(port) => std::iter::once(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .chain(direct)
+            .collect(),
+        None => direct,
+    }
 }
 
 fn ask(server: &Server, manage: Manage<'_>, op: &Op) -> Result<Value, String> {
@@ -90,7 +104,7 @@ fn ask(server: &Server, manage: Manage<'_>, op: &Op) -> Result<Value, String> {
         .ok_or_else(|| said(DoorError::Key))?;
     let address = resolve(&server.host)?;
     manage(
-        &targets(address, server.connected),
+        &places(server, address),
         &session.server_public_key,
         &key,
         op,
@@ -103,38 +117,6 @@ fn view(member: &door::Member) -> Value {
         "key": member.public_key, "name": member.name, "owner": member.owner,
         "canInvite": member.can_invite, "invitedBy": member.invited_by, "me": member.me,
     })
-}
-
-/// Join the server a code was made for, with the key the app made for it.
-pub(crate) fn join_code(args: &Value) -> Answer {
-    let code = JoinCode::parse(text(args, "code")?).map_err(said)?;
-    // Joining again would take a second place on the server and leave the first one dead.
-    let held = args.get("held").and_then(Value::as_array);
-    if held
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .any(|host| resolve(host) == Ok(code.address()))
-    {
-        return Err("this phone already has that server: remove it first".to_owned());
-    }
-    let private = text(args, "privateKey")?;
-    let bytes: [u8; 32] = STANDARD
-        .decode(private)
-        .ok()
-        .and_then(|bytes| bytes.try_into().ok())
-        .ok_or_else(|| "this phone's key could not be read".to_owned())?;
-    let public = SessionKeys::from_private(bytes).public_b64().to_owned();
-    // The code carries the address, so there is nothing stored to reach it through a tunnel with.
-    let answer = door::join(
-        &targets(code.address(), false),
-        &code,
-        text(args, "name")?,
-        &public,
-    )
-    .map_err(said)?;
-    let joined = door::joined(&answer, private).map_err(said)?;
-    join::server_fields(&joined.label, &joined.host, &joined.credentials)
 }
 
 /// Who is on the server, as far as this phone may see.
@@ -151,25 +133,43 @@ fn list_with(args: &Value, manage: Manage<'_>) -> Answer {
     }))
 }
 
-/// Make a code that lets one more device on.
-pub(crate) fn make_code(args: &Value) -> Answer {
-    make_code_with(args, &over_the_network)
+/// How a code made here is used here (`door::join`), so tests can stand in for the server.
+type Redeem<'a> = &'a dyn Fn(&[SocketAddr], &JoinCode, &str, &str) -> Result<JoinAnswer, DoorError>;
+
+/// Let one more device on, and answer with the text it scans or pastes.
+pub(crate) fn add_person(args: &Value) -> Answer {
+    add_person_with(args, &over_the_network, &door::join)
 }
 
-fn make_code_with(args: &Value, manage: Manage<'_>) -> Answer {
+fn add_person_with(args: &Value, manage: Manage<'_>, redeem: Redeem<'_>) -> Answer {
     let server = server(args)?;
     let can_invite = args.get("canInvite").and_then(Value::as_bool) == Some(true);
-    let code = JoinCode::new(resolve(&server.host)?).map_err(said)?;
-    let op = Op::Invite {
-        psk: code.psk().map_err(said)?,
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Friend");
+    let session = server.credentials.session.as_ref().ok_or_else(|| {
+        "this server is set up in an older way: people cannot be added from here".to_owned()
+    })?;
+    let key = session
+        .device_key_bytes()
+        .ok_or_else(|| said(DoorError::Key))?;
+    let address = resolve(&server.host)?;
+    let places = places(&server, address);
+    let template =
+        door::template(text(args, "label")?, &server.host, &server.credentials).map_err(said)?;
+    let pass = door::add_device(
+        address,
+        name,
         can_invite,
-        template: door::template(text(args, "label")?, &server.host, &server.credentials)
-            .map_err(said)?,
-    };
-    ask(&server, manage, &op)?;
-    fields(json!({
-        "code": code.text(), "validForSeconds": CODE_LIFETIME_S, "canInvite": can_invite,
-    }))
+        template,
+        |op| manage(&places, &session.server_public_key, &key, op).map(drop),
+        |code, name, public| redeem(&places, code, name, public),
+    )
+    .map_err(said)?;
+    fields(json!({ "pass": pass, "canInvite": can_invite }))
 }
 
 /// Remove someone, give or take the right to add people, or leave.
@@ -210,6 +210,9 @@ fn change_with(args: &Value, manage: Manage<'_>) -> Answer {
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
+
+    use base64::engine::general_purpose::STANDARD;
+    use base64::Engine as _;
 
     use dnet_config::credentials::{RealityBundle, SessionBundle};
     use dnet_config::reality::{
@@ -254,7 +257,7 @@ mod tests {
         json!({
             "host": "203.0.113.7",
             "label": "Home",
-            "connected": connected,
+            "via": connected.then_some(41000),
             "credentials": String::from_utf8(credentials.to_plaintext_json().unwrap()).unwrap(),
         })
     }
@@ -272,7 +275,7 @@ mod tests {
     }
 
     #[test]
-    fn t262_the_door_is_asked_through_the_tunnel_only_when_connected_to_that_server() {
+    fn t269_the_door_is_asked_through_the_core_only_when_connected_to_that_server() {
         let seen = RefCell::new(Vec::new());
         let manage = |targets: &[SocketAddr], _: &str, _: &[u8; 32], _: &Op| {
             seen.borrow_mut().push(targets.to_vec());
@@ -286,7 +289,7 @@ mod tests {
             asked(&seen),
             [
                 vec!["203.0.113.7:80".to_owned()],
-                vec!["192.0.2.1:80".to_owned(), "203.0.113.7:80".to_owned()],
+                vec!["127.0.0.1:41000".to_owned(), "203.0.113.7:80".to_owned()],
             ]
         );
     }
@@ -311,27 +314,61 @@ mod tests {
         assert!(change_with(&nonsense, &gone).is_err());
     }
 
+    fn answered(public_key: &str) -> JoinAnswer {
+        let template = door::template(
+            "Home",
+            "203.0.113.7",
+            &EndpointCredentials::from_plaintext_json(
+                server_args(false)["credentials"]
+                    .as_str()
+                    .unwrap()
+                    .as_bytes(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(!public_key.is_empty());
+        JoinAnswer {
+            template,
+            name: "Friend".to_owned(),
+            address: Ipv4Addr::new(10, 9, 0, 3),
+            server_public_key: key(6),
+            port: dnet_config::session::SESSION_PORT,
+            carrier_id: Some("1f0e0d0c-0b0a-4908-8706-050403020100".to_owned()),
+            hy2_login: None,
+        }
+    }
+
     #[test]
-    fn t262_a_code_is_shown_only_once_the_server_has_taken_it() {
-        let args = with(server_args(false), "canInvite", json!(true));
-        let taken = |_: &[SocketAddr], _: &str, _: &[u8; 32], op: &Op| {
+    fn t269_adding_someone_gives_a_pass_that_another_phone_reads_without_asking_for_anything() {
+        let taken: Manage<'_> = &|_, _, _, op| {
             assert!(matches!(
                 op,
                 Op::Invite {
-                    can_invite: true,
+                    can_invite: false,
                     ..
                 }
             ));
-            Ok(json!(true))
+            Ok(json!({ "expires": 1 }))
         };
-        let made = make_code_with(&args, &taken).unwrap();
-        let code = JoinCode::parse(made["code"].as_str().unwrap()).unwrap();
-        assert_eq!(code.address(), Ipv4Addr::new(203, 0, 113, 7));
-        assert_eq!(made["validForSeconds"], json!(600));
+        let redeemed = RefCell::new(Vec::new());
+        let redeem: Redeem<'_> = &|_, _, name, public| {
+            redeemed.borrow_mut().push(name.to_owned());
+            Ok(answered(public))
+        };
+        let made = add_person_with(&server_args(true), taken, redeem).unwrap();
+        assert_eq!(*redeemed.borrow(), ["Friend"]);
+        let read = crate::join::read_invite(&json!({ "invite": made["pass"] })).unwrap();
+        assert_eq!(read["host"], "203.0.113.7");
+        assert_eq!(read["methods"], json!(["reality"]));
+    }
 
-        let refused = |_: &[SocketAddr], _: &str, _: &[u8; 32], _: &Op| Err(DoorError::NotAllowed);
+    #[test]
+    fn t269_nothing_is_redeemed_when_the_server_will_not_take_the_code() {
+        let refused: Manage<'_> = &|_, _, _, _| Err(DoorError::NotAllowed);
+        let never: Redeem<'_> = &|_, _, _, _| panic!("redeemed");
         assert_eq!(
-            make_code_with(&args, &refused).unwrap_err(),
+            add_person_with(&server_args(true), refused, never).unwrap_err(),
             DoorError::NotAllowed.to_string()
         );
     }
@@ -351,20 +388,5 @@ mod tests {
 
         let bad = |_: &[SocketAddr], _: &str, _: &[u8; 32], _: &Op| Ok(json!({ "me": 1 }));
         assert!(list_with(&server_args(false), &bad).is_err());
-    }
-
-    #[test]
-    fn t262_a_code_for_a_server_the_phone_already_has_is_not_used_up() {
-        let code = JoinCode::new(Ipv4Addr::new(203, 0, 113, 7)).unwrap().text();
-        let args = json!({
-            "code": code, "name": "phone", "privateKey": key(5), "held": ["203.0.113.7"],
-        });
-        assert!(join_code(&args).unwrap_err().contains("already has"));
-    }
-
-    #[test]
-    fn t262_a_mistyped_code_is_refused_before_anything_is_sent() {
-        let args = json!({ "code": "nope", "name": "phone", "privateKey": key(5) });
-        assert_eq!(join_code(&args).unwrap_err(), DoorError::Code.to_string());
     }
 }

@@ -49,11 +49,8 @@ describe('first run', () => {
     await accessible();
   });
 
-  it('makes the request, takes a pasted invite and adds the server only when told to', async () => {
+  it('takes a pasted link and adds the server only when told to', async () => {
     const mock = await show({ device: 'Pixel' });
-    await press(w.add.start);
-    await waitFor(() => screen.getByText('dnetdev1.example-request'));
-    await accessible();
     await press(w.add.paste);
     await waitFor(() => screen.getByRole('heading', { name: w.add.confirmTitle }));
     expect(asked(mock)).not.toContain('add_server');
@@ -66,8 +63,6 @@ describe('first run', () => {
 
   it('says so when there is nothing to paste', async () => {
     const mock = await show({ device: 'Pixel' });
-    await press(w.add.start);
-    await waitFor(() => screen.getByRole('button', { name: w.add.paste }));
     const call = mock.call.bind(mock);
     mock.call = (async (command: string, args?: Record<string, unknown>) => (command === 'paste' ? '' : call(command, args))) as Mock['call'];
     await press(w.add.paste);
@@ -77,12 +72,17 @@ describe('first run', () => {
 
   it('reads a scanned code the same way', async () => {
     const mock = await show({ device: 'Pixel' });
-    await press(w.add.start);
-    await waitFor(() => screen.getByRole('button', { name: w.add.scan }));
     await press(w.add.scan);
-    mock.emit('scanned', ' dnetjoin1.example \n');
+    mock.emit('scanned', ' DNET-PASS-1:example.pass \n');
     await waitFor(() => screen.getByRole('heading', { name: w.add.confirmTitle }));
-    expect(mock.calls.find(([c]) => c === 'read_invite')?.[1]).toEqual({ invite: 'dnetjoin1.example' });
+    expect(mock.calls.find(([c]) => c === 'read_invite')?.[1]).toEqual({ invite: 'DNET-PASS-1:example.pass' });
+  });
+
+  it('says so when what was scanned is not from DNet, and stays on the first screen', async () => {
+    const mock = await show({ device: 'Pixel' });
+    mock.emit('scanned', 'https://example.com');
+    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('not a DNet code'));
+    screen.getByRole('heading', { name: w.add.firstTitle });
   });
 });
 
@@ -126,18 +126,6 @@ describe('home', () => {
     await press(w.home.turnOff);
     expect(asked(mock)).toContain('disconnect');
     await accessible();
-  });
-
-  it('goes back with one press from the code screen once the last server is removed', async () => {
-    const mock = await show();
-    await press(w.nav.servers);
-    await waitFor(() => screen.getByRole('heading', { name: w.servers.title }));
-    mock.set({ servers: [], selected: '' });
-    await waitFor(() => screen.getByRole('heading', { name: w.add.firstTitle }));
-    await press(w.add.haveCode);
-    await waitFor(() => screen.getByRole('heading', { name: w.add.codeTitle }));
-    mock.emit('back');
-    await waitFor(() => screen.getByRole('heading', { name: w.add.firstTitle }));
   });
 
   it('shows the way to add a server, not an empty list, once the last one is removed', async () => {
@@ -429,6 +417,7 @@ describe('the door to the app', () => {
 describe('join codes (T262)', () => {
   const type = (label: string, value: string) => fireEvent.input(screen.getByLabelText(label), { target: { value } });
   const sent = (mock: Mock, command: string) => mock.calls.filter(([c]) => c === command).map(([, args]) => args);
+  const connected = () => ({ ...WITH_SERVER, connection: { ...mockBridge().state.connection, state: 'connected' as const, server: 'Home server' } });
 
   async function toPeople(mock: Mock): Promise<void> {
     await press(w.nav.servers);
@@ -437,48 +426,36 @@ describe('join codes (T262)', () => {
     await waitFor(() => screen.getByRole('heading', { name: w.people.list }));
   }
 
-  it('joins from the first screen with a code and a name, and goes home', async () => {
-    const mock = await show({ device: 'Pixel' });
-    await press(w.add.haveCode);
-    await accessible();
-    await type(w.add.code, '4k7m qx2t 9phd w3ra');
-    await press(w.add.join);
-    await waitFor(() => screen.getByRole('heading', { name: w.home.off }));
-    expect(sent(mock, 'join_code')).toEqual([{ code: '4k7m qx2t 9phd w3ra', name: 'Pixel' }]);
-  });
-
-  it('says why a code was not taken and keeps it in the box', async () => {
-    await show({ device: 'Pixel' });
-    await press(w.add.haveCode);
-    await type(w.add.code, 'AAAA-AAAA-AAAA-AAAA');
-    await press(w.add.join);
-    await waitFor(() => expect(screen.getByRole('alert').textContent).toContain('already used'));
-    expect((screen.getByLabelText(w.add.code) as HTMLInputElement).value).toBe('AAAA-AAAA-AAAA-AAAA');
-  });
-
-  it('takes a scanned code to the code screen, not to the invite reader', async () => {
-    const mock = await show({ device: 'Pixel' });
-    mock.emit('scanned', '4K7M-QX2T-9PHD-W3RA');
-    await waitFor(() => screen.getByRole('heading', { name: w.add.codeTitle }));
-    expect((screen.getByLabelText(w.add.code) as HTMLInputElement).value).toBe('4K7M-QX2T-9PHD-W3RA');
-    expect(asked(mock)).not.toContain('read_invite');
-    expect(asked(mock)).not.toContain('join_code');
-  });
-
-  it('lists who is on the server and makes a code with a picture', async () => {
+  it('asks for the connection first, and reads the list once it is there', async () => {
     const mock = await show();
+    await press(w.nav.servers);
+    await press(w.servers.people);
+    await waitFor(() => screen.getByText(fill(w.people.connectFirst, { server: 'Home server' })));
+    expect(asked(mock)).not.toContain('members');
+    await accessible();
+    mock.set({ connection: connected().connection });
+    await waitFor(() => screen.getByRole('heading', { name: w.people.list }));
+  });
+
+  it('adds someone in one tap and shows the picture and the link until Done', async () => {
+    const mock = await show(connected());
     await toPeople(mock);
     await accessible();
     expect(screen.getByRole('list', { name: w.people.list }).textContent).toContain('Ravi laptop');
+    await type(w.people.theirName, 'Asha phone');
     await press(w.people.make);
-    await waitFor(() => screen.getByTestId('join-code'));
-    screen.getByRole('img', { name: w.people.picture });
-    expect(sent(mock, 'member_code')).toEqual([{ id: '1', canInvite: false }]);
+    await waitFor(() => screen.getByRole('img', { name: w.people.picture }));
+    screen.getByText(w.people.passWarning);
+    expect(sent(mock, 'add_person')).toEqual([{ id: '1', name: 'Asha phone', canInvite: false }]);
     await accessible();
+    await press(w.people.copy);
+    expect(sent(mock, 'copy')).toEqual([{ text: 'DNET-PASS-1:example.pass' }]);
+    await press(w.people.done);
+    await waitFor(() => expect(screen.getByRole('list', { name: w.people.list }).textContent).toContain('Asha phone'));
   });
 
   it('asks before removing, and lets the owner give the right to add people', async () => {
-    const mock = await show();
+    const mock = await show(connected());
     await toPeople(mock);
     await press(fill(w.people.allowLabel, { name: 'Ravi laptop' }));
     await waitFor(() => screen.getByRole('button', { name: fill(w.people.disallowLabel, { name: 'Ravi laptop' }) }));
@@ -490,10 +467,11 @@ describe('join codes (T262)', () => {
 
   it('gives a friend only the way to leave', async () => {
     const mock = await show({ device: 'Pixel' });
-    await press(w.add.haveCode);
-    await type(w.add.code, '4K7M-QX2T-9PHD-W3RA');
-    await press(w.add.join);
+    await press(w.add.paste);
+    await waitFor(() => screen.getByRole('heading', { name: w.add.confirmTitle }));
+    await press(w.add.add);
     await waitFor(() => screen.getByRole('navigation'));
+    mock.set({ connection: { ...connected().connection } , selected: '1' });
     await press(w.nav.servers);
     await press(w.servers.people);
     await waitFor(() => screen.getByText(w.people.notAllowed));

@@ -10,13 +10,13 @@ use std::io::{Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::time::{Duration, Instant};
 
-use base64::engine::general_purpose::STANDARD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use base64::Engine as _;
 use chacha20poly1305::aead::{Aead, KeyInit};
 use chacha20poly1305::ChaCha20Poly1305;
 use curve25519_dalek::montgomery::MontgomeryPoint;
 use dnet_config::credentials::EndpointCredentials;
-use dnet_config::invite::{valid_name, DeviceLogins, Invite};
+use dnet_config::invite::{self, valid_name, DeviceLogins, Invite};
 use dnet_config::secret::Secret;
 use hkdf::Hkdf;
 use serde::Deserialize;
@@ -54,6 +54,8 @@ pub enum DoorError {
     WrongCode,
     #[error("the server could not be reached")]
     Unreachable,
+    #[error("that code or link is damaged or incomplete: ask for it again")]
+    Pass,
     #[error("this server has join codes turned off, or something in between answered for it")]
     NotThere,
     #[error("too many tries: wait a minute and try again")]
@@ -667,8 +669,8 @@ pub struct Joined {
     pub credentials: EndpointCredentials,
 }
 
-/// Put what the server answered together with the device's own key.
-pub fn joined(answer: &JoinAnswer, device_private_key: &str) -> Result<Joined, DoorError> {
+/// The invite that what the server answered makes for this device, and its private key checked against it.
+fn invite_from(answer: &JoinAnswer, device_private_key: &str) -> Result<Invite, DoorError> {
     let template = Invite::decode(&answer.template).map_err(|_| DoorError::Reply)?;
     let theirs = template
         .credentials()
@@ -678,7 +680,7 @@ pub fn joined(answer: &JoinAnswer, device_private_key: &str) -> Result<Joined, D
     if theirs.server_public_key != answer.server_public_key || theirs.session_port != answer.port {
         return Err(DoorError::Reply);
     }
-    let invite = Invite::new(
+    Invite::new(
         template.label(),
         template.host(),
         template.credentials(),
@@ -689,7 +691,10 @@ pub fn joined(answer: &JoinAnswer, device_private_key: &str) -> Result<Joined, D
             hy2_login: answer.hy2_login.as_deref(),
         },
     )
-    .map_err(|_| DoorError::Reply)?;
+    .map_err(|_| DoorError::Reply)
+}
+
+fn accepted(invite: Invite, device_private_key: &str) -> Result<Joined, DoorError> {
     let label = invite.label().to_owned();
     let host = invite.host().to_owned();
     let credentials = invite
@@ -700,6 +705,113 @@ pub fn joined(answer: &JoinAnswer, device_private_key: &str) -> Result<Joined, D
         host,
         credentials,
     })
+}
+
+/// Put what the server answered together with the device's own key.
+pub fn joined(answer: &JoinAnswer, device_private_key: &str) -> Result<Joined, DoorError> {
+    accepted(invite_from(answer, device_private_key)?, device_private_key)
+}
+
+// ------------------------------------------------------------------ a pass (ADR-0019)
+
+pub use dnet_config::invite::PASS_PREFIX;
+
+/// The pass for a device the server has just added: its private key and the invite made for it, packed short
+/// (T269) so that a camera reads the code first time. Whoever holds the text holds the device's place on the
+/// server, until that device is removed.
+pub fn pass(answer: &JoinAnswer, device_private_key: &str) -> Result<String, DoorError> {
+    let invite = invite_from(answer, device_private_key)?
+        .packed()
+        .map_err(|_| DoorError::Reply)?;
+    let key = key32(device_private_key)?;
+    let check = key_check(&key)?;
+    // Sized once: a buffer that grows leaves the key behind in the memory it moved out of.
+    let mut bytes = Zeroizing::new(Vec::with_capacity(key.len() + check.len() + invite.len()));
+    bytes.extend_from_slice(&*key);
+    bytes.extend_from_slice(&check);
+    bytes.extend_from_slice(&invite);
+    Ok(format!("{PASS_PREFIX}{}", URL_SAFE_NO_PAD.encode(&*bytes)))
+}
+
+/// The first bytes of the key's public half, carried beside it, so that a pass whose key was damaged on the way is
+/// refused when it is read and not when it first fails to connect.
+fn key_check(key: &[u8; 32]) -> Result<[u8; 4], DoorError> {
+    let public = STANDARD
+        .decode(public_of(key))
+        .map_err(|_| DoorError::Key)?;
+    public.first_chunk::<4>().copied().ok_or(DoorError::Key)
+}
+
+/// Read a pasted or scanned pass. `None` for text that is not one; words around it and line breaks are allowed, and
+/// what is inside is checked as strictly as any invite.
+#[must_use]
+pub fn read_pass(pasted: &str) -> Option<Result<Joined, DoorError>> {
+    if pasted.len() > invite::MAX_PASTE_LEN {
+        return None;
+    }
+    let (_, rest) = pasted.split_once(PASS_PREFIX)?;
+    Some(open_pass(rest))
+}
+
+/// How many lines a pasted pass may be broken into.
+const MAX_PASS_PIECES: usize = 40;
+
+fn open_pass(rest: &str) -> Result<Joined, DoorError> {
+    // A message app may break a long link over lines: the pieces are put back together and the longest reading
+    // is tried first, so that words after it fall away.
+    let mut text = Zeroizing::new(String::with_capacity(rest.len()));
+    let mut ends = Vec::new();
+    for piece in rest.split_whitespace().take(MAX_PASS_PIECES) {
+        let head = piece
+            .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .unwrap_or(piece.len());
+        if head == 0 {
+            break;
+        }
+        text.push_str(&piece[..head]);
+        ends.push(text.len());
+        if head < piece.len() {
+            break;
+        }
+    }
+    ends.iter()
+        .rev()
+        .find_map(|end| opened(&text[..*end]))
+        .ok_or(DoorError::Pass)
+}
+
+fn opened(token: &str) -> Option<Joined> {
+    let bytes = Zeroizing::new(URL_SAFE_NO_PAD.decode(token).ok()?);
+    let (key, rest) = bytes.split_first_chunk::<32>()?;
+    let (check, invite) = rest.split_first_chunk::<4>()?;
+    let key: Zeroizing<[u8; 32]> = Zeroizing::new(*key);
+    if *check != key_check(&key).ok()? {
+        return None;
+    }
+    let invite = Invite::unpacked(invite, &public_of(&key)).ok()?;
+    let private = Zeroizing::new(STANDARD.encode(*key));
+    accepted(invite, &private).ok()
+}
+
+/// Let one more device on to the server and answer with its pass: a code is made and redeemed here, for a key made
+/// here. `invite` asks the server, as this member, to hold the code; `redeem` uses it.
+pub fn add_device(
+    address: Ipv4Addr,
+    name: &str,
+    can_invite: bool,
+    template: String,
+    invite: impl FnOnce(&Op) -> Result<(), DoorError>,
+    redeem: impl FnOnce(&JoinCode, &str, &str) -> Result<JoinAnswer, DoorError>,
+) -> Result<String, DoorError> {
+    let code = JoinCode::new(address)?;
+    invite(&Op::Invite {
+        psk: code.psk()?,
+        can_invite,
+        template,
+    })?;
+    let keys = SessionKeys::generate().map_err(|_| DoorError::Key)?;
+    let answer = redeem(&code, name, keys.public_b64())?;
+    pass(&answer, keys.private_b64())
 }
 
 // ------------------------------------------------------------------ the server's side

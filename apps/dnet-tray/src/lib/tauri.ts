@@ -11,15 +11,12 @@ import { listen } from '@tauri-apps/api/event';
 import type {
   Bridge,
   Capabilities,
-  InvitedDevice,
-  JoinCodeMade,
-  JoinRequest,
+  PassMade,
   Member,
   MemberList,
   NewEndpointInput,
   Outcome,
   OutcomeCode,
-  PreparedDevice,
   PreparedServer,
   UpdateReply,
 } from './bridge';
@@ -113,42 +110,13 @@ function minutes(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
 }
 
-/** The request text a friend sends, read as untrusted: anything but the promised shape is refused. */
-function parseJoinRequest(value: Record<string, unknown>): JoinRequest | null {
-  const { name, text, validForMinutes } = value;
-  const left = minutes(validForMinutes);
-  if (typeof name !== 'string' || !DEVICE_NAME.test(name)) return null;
-  if (typeof text !== 'string' || !text.startsWith('DNET-DEVICE-REQUEST ') || text.length > 16384) return null;
-  if (left === null) return null;
-  return { name, text, validForMinutes: left };
-}
-
-function parsePreparedDevice(value: Record<string, unknown>): PreparedDevice | null {
-  const { name, script, validForMinutes } = value;
-  const left = minutes(validForMinutes);
-  if (typeof name !== 'string' || !DEVICE_NAME.test(name)) return null;
-  if (typeof script !== 'string' || script.length === 0 || script.length > 65536) return null;
-  if (left === null) return null;
-  return { name, script, validForMinutes: left };
-}
-
-function parseInvitedDevice(value: Record<string, unknown>): InvitedDevice | null {
-  const { name, address, invite } = value;
-  if (typeof name !== 'string' || !DEVICE_NAME.test(name)) return null;
-  if (typeof address !== 'string' || !/^\d{1,3}(\.\d{1,3}){3}$/.test(address)) return null;
-  if (typeof invite !== 'string' || invite.length > 65536 || !/^DNET-INVITE-1:[A-Za-z0-9_-]+$/.test(invite)) return null;
-  return { name, address, invite };
-}
-
-const JOIN_CODE = /^[0-9A-Z]{4}(-[0-9A-Z]{4}){3}$/;
 const MEMBER_KEY = /^[A-Za-z0-9+/]{43}=$/;
 
-export function parseJoinCode(value: Record<string, unknown>): JoinCodeMade | null {
-  const { code, validForSeconds, canInvite } = value;
-  if (typeof code !== 'string' || !JOIN_CODE.test(code)) return null;
-  if (typeof validForSeconds !== 'number' || !Number.isInteger(validForSeconds) || validForSeconds < 1 || validForSeconds > 600) return null;
+export function parsePass(value: Record<string, unknown>): PassMade | null {
+  const { pass, canInvite } = value;
+  if (typeof pass !== 'string' || pass.length > 65536 || !/^DNET-PASS-1:[\x21-\x7e]+$/.test(pass)) return null;
   if (typeof canInvite !== 'boolean') return null;
-  return { code, validForSeconds, canInvite };
+  return { pass, canInvite };
 }
 
 function parseMember(value: unknown): Member | null {
@@ -352,30 +320,9 @@ export async function createTauriBridge(): Promise<Bridge> {
       const reply = await call('finish_server', { ...input });
       return reply.ok && typeof reply.id === 'string' ? { ok: true as const, id: reply.id } : reply;
     },
-    async requestJoin(name) {
-      const reply = await call('request_join', { name });
-      if (!reply.ok) return reply;
-      const request = parseJoinRequest(reply);
-      return request ? { ok: true as const, request } : { ok: false as const, reason: UNEXPECTED };
-    },
     async acceptInvite(invite, label) {
       const reply = await call('accept_invite', { invite, label: label ?? null });
       return reply.ok && typeof reply.id === 'string' ? { ok: true as const, id: reply.id } : reply;
-    },
-    async prepareDevice(endpoint, request) {
-      const reply = await call('prepare_device', { endpoint, text: request });
-      if (!reply.ok) return reply;
-      const prepared = parsePreparedDevice(reply);
-      return prepared ? { ok: true as const, prepared } : { ok: false as const, reason: UNEXPECTED };
-    },
-    async addDeviceOverSsh(endpoint, request, user, key) {
-      const reply = await call('add_device_over_ssh', { endpoint, text: request, user, key });
-      if (!reply.ok) return reply;
-      const report = reply.report;
-      if (typeof report !== 'string' || report.length === 0 || report.length > 65536) {
-        return { ok: false as const, reason: UNEXPECTED };
-      }
-      return { ok: true as const, report };
     },
     async sshKeys() {
       const reply = (await invoke('list_ssh_keys')) as { keys?: unknown };
@@ -383,21 +330,11 @@ export async function createTauriBridge(): Promise<Bridge> {
       // Paths only, each of a sane length and with nothing that could drive a display.
       return reply.keys.filter((k): k is string => typeof k === 'string' && k.length > 0 && k.length <= 1024 && !/[\u0000-\u001f\u007f-\u009f]/.test(k));
     },
-    async finishDevice(endpoint, request, report) {
-      const reply = await call('finish_device', { endpoint, text: request, report });
+    async createJoinCode(endpoint, name, canInvite) {
+      const reply = await call('create_join_code', { endpoint, name, canInvite });
       if (!reply.ok) return reply;
-      const invited = parseInvitedDevice(reply);
-      return invited ? { ok: true as const, invited } : { ok: false as const, reason: UNEXPECTED };
-    },
-    async createJoinCode(endpoint, canInvite) {
-      const reply = await call('create_join_code', { endpoint, canInvite });
-      if (!reply.ok) return reply;
-      const made = parseJoinCode(reply);
+      const made = parsePass(reply);
       return made ? { ok: true as const, made } : { ok: false as const, reason: UNEXPECTED };
-    },
-    async joinWithCode(code, name) {
-      const reply = await call('join_with_code', { code, name });
-      return reply.ok && typeof reply.id === 'string' ? { ok: true as const, id: reply.id } : reply;
     },
     async members(endpoint) {
       const reply = await call('list_members', { endpoint });

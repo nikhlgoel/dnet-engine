@@ -29,6 +29,10 @@ use crate::secret::Secret;
 /// What an invite starts with. The `1` is the format's version.
 pub const PREFIX: &str = "DNET-INVITE-1:";
 
+/// How a pass begins: an invite that brings the new device's own key with it, so it is scanned or pasted and
+/// nothing has to be asked for first (ADR-0019).
+pub const PASS_PREFIX: &str = "DNET-PASS-1:";
+
 /// The most an invite may be, as text: the largest credentials, grown by base64, with room for the envelope.
 pub const MAX_INVITE_LEN: usize = 32 * 1024;
 
@@ -97,6 +101,13 @@ pub struct Invite {
     /// The owner's carriers and origin, the session's public side, and this device's address, with the placeholder
     /// where the device's own key goes. No AmneziaWG: its key is the owner's alone.
     credentials: EndpointCredentials,
+}
+
+/// The session's fields inside the wire form.
+fn session_of(wire: &mut Value) -> Option<&mut serde_json::Map<String, Value>> {
+    wire.get_mut("credentials")?
+        .get_mut("session")?
+        .as_object_mut()
 }
 
 /// Whether `name` is one a person may give a server or a device: short, plain, and nothing that could mislead
@@ -250,22 +261,62 @@ impl Invite {
         self.credentials.session.as_ref().map(|s| s.device_address)
     }
 
-    /// The text to send: one token, safe to paste into a message.
-    pub fn encode(&self) -> Result<String, InviteError> {
+    fn wire(&self) -> Result<Wire, InviteError> {
         let stored = self
             .credentials
             .to_plaintext_json()
             .map_err(|e| InviteError::Credentials(e.to_string()))?;
         let credentials: Value =
             serde_json::from_slice(&stored).map_err(|_| InviteError::Damaged)?;
-        let wire = Wire {
+        Ok(Wire {
             version: 1,
             label: self.label.clone(),
             host: self.host.clone(),
             device_public_key: self.device_public_key.clone(),
             credentials,
-        };
-        let json = serde_json::to_vec(&wire).map_err(|_| InviteError::Damaged)?;
+        })
+    }
+
+    /// The short binary form a pass carries (T269): the invite without its two fields the reader already has,
+    /// the public half of the device's key (the pass holds the private half) and the placeholder.
+    pub fn packed(&self) -> Result<Vec<u8>, InviteError> {
+        let mut value = serde_json::to_value(self.wire()?).map_err(|_| InviteError::Damaged)?;
+        value
+            .as_object_mut()
+            .and_then(|wire| wire.remove("device_public_key"))
+            .ok_or(InviteError::Damaged)?;
+        session_of(&mut value)
+            .and_then(|session| session.remove("device_private_key"))
+            .ok_or(InviteError::NoSession)?;
+        crate::pack::pack(&value).ok_or(InviteError::Damaged)
+    }
+
+    /// Read what [`Self::packed`] wrote, for the device whose public key is `device_public_key`, checked as
+    /// strictly as a pasted invite.
+    pub fn unpacked(bytes: &[u8], device_public_key: &str) -> Result<Self, InviteError> {
+        if bytes.len() > MAX_INVITE_LEN {
+            return Err(InviteError::TooLarge);
+        }
+        let mut value = crate::pack::unpack(bytes).ok_or(InviteError::Damaged)?;
+        let placeholder = Value::String(STANDARD.encode(PLACEHOLDER));
+        let held = session_of(&mut value)
+            .ok_or(InviteError::NoSession)?
+            .insert("device_private_key".to_owned(), placeholder);
+        let named = value.as_object_mut().ok_or(InviteError::Damaged)?.insert(
+            "device_public_key".to_owned(),
+            Value::String(device_public_key.to_owned()),
+        );
+        // Neither is ever packed: bytes that hold one are not ours.
+        if held.is_some() || named.is_some() {
+            return Err(InviteError::Damaged);
+        }
+        let wire = serde_json::from_value(value).map_err(|_| InviteError::Damaged)?;
+        Self::from_wire(wire)
+    }
+
+    /// The text to send: one token, safe to paste into a message.
+    pub fn encode(&self) -> Result<String, InviteError> {
+        let json = serde_json::to_vec(&self.wire()?).map_err(|_| InviteError::Damaged)?;
         let text = format!("{PREFIX}{}", URL_SAFE_NO_PAD.encode(json));
         if text.len() > MAX_INVITE_LEN {
             return Err(InviteError::TooLarge);
@@ -306,6 +357,10 @@ impl Invite {
             .decode(token)
             .map_err(|_| InviteError::Damaged)?;
         let wire: Wire = serde_json::from_slice(&json).map_err(|_| InviteError::Damaged)?;
+        Self::from_wire(wire)
+    }
+
+    fn from_wire(wire: Wire) -> Result<Self, InviteError> {
         if wire.version != 1 {
             return Err(InviteError::UnsupportedVersion(wire.version));
         }
@@ -448,6 +503,59 @@ mod tests {
         assert_eq!(mine.hysteria2, theirs.hysteria2);
         assert_eq!(mine.reality, theirs.reality);
         assert_eq!(mine.measure_origin, theirs.measure_origin);
+    }
+
+    #[test]
+    fn t269_a_packed_invite_reads_back_the_same_and_is_under_half_as_long() {
+        let invite = invite();
+        let packed = invite.packed().unwrap();
+        assert_eq!(
+            Invite::unpacked(&packed, invite.device_public_key()).unwrap(),
+            invite
+        );
+        let as_text = invite.encode().unwrap().len();
+        assert!(packed.len() * 2 < as_text, "{} of {as_text}", packed.len());
+        // With both carriers and both logins, a pass (32 bytes of key and this, in base64) stays at a size a
+        // camera reads every time.
+        let full = Invite::new(
+            "Ravis laptop",
+            "203.0.113.9",
+            &owner(),
+            address(1),
+            &device_key(),
+            DeviceLogins {
+                carrier_id: Some("1f0e0d0c-0b0a-4908-8706-050403020100"),
+                hy2_login: Some("00112233445566778899aabbccddeeff"),
+            },
+        )
+        .unwrap()
+        .packed()
+        .unwrap();
+        let characters = PASS_PREFIX.len() + (32 + 4 + full.len()) * 4 / 3 + 1;
+        assert!(characters <= 700, "{characters}");
+    }
+
+    #[test]
+    fn t269_hostile_packed_bytes_are_refused_and_never_panic() {
+        let packed = invite().packed().unwrap();
+        let key = device_key();
+        for cut in 0..packed.len() {
+            assert!(
+                Invite::unpacked(&packed[..cut], &key).is_err(),
+                "cut at {cut}"
+            );
+        }
+        let mut more = packed.clone();
+        more.push(0);
+        assert!(Invite::unpacked(&more, &key).is_err());
+        // A thousand lists inside each other, and a count promising far more than is there.
+        assert!(Invite::unpacked(&[11, 1].repeat(1000), &key).is_err());
+        assert!(Invite::unpacked(&[10, 0xff, 0xff, 0xff, 0xff, 0x0f], &key).is_err());
+        for at in 0..packed.len() {
+            let mut changed = packed.clone();
+            changed[at] ^= 0x55;
+            let _ = Invite::unpacked(&changed, &key);
+        }
     }
 
     #[test]

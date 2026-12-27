@@ -35,7 +35,8 @@ fn an_environment_is_made_on_a_thread_that_has_started_nothing() {
     );
 }
 
-fn icacls(folder: &std::path::Path, arguments: &[&str]) {
+/// Runs `icacls` on `folder` and answers with what it printed.
+fn icacls(folder: &std::path::Path, arguments: &[&str]) -> String {
     let system =
         PathBuf::from(std::env::var_os("SystemRoot").expect("SystemRoot")).join("System32");
     let done = std::process::Command::new(system.join("icacls.exe"))
@@ -43,11 +44,9 @@ fn icacls(folder: &std::path::Path, arguments: &[&str]) {
         .args(arguments)
         .output()
         .expect("icacls ran");
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stdout)
-    );
+    let printed = String::from_utf8_lossy(&done.stdout).into_owned();
+    assert!(done.status.success(), "{printed}");
+    printed
 }
 
 /// Stands for setup's folder under Program Files, which this account may read but not write without administrator
@@ -58,20 +57,35 @@ fn the_folder_for_the_engine_is_made_writable_for_this_account() {
     std::fs::create_dir(&folder).unwrap();
     icacls(
         &folder,
-        &["/inheritance:r", "/grant", "*S-1-5-18:(OI)(CI)F"],
+        &["/inheritance:r", "/grant:r", "*S-1-5-18:(OI)(CI)F"],
+    );
+    // A build machine's account can leave entries of its own on a new folder, which breaking inheritance keeps.
+    let me = std::env::var("USERNAME").expect("USERNAME");
+    icacls(
+        &folder,
+        &[
+            "/remove:g",
+            "*S-1-5-32-544",
+            "*S-1-5-32-545",
+            "*S-1-5-11",
+            "*S-1-1-0",
+            "*S-1-3-4",
+            &me,
+        ],
     );
     let shut = std::fs::write(folder.join("before"), b"x").is_err();
+    let entries = icacls(&folder, &[]);
 
     let granted = let_own_account_write(&folder);
     let below = folder.join("EBWebView");
     let written =
         std::fs::create_dir(&below).and_then(|()| std::fs::write(below.join("file"), b"x"));
 
-    icacls(&folder, &["/reset", "/t"]);
+    let _ = icacls(&folder, &["/reset", "/t"]);
     let _ = std::fs::remove_dir_all(&folder);
     assert!(
         shut,
-        "the folder was writable to begin with, so this shows nothing"
+        "the folder was writable to begin with, so this shows nothing: {entries}"
     );
     assert_eq!(granted, Ok(()));
     assert!(

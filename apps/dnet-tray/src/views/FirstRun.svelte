@@ -48,7 +48,7 @@
       <button type="button" class="btn primary main" onclick={() => haveServer(false)}>{t.no}</button>
       <button type="button" class="btn" onclick={() => haveServer(true)}>{t.yes}</button>
       <!-- Someone who was sent here by a friend needs no server of their own (T247). -->
-      <button type="button" class="btn quiet" onclick={() => app.go('join')}>{t.friend}</button>
+      <button type="button" class="btn quiet" onclick={() => app.go('joincode')}>{t.friend}</button>
     </div>
   {/if}
 </section>

@@ -43,9 +43,8 @@ fn dispatch(command: &str, args: &Value) -> Answer {
     match command {
         "join_request" => join::request(args),
         "read_invite" => join::read_invite(args),
-        "join_code" => members::join_code(args),
         "members" => members::list(args),
-        "member_code" => members::make_code(args),
+        "add_person" => members::add_person(args),
         "member_change" => members::change(args),
         "config" => config::build(args),
         "check_rule" => config::check_rule(args),

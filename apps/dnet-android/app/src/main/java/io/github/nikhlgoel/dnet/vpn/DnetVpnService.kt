@@ -34,6 +34,8 @@ import io.nekohasekai.libbox.StringIterator
 import io.nekohasekai.libbox.SystemProxyStatus
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.ServerSocket
+import java.net.InetAddress
 import java.io.File
 import java.net.Inet4Address
 import java.util.concurrent.Executors
@@ -268,6 +270,8 @@ class DnetVpnService : VpnService(), CommandServerHandler {
         }
         args.put("inUse", inUse)
         PageFilter.start(this)?.let { args.put("filter", it) }
+        Repo.toServer = ServerSocket(0, 1, InetAddress.getByName("127.0.0.1")).use { it.localPort }
+        args.put("toServer", Repo.toServer)
         return Core.ask("config", args).getString("config")
     }
 

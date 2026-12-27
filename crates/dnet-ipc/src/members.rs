@@ -1,29 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! T262 — the wire form of join codes and of who may use a server (ADR-0018).
 //!
-//! `CreateJoinCode` answers with a code to read out, `ListMembers` with who is on the server. As with every reply,
+//! `CreateJoinCode` answers with the new device's pass (ADR-0019), `ListMembers` with who is on the server. As with every reply,
 //! the reader takes it as untrusted: a text that is not what was promised is refused, not shown.
 
+use dnet_config::invite::PASS_PREFIX;
 use serde_json::{json, Map, Value};
 
 use crate::protocol::IpcError;
 
 /// The most devices a list may carry.
 pub const MAX_MEMBERS: usize = 64;
-/// A code as it is shown: four groups of four.
-pub const CODE_CHARS: usize = 19;
-/// The longest a join code works, in seconds.
-pub const MAX_CODE_LIFETIME_S: u64 = 600;
-/// The longest thing a person may type as a code, with the spaces and dashes they put in.
-pub const MAX_TYPED_CODE_CHARS: usize = 48;
-
 /// What `CreateJoinCode` answers with.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CodeMade {
-    pub code: String,
-    pub valid_for_s: u64,
+#[derive(Clone, PartialEq, Eq)]
+pub struct PassMade {
+    /// The new device's way in. It holds that device's private key: shown to the person, never logged.
+    pub pass: String,
     /// Whether the person who uses it may add others.
     pub can_invite: bool,
+}
+
+impl std::fmt::Debug for PassMade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PassMade")
+            .field("can_invite", &self.can_invite)
+            .finish_non_exhaustive()
+    }
 }
 
 /// One device on a server.
@@ -119,31 +121,23 @@ fn member(value: Option<&Value>) -> Result<Member, IpcError> {
     })
 }
 
-pub fn encode_code_made(reply: &CodeMade) -> String {
-    json!({ "code": reply.code, "valid_for_s": reply.valid_for_s, "can_invite": reply.can_invite })
-        .to_string()
+pub fn encode_pass_made(reply: &PassMade) -> String {
+    json!({ "pass": reply.pass, "can_invite": reply.can_invite }).to_string()
 }
 
-pub fn decode_code_made(wire: &str) -> Result<CodeMade, IpcError> {
+pub fn decode_pass_made(wire: &str) -> Result<PassMade, IpcError> {
     let o = object(wire)?;
-    let code = o
-        .get("code")
+    let pass = o
+        .get("pass")
         .and_then(Value::as_str)
-        .filter(|c| {
-            c.len() == CODE_CHARS
-                && c.bytes().enumerate().all(|(i, b)| match i % 5 {
-                    4 => b == b'-',
-                    _ => b.is_ascii_uppercase() || b.is_ascii_digit(),
-                })
+        .filter(|p| {
+            p.starts_with(PASS_PREFIX)
+                && p.len() <= crate::devices::MAX_INVITE_CHARS
+                && p.bytes().all(|b| b.is_ascii_graphic())
         })
-        .ok_or_else(|| invalid("`code` is not a join code"))?;
-    Ok(CodeMade {
-        code: code.to_owned(),
-        valid_for_s: o
-            .get("valid_for_s")
-            .and_then(Value::as_u64)
-            .filter(|s| (1..=MAX_CODE_LIFETIME_S).contains(s))
-            .ok_or_else(|| invalid("`valid_for_s` is missing or out of range"))?,
+        .ok_or_else(|| invalid("`pass` is not a pass"))?;
+    Ok(PassMade {
+        pass: pass.to_owned(),
         can_invite: flag(&o, "can_invite")?,
     })
 }
@@ -192,13 +186,13 @@ mod tests {
     }
 
     #[test]
-    fn t262_the_replies_round_trip() {
-        let code = CodeMade {
-            code: "4K7M-QX2T-9PHD-W3RA".into(),
-            valid_for_s: 600,
+    fn t269_the_replies_round_trip() {
+        let made = PassMade {
+            pass: "DNET-PASS-1:a2V5.aW52aXRl".into(),
             can_invite: false,
         };
-        assert_eq!(decode_code_made(&encode_code_made(&code)), Ok(code));
+        assert_eq!(decode_pass_made(&encode_pass_made(&made)), Ok(made.clone()));
+        assert!(!format!("{made:?}").contains("a2V5"), "{made:?}");
         let list = MemberList {
             me: a_member(),
             members: vec![a_member()],
@@ -210,12 +204,12 @@ mod tests {
     fn t262_a_reply_that_is_not_what_was_promised_is_refused() {
         for wire in [
             "{}",
-            r#"{"code":"4k7m-qx2t-9phd-w3ra","valid_for_s":600,"can_invite":false}"#,
-            r#"{"code":"4K7MQX2T9PHDW3RA","valid_for_s":600,"can_invite":false}"#,
-            r#"{"code":"4K7M-QX2T-9PHD-W3RA","valid_for_s":86400,"can_invite":false}"#,
-            r#"{"code":"4K7M-QX2T-9PHD-W3RA","valid_for_s":60}"#,
+            r#"{"pass":"DNET-INVITE-1:aW52aXRl","can_invite":false}"#,
+            r#"{"pass":"DNET-PASS-1:a key","can_invite":false}"#,
+            r#"{"pass":"DNET-PASS-1:<img>\u0007","can_invite":false}"#,
+            r#"{"pass":"DNET-PASS-1:a2V5.aW52aXRl"}"#,
         ] {
-            assert!(decode_code_made(wire).is_err(), "{wire}");
+            assert!(decode_pass_made(wire).is_err(), "{wire}");
         }
         let hostile = Member {
             name: "<img src=x>".into(),

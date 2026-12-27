@@ -1,6 +1,6 @@
 /**
- * Join codes as a person meets them (T262): the owner makes a short code, a friend types it, and each side sees who
- * is on the server. Mounted with the mock bridge and driven by its buttons; what the server allows is tested in Rust
+ * Adding people as a person meets it (T262, T269): one button makes a code or a link, the friend pastes it, and each
+ * side sees who is on the server. Mounted with the mock bridge and driven by its buttons; what the server allows is tested in Rust
  * and on the lab server.
  */
 import axe from 'axe-core';
@@ -8,7 +8,7 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/sve
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
 import { en } from '../src/lib/messages';
-import { createMockBridge, MOCK_JOIN_CODE, type MockController, type MockOptions } from '../src/lib/mock';
+import { createMockBridge, MOCK_PASS, type MockController, type MockOptions } from '../src/lib/mock';
 
 const joining = en.views.joinCode;
 const people = en.views.people;
@@ -54,10 +54,10 @@ async function openPeople(options: MockOptions = {}): Promise<MockController> {
   return mock;
 }
 
-async function typeCode(code: string = MOCK_JOIN_CODE): Promise<void> {
-  await type(joining.codeLabel, code);
+async function pasteLink(link: string = MOCK_PASS): Promise<void> {
+  await type(joining.linkLabel, link);
   await type(joining.nameLabel, 'Ravi laptop');
-  await click(joining.join);
+  await click(joining.add);
 }
 
 beforeEach(() => {
@@ -68,72 +68,67 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('joining with a code', () => {
-  it('adds the server from the code and a name, and keeps neither in the window’s storage', async () => {
+describe('adding a friend’s server from their link', () => {
+  it('adds it from the link and a name, and keeps neither in the window’s storage', async () => {
     const mock = await openJoin();
     expect(await violations()).toEqual([]);
-    await typeCode(' 4k7m qx2t-9phd w3ra ');
+    await pasteLink(`  ${MOCK_PASS}  `);
     await screen.findByRole('heading', { name: joining.doneTitle });
-    expect((await mock.endpoints()).map((e) => e.label)).toContain('Shared server');
-    expect(JSON.stringify(window.localStorage)).not.toContain('4K7M');
+    expect((await mock.endpoints()).map((e) => e.label)).toContain('Ravi laptop');
+    expect(JSON.stringify(window.localStorage)).not.toContain('DNET-PASS');
     await click(joining.toServers);
     await screen.findByRole('heading', { level: 1, name: 'Servers' });
   });
 
-  it('says why a code was not taken, in the service’s words, and keeps what was typed', async () => {
+  it('says why a link was not taken, in the service’s words, and keeps what was pasted', async () => {
     const mock = await openJoin();
-    await typeCode('AAAA-AAAA-AAAA-AAAA');
-    expect((await view().findByRole('alert')).textContent).toContain('already used, or older than ten minutes');
-    expect((screen.getByLabelText(joining.codeLabel) as HTMLInputElement).value).toBe('AAAA-AAAA-AAAA-AAAA');
-    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Shared server');
+    await pasteLink('hello');
+    expect((await view().findByRole('alert')).textContent).toContain('damaged or incomplete');
+    expect((screen.getByLabelText(joining.linkLabel) as HTMLTextAreaElement).value).toBe('hello');
+    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Ravi laptop');
   });
 
   it('waits for the approval, and adds the server once it is given', async () => {
     const mock = await openJoin({ holdChanges: true });
-    await typeCode();
+    await pasteLink();
     expect(await screen.findByText(joining.held)).toBeTruthy();
-    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Shared server');
-    await press(/^Approve: Joining the server/);
+    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Ravi laptop');
+    await press(/^Approve: Adding the server/);
     await screen.findByRole('heading', { name: joining.doneTitle });
-    expect((await mock.endpoints()).map((e) => e.label)).toContain('Shared server');
+    expect((await mock.endpoints()).map((e) => e.label)).toContain('Ravi laptop');
   });
 
   it('adds nothing when the approval is dropped', async () => {
     const mock = await openJoin({ holdChanges: true });
-    await typeCode();
-    await press(/^Drop: Joining the server/);
+    await pasteLink();
+    await press(/^Drop: Adding the server/);
     expect(await screen.findByText(joining.dropped)).toBeTruthy();
-    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Shared server');
-  });
-
-  it('leaves the long invite one click away', async () => {
-    await openJoin();
-    await click(joining.inviteInstead);
-    await screen.findByRole('heading', { level: 1, name: 'Join a friend’s server' });
+    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Ravi laptop');
   });
 });
 
 describe('the people on your server', () => {
-  it('lists them, and makes a code with the time it has left', async () => {
+  it('adds someone in one press and shows the picture until Done, then them in the list', async () => {
     await openPeople();
     const list = await screen.findByRole('list', { name: people.listHeading });
     expect(list.textContent).toContain('Ravi phone');
     expect(list.textContent).toContain('Added by first device');
     expect(await violations()).toEqual([]);
+    await type(people.nameLabel, 'Asha');
     await click(people.make);
-    expect((await screen.findByTestId('join-code')).textContent).toBe(MOCK_JOIN_CODE);
-    expect(screen.getByText(/^Works once, for (10:00|9:5\d) more\.$/)).toBeTruthy();
-    expect(screen.getByRole('img', { name: people.codeLabel })).toBeTruthy();
+    await screen.findByRole('img', { name: people.passLabel });
+    expect(screen.getByText(people.passWarning)).toBeTruthy();
     expect(await violations()).toEqual([]);
+    await click(people.done);
+    await vi.waitFor(() => expect(view().getByText('Asha')).toBeTruthy());
+    expect(screen.queryByRole('img', { name: people.passLabel })).toBeNull();
   });
 
-  it('stops showing a code once its ten minutes are over', async () => {
+  it('calls them Friend when no name is typed', async () => {
     await openPeople();
     await press(people.make);
-    await screen.findByTestId('join-code');
-    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 601_000);
-    await vi.waitFor(() => expect(screen.queryByTestId('join-code')).toBeNull(), { timeout: 3000 });
-    expect(screen.getByText(people.expired)).toBeTruthy();
+    await press(people.done);
+    await vi.waitFor(() => expect(view().getByText(people.unnamed)).toBeTruthy());
   });
 
   it('asks before removing someone, and removes them', async () => {
@@ -159,35 +154,32 @@ describe('the people on your server', () => {
     await openPeople({ holdChanges: true });
     await press(people.make);
     expect(await screen.findByText(people.held)).toBeTruthy();
-    expect(screen.queryByTestId('join-code')).toBeNull();
-    await press(/^Approve: Making a join code/);
-    expect((await screen.findByTestId('join-code')).textContent).toBe(MOCK_JOIN_CODE);
+    expect(screen.queryByRole('img', { name: people.passLabel })).toBeNull();
+    await press(/^Approve: Adding "Friend"/);
+    await screen.findByRole('img', { name: people.passLabel });
   });
 
-  it('makes no code when the approval is dropped', async () => {
+  it('makes nothing when the approval is dropped', async () => {
     await openPeople({ holdChanges: true });
     await press(people.make);
-    await press(/^Drop: Making a join code/);
+    await press(/^Drop: Adding "Friend"/);
     expect(await screen.findByText(people.dropped)).toBeTruthy();
-    expect(screen.queryByTestId('join-code')).toBeNull();
+    expect(screen.queryByRole('img', { name: people.passLabel })).toBeNull();
   });
 
-  it('gives a friend no way to add or remove, only to leave', async () => {
-    const mock = await openJoin();
-    await typeCode();
+  it('gives a friend no way to add or remove, and says how to stop using it', async () => {
+    await openJoin();
+    await pasteLink();
     await press(joining.toServers);
-    await press('People on Shared server');
+    await press('People on Ravi laptop');
     expect(await screen.findByText(people.notAllowed)).toBeTruthy();
     expect(screen.queryByRole('button', { name: people.make })).toBeNull();
     expect(screen.queryByRole('button', { name: /^Remove / })).toBeNull();
     expect(view().queryByText('first device')).toBeNull();
-    await click(people.leave);
-    await click(people.leaveYes);
-    await screen.findByRole('heading', { level: 1, name: 'Servers' });
-    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Shared server');
+    expect(screen.getByText(people.leaveHow)).toBeTruthy();
   });
 
-  it('offers to turn join codes on for a server that does not answer, and says why that failed', async () => {
+  it('offers to turn adding people on for a server that does not answer, and says why that failed', async () => {
     await openPeople({ noDoor: true, sshFails: true });
     expect((await view().findByRole('alert')).textContent).toContain('could not be reached');
     await click(people.turnOn);
@@ -196,7 +188,7 @@ describe('the people on your server', () => {
     expect(await violations()).toEqual([]);
   });
 
-  it('reads the list once join codes are on', async () => {
+  it('reads the list once it is turned on', async () => {
     await openPeople({ noDoor: true });
     await press(people.turnOn);
     await screen.findByRole('button', { name: people.make });

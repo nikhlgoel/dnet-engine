@@ -37,7 +37,7 @@
 
 <style>
   svg {
-    width: min(320px, 100%);
+    width: min(440px, 100%);
     height: auto;
     border-radius: var(--r-card);
   }

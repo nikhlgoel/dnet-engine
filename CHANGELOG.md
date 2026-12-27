@@ -8,15 +8,17 @@ What changed, for someone who uses the program. The format follows
 
 ## [0.3.0] - 2026-12-27
 
-### Add someone to your server with a short code
+### Add someone to your server in one step
 
-- The server's owner makes a 16-character code. The other person types or scans it, on a computer or a phone, and is added. A code works once, for ten minutes, and whoever uses it stays until removed or until they leave.
-- A server now knows who its owner is: the device that set it up. The owner sees everyone on it, can remove them, and can let someone else add people too. A person who was let on by someone other than the owner cannot add anyone unless the owner allows it.
-- A server set up before this needs join codes turned on once (from the People page, using your server login), and TCP port 80 open at your provider. The longer request-and-invite way still works.
+- Connected to your server, press "Add someone". A QR code and a link appear: scan the code with the phone app, or send the link and paste it on the other computer. Nothing has to be asked for first, and it works from a phone to a phone, a computer to a computer, and between the two.
+- Whoever holds that code or link can use the server until you remove them, so give it only to that person.
+- A server now knows who its owner is: the device that set it up. The owner sees everyone on it, can remove them, and can let someone else add people too.
+- A server set up before this needs adding people turned on once (from the People page, using your server login). No new port has to be opened.
+- The longer request-and-invite screens are gone.
 
 ### DNet for Android
 
-- A new phone app, called DNet, for Android 10 and later: connect with the same invite, by QR code, pasting or a file.
+- A new phone app, called DNet, for Android 10 and later: add your server by QR code or by pasting its link.
 - Ads and trackers are blocked by name in every app, at three levels. Browsers can also have adverts inside pages removed, if you install the phone's own certificate. Adverts inside apps, the YouTube app included, cannot be removed that way.
 - Choose which apps go through the server, directly or through a second connection. A quick-settings tile turns DNet on and off.
 - While DNet is on and the server cannot be reached, traffic waits instead of going around it. DNet starts again after an update or a restart if it was on.

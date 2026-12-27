@@ -465,8 +465,8 @@ mod tests {
 
     /// The window's words, as the page, the README and the window all have to say them.
     const WINDOW_LABELS: [&str; 4] = [
-        "Join a friend\u{2019}s server",
-        "Add a friend\u{2019}s device",
+        "Add a friend\u{2019}s server",
+        "Add someone",
         "Set up a server for me",
         "Take the guard out",
     ];
@@ -495,8 +495,8 @@ mod tests {
             "WebView2",
             "Get-FileHash",
             "SHA256SUMS.txt",
-            "Make my request",
-            "Add the server",
+            "Add someone",
+            "paste the link",
             "click the orb",
             "Updating and removing",
             "From 0.2.2 or older",
