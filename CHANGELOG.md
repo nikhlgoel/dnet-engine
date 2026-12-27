@@ -6,6 +6,8 @@ What changed, for someone who uses the program. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
 ### Add someone to your server with a short code
 
 - The server's owner makes a 16-character code. The other person types or scans it, on a computer or a phone, and is added. A code works once, for ten minutes, and whoever uses it stays until removed or until they leave.
@@ -23,7 +25,6 @@ What changed, for someone who uses the program. The format follows
 - A home-screen widget: how DNet is, what has gone through it today, and the same switch.
 - The response time is now the time to fetch a tiny page through the server, asked for plainly. It was timed with a secure request before and read two to four times higher than the real delay. It is measured again a few seconds after connecting and every twenty seconds while the screen is on.
 - Turning DNet off or pausing it from the lock screen asks you to unlock first. A problem report has addresses and site names blanked. DNet now comes back after a restart even if the phone is unlocked much later. Many more bank, sign-in and government sites are never opened by the in-page advert remover, and a page with very many frames can no longer use up the phone's memory.
-- Not published yet.
 
 ### Smoother calls, screen sharing and remote control
 

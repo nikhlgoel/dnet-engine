@@ -1,6 +1,6 @@
 [package]
 name = "dnet-setup"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 # Tauri 2.13 requires Rust 1.92, as the window shell does (apps/dnet-tray/src-tauri).
 rust-version = "1.92"

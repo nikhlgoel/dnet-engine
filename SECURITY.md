@@ -40,7 +40,7 @@ useful reports concern:
 ## Supported versions
 
 Fixes go to the newest release on the [Releases page](https://github.com/nikhlgoel/dnet-engine/releases)
-(0.2.2, a pre-release) and to the `master` branch. Older releases get no fixes.
+(0.3.0) and to the `master` branch. Older releases get no fixes.
 
-A fix reaches you as a new release. DNet Engine does not update itself or tell you, so look at the Releases page, or
-on GitHub choose *Watch* → *Custom* → *Releases* to get an email.
+A fix reaches you as a new release. From 0.3.0 both apps can fetch it themselves and check the project's signature;
+on GitHub, *Watch* → *Custom* → *Releases* sends an email too.

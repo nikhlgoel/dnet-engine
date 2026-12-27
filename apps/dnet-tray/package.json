@@ -1,7 +1,7 @@
 {
   "name": "dnet-tray",
   "private": true,
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "The DNet Engine window: an unprivileged client of the control pipe (via the Rust side). ADR-0007.",
   "license": "GPL-3.0-or-later",
   "type": "module",

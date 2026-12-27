@@ -1,59 +1,66 @@
+# DNet ${VERSION}
+
+Stay connected on unreliable or restrictive networks, through a server **you** run or a friend shares. Now for Windows **and** Android.
+
+## Download
+
+| You have | Get this file |
+|---|---|
+| Windows 10 or 11, 64-bit | **`DNetEngine-Setup-${VERSION}.exe`** |
+| Android 10 or later, 64-bit phone | **`DNetEngine-${VERSION}-android.apk`** |
+
+The other files are used by the apps' updates and by server setup.
+
 ## Install
 
-Download `DNetEngine-Setup-${VERSION}.exe` from this page and run it. Installing over an older version keeps
-your saved servers. (`DNetEngine-${VERSION}-x64-setup.exe` is the same installer without the setup window, for
-winget, scripts and the app's own updates.) Windows will say the publisher is unknown: the files are signed with the project's own key,
-which Windows does not know. If it shows "Windows protected your PC", choose **More info**, then **Run anyway**.
-On a PC with Smart App Control turned on there is no such button, and the installer cannot run.
+**Windows:** run the file. On "Windows protected your PC" choose **More info**, then **Run anyway** (the project signs with its own key, which Windows does not know). Installing over an older version keeps your servers. With Smart App Control on, it cannot be installed.
 
-The installer needs Microsoft Edge WebView2, which Windows 11 and up-to-date Windows 10 already have. If it is
-missing, the installer downloads it from Microsoft.
+**Android:** open the file on the phone, allow your browser to install apps when asked, and choose **Install**.
 
-If you run your own server and these notes say the server programs changed, run the server setup on it again.
+## First steps
 
-## Check the file
+1. Get a server: **Servers** → **Set up a server** shows the steps for Oracle Cloud's free tier or any Ubuntu or Debian server. Or ask a friend for a code or invite.
+2. Add it: type or scan the code, or paste the invite.
+3. Connect.
 
-In PowerShell, compare the result with `SHA256SUMS.txt` on this page:
+## New in ${VERSION}
+
+- **DNet for Android:** QR or code setup, ad and tracker blocking, per-app routing, notification controls, widget.
+- **Join codes:** add a person or device with a short code; remove them any time.
+- **Updates from inside both apps**, signed with the project's key.
+- **Smoother calls and screen sharing**, and a more accurate ping and response time.
+- A new window design, and its own install and uninstall window.
+
+Already have a server? Run the server setup on it again. Full list: [changelog](https://github.com/nikhlgoel/dnet-engine/blob/v${VERSION}/CHANGELOG.md).
+
+## Next version
+
+- Tests on real college and office networks, and switching between two real networks.
+- Tighter checks in the phone's in-page advert remover.
+- The phone app built by the same public pipeline as the Windows files.
+- A certificate Windows trusts, and `winget install`.
+
+## Not yet proven
+
+Real restrictive networks, the kill switch outside a lab, and many phone models. Use it only on networks and servers you are allowed to use.
+
+## Check a download
 
 ```powershell
 (Get-FileHash .\DNetEngine-Setup-${VERSION}.exe -Algorithm SHA256).Hash
 ```
 
-The other checks, including whose key signed it, are in
-[release signing](https://github.com/nikhlgoel/dnet-engine/blob/v${VERSION}/docs/release-signing.md#checking-a-download).
+Compare with `SHA256SUMS.txt`. The Windows files also carry a build attestation (`gh attestation verify <file> --repo nikhlgoel/dnet-engine`) and the project's signature ([how to check it](https://github.com/nikhlgoel/dnet-engine/blob/v${VERSION}/docs/release-signing.md#checking-a-download)). The phone app is built and signed by the owner, so its check is the SHA-256.
 
-To check that this project's build made it:
+## Licences and source
 
-```powershell
-gh attestation verify .\DNetEngine-Setup-${VERSION}.exe --repo nikhlgoel/dnet-engine
-```
-
-## Licences and source code
-
-DNet Engine is free software under the GNU GPL, version 3 or later. Its source for this release is at
-<https://github.com/nikhlgoel/dnet-engine/tree/v${VERSION}>.
-
-The installer and this page also carry two network programs made by other projects. Their source:
+GPL-3.0-or-later. Source: <https://github.com/nikhlgoel/dnet-engine/tree/v${VERSION}>. It carries two network programs made by others:
 
 | Program | Licence | Version and commit | Source |
 |---|---|---|---|
-| Primary transport core: in the installer, and `primary-core-linux-*` | GPL-3.0-or-later, with an added term about its name | `v1.14.4`, `c005f35300ce76427dc285481ec5695f5b179cd2` | <https://github.com/SagerNet/sing-box> |
-| amneziawg-go: in the installer, and `amneziawg-go-linux-*` | MIT | `v3.1.20260828`, `b5928efb6ca19f0153958460c3d141f04abc5c2e` | <https://github.com/amnezia-vpn/amneziawg-go> |
+| Primary transport core: in the installer, the phone app and `primary-core-linux-*` | GPL-3.0-or-later, with an added term about its name | `v1.14.4`, `c005f35300ce76427dc285481ec5695f5b179cd2` | <https://github.com/SagerNet/sing-box> |
+| amneziawg-go: in the installer and `amneziawg-go-linux-*` | MIT | `v3.1.20260828`, `b5928efb6ca19f0153958460c3d141f04abc5c2e` | <https://github.com/amnezia-vpn/amneziawg-go> |
 
-The copy of the primary transport core **in the installer** is changed from that source. The four changes were made
-by the DNet Engine project, to its libraries `sing-tun v0.9.7-0.20261023115432-040db71fcd33` and
-`sing-quic v0.7.2-0.20261020082049-7e0a5869a5f4`:
+The project changed the primary core's libraries `sing-tun v0.9.7-0.20261023115432-040db71fcd33` and `sing-quic v0.7.2-0.20261020082049-7e0a5869a5f4`: the adapter library is loaded from a separate signed file (2026-09-11), the UDP queue holds 512 packets (2026-12-18), video packets are sent whole and calls are not held back while delay is measured (2026-12-25). The changes are in [`crates/xtask/patches`](https://github.com/nikhlgoel/dnet-engine/tree/v${VERSION}/crates/xtask/patches) and `crates/xtask/src/fetch_vendor.rs`; the Linux server programs carry the last two. The phone's copy is changed by [`build-android-core.sh`](https://github.com/nikhlgoel/dnet-engine/blob/v${VERSION}/crates/xtask/scripts/build-android-core.sh), which also changes its `sing` library to use less memory and to log less.
 
-1. 2026-09-11: the adapter library is loaded from a separate signed file (`internal/wintun`).
-2. 2026-12-18: the UDP packet queue holds 512 packets instead of 64 (`udp_nat.go`).
-3. 2026-12-25: a video or call packet is sent whole when the path carries it, not cut in two (`hysteria2/packet.go`).
-4. 2026-12-25: calls and shared screens are not held back while the line's delay is measured
-   (`congestion_meta2/bbr_sender.go`).
-
-The changed files are in
-[`crates/xtask/patches`](https://github.com/nikhlgoel/dnet-engine/tree/v${VERSION}/crates/xtask/patches), and the third
-and fourth changes in `crates/xtask/src/fetch_vendor.rs`. The Linux server programs are built with those two only.
-
-The licences of the libraries built into the programs are installed in the `licences` folder. Those of the Linux
-server programs are in `THIRD-PARTY-LICENSES-server-cores.txt` on this page. The versions of the build tools are
-in `BUILD-TOOLCHAINS.txt`.
+Other licences: in the installed `licences` folder, inside the phone app (also `THIRD-PARTY-LICENSES-android.txt`), and in `THIRD-PARTY-LICENSES-server-cores.txt`. Build tool versions: `BUILD-TOOLCHAINS.txt`.

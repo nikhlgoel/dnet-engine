@@ -43,6 +43,10 @@ fn main() -> Result<()> {
             let rest: Vec<String> = std::env::args().skip(2).collect();
             notices::run(&root, &rest)
         }
+        Some("android-notices") => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            notices::run_android(&root, &rest)
+        }
         Some("check-static-runtime") => {
             let rest: Vec<String> = std::env::args().skip(2).collect();
             static_runtime::run(&rest)

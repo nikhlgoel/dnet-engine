@@ -12,3 +12,4 @@ app/src/main/assets/web/
 
 # T261 — built by build-android.ps1 from pinned sources.
 app/src/main/assets/page-scripts.json
+app/src/main/assets/THIRD-PARTY-LICENSES.txt

@@ -1,6 +1,6 @@
 # DNet Engine
 
-A self-hosted tunnel client for Windows that keeps a computer connected on unreliable or restrictive networks.
+A self-hosted tunnel client for Windows and Android that keeps you connected on unreliable or restrictive networks.
 Your traffic goes through a server **you** run, or one a friend shares with you, using whichever of three connection
 methods works where you are.
 
@@ -29,6 +29,12 @@ Installer* also works on a computer with no internet).
 
 Some Windows 11 computers have **Smart App Control** turned on. It can block the installer and offer no *Run anyway*.
 Windows has no exception for a single program there. The project has not tested this.
+
+## On a phone
+
+Android 10 or later, 64-bit. On the newest release, download `DNetEngine-<version>-android.apk`, open it on the phone,
+allow your browser to install apps when asked, and choose *Install*. Add your server with its invite, QR code or a join
+code.
 
 ## Get a server
 
@@ -69,7 +75,7 @@ Only full releases are offered this way, not pre-releases.
 
 ## Limits
 
-This is an early pre-release, not yet tested across a range of real networks.
+This is an early release, not yet tested across a range of real networks.
 
 - It hides what you send and the protocol, not how much you send or where the tunnel goes. It does not make you
   anonymous.

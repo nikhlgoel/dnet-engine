@@ -458,7 +458,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-config"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "dnet-core",
@@ -478,7 +478,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-core"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-etw"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dnet-core",
  "ferrisetw",
@@ -504,7 +504,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-filter"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "adblock",
  "base64 0.22.1",
@@ -528,7 +528,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-ipc"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -544,7 +544,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-mobile"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "dnet-config",
@@ -558,7 +558,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-netstate"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "dnet-config",
@@ -575,7 +575,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-probe"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "dnet-config",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-provision"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",
@@ -619,7 +619,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-supervisor"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -632,7 +632,7 @@ dependencies = [
 
 [[package]]
 name = "dnet-view"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -644,7 +644,7 @@ dependencies = [
 
 [[package]]
 name = "dnetctl"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "dnet-config",
  "dnet-core",
@@ -659,7 +659,7 @@ dependencies = [
 
 [[package]]
 name = "dnetd"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3071,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.2.2"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

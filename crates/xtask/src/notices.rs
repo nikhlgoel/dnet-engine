@@ -25,6 +25,33 @@ use crate::fetch_vendor::{capture, GO_SOURCES};
 
 /// The platform the installer is for: dependencies used only elsewhere are not in it.
 const PLATFORM: &str = "x86_64-pc-windows-msvc";
+/// The platform of the published phone package.
+const ANDROID_PLATFORM: &str = "aarch64-linux-android";
+
+/// The Java and Kotlin libraries in the phone app's package, all Apache-2.0. A test holds this to `build.gradle.kts`.
+const ANDROID_LIBRARIES: &[(&str, &str)] = &[
+    (
+        "androidx.core:core-ktx",
+        "https://developer.android.com/jetpack/androidx",
+    ),
+    (
+        "androidx.activity:activity-ktx",
+        "https://developer.android.com/jetpack/androidx",
+    ),
+    (
+        "androidx.webkit:webkit",
+        "https://developer.android.com/jetpack/androidx",
+    ),
+    (
+        "com.journeyapps:zxing-android-embedded",
+        "https://github.com/journeyapps/zxing-android-embedded",
+    ),
+    ("com.google.zxing:core", "https://github.com/zxing/zxing"),
+    (
+        "org.jetbrains.kotlin:kotlin-stdlib",
+        "https://github.com/JetBrains/kotlin",
+    ),
+];
 
 /// One thing that is built into a shipped program.
 pub(crate) struct Package {
@@ -380,11 +407,11 @@ pub(crate) fn rust_packages(metadata: &str, roots: &[&str]) -> Result<Vec<Packag
     Ok(packages)
 }
 
-fn cargo_metadata(repo_root: &Path, manifest: &str) -> Result<String> {
+fn cargo_metadata(repo_root: &Path, manifest: &str, platform: &str) -> Result<String> {
     let output = Command::new(std::env::var("CARGO").unwrap_or("cargo".into()))
         .current_dir(repo_root)
         .args(["metadata", "--format-version", "1", "--locked", "--offline"])
-        .args(["--filter-platform", PLATFORM, "--manifest-path", manifest])
+        .args(["--filter-platform", platform, "--manifest-path", manifest])
         .output()
         .context("cargo could not be run")?;
     if !output.status.success() {
@@ -584,7 +611,7 @@ pub(crate) fn write_for_installer(repo_root: &Path, out: &Path) -> Result<Vec<Pa
             &["dnet-tray"][..],
         ),
     ] {
-        let packages = rust_packages(&cargo_metadata(repo_root, manifest)?, roots)?;
+        let packages = rust_packages(&cargo_metadata(repo_root, manifest, PLATFORM)?, roots)?;
         let text = render(title, &packages, RUST_WITHOUT_TEXT, &mut used)?;
         files.push(write(out, file, &text)?);
     }
@@ -652,6 +679,76 @@ pub(crate) fn write_for_server_programs(
     Ok(())
 }
 
+/// One file with the licences of everything built into the phone app, for its package and for the release page.
+/// `core` is the connection core's library out of the package, which lists its own Go modules.
+pub(crate) fn write_for_android(repo_root: &Path, core: &Path, to: &Path) -> Result<()> {
+    let mut used = BTreeSet::new();
+    let texts = Path::new(capture("rustc", &["--print", "sysroot"], None)?.trim())
+        .join("share/doc/rust/licenses");
+    let mut all = String::from(
+        "DNet for Android is free software, GPL-3.0-or-later.\n\
+         Source: https://github.com/nikhlgoel/dnet-engine\n\n\
+         It carries the work of others, listed here with their licences.\n\n",
+    );
+
+    all.push_str("The connection core (libbox), with its own added term about its name. This copy is changed;\n");
+    all.push_str("the changes are in crates/xtask/scripts/build-android-core.sh.\n\n");
+    all.push_str(&read_text(&repo_root.join("vendor/primary-core/LICENSE"))?);
+    let (packages, toolchain) = go_packages(&[core.to_path_buf()])?;
+    all.push_str(&render(
+        "Go modules built into libbox",
+        &packages,
+        &[],
+        &mut used,
+    )?);
+    all.push_str(&go_runtime_notice(&toolchain)?);
+
+    let metadata = cargo_metadata(repo_root, "Cargo.toml", ANDROID_PLATFORM)?;
+    let packages = rust_packages(&metadata, &["dnet-mobile"])?;
+    all.push_str(&render(
+        "Rust crates built into libdnet_mobile",
+        &packages,
+        RUST_WITHOUT_TEXT,
+        &mut used,
+    )?);
+    let packages = npm_packages(&repo_root.join("apps/dnet-tray"), &["svelte"])?;
+    all.push_str(&render(
+        "JavaScript packages the app's page is built from",
+        &packages,
+        NPM_WITHOUT_TEXT,
+        &mut used,
+    )?);
+
+    all.push_str("\nScripts for removing adverts inside pages\n\n");
+    all.push_str("uBlock Origin 1.78.2, GPL-3.0: https://github.com/gorhill/uBlock\n");
+    all.push_str("Brave adblock-resources, MPL-2.0 (https://mozilla.org/MPL/2.0/): https://github.com/brave/adblock-resources\n");
+
+    all.push_str("\nJava and Kotlin libraries, Apache-2.0\n\n");
+    for (name, source) in ANDROID_LIBRARIES {
+        all.push_str(&format!("{name}: {source}\n"));
+    }
+    for licence in ["Apache-2.0.txt", "GPL-3.0-or-later.txt"] {
+        all.push_str(&format!(
+            "\n{}\n{licence}\n\n{}\n",
+            "=".repeat(80),
+            read_text(&texts.join(licence))?
+        ));
+    }
+
+    if let Some(folder) = to.parent() {
+        std::fs::create_dir_all(folder)?;
+    }
+    std::fs::write(to, all).with_context(|| format!("{} could not be written", to.display()))
+}
+
+/// `cargo xtask android-notices <libbox.so> <file>`.
+pub(crate) fn run_android(repo_root: &Path, args: &[String]) -> Result<()> {
+    let [core, to] = args else {
+        bail!("usage: cargo xtask android-notices <libbox.so> <file>");
+    };
+    write_for_android(repo_root, Path::new(core), Path::new(to))
+}
+
 /// `cargo xtask third-party-notices <folder>`: write what the installer would ship, to read it.
 pub(crate) fn run(repo_root: &Path, args: &[String]) -> Result<()> {
     let [folder] = args else {
@@ -687,6 +784,32 @@ mod tests {
             dir,
             named_file: None,
             authors: vec!["A Person".to_string()],
+        }
+    }
+
+    /// Every library the phone app's build asks for is named in its notices.
+    #[test]
+    fn every_android_library_the_build_asks_for_is_listed() {
+        let build = std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../apps/dnet-android/app/build.gradle.kts"),
+        )
+        .unwrap();
+        let asked: Vec<&str> = build
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix("implementation(\""))
+            .filter_map(|rest| rest.split('"').next())
+            .filter_map(|dependency| dependency.rsplit_once(':').map(|(name, _)| name))
+            .collect();
+        assert!(
+            !asked.is_empty(),
+            "no dependency was read, so nothing was checked"
+        );
+        for name in asked {
+            assert!(
+                ANDROID_LIBRARIES.iter().any(|(listed, _)| *listed == name),
+                "{name} is in the app and not in its notices"
+            );
         }
     }
 
