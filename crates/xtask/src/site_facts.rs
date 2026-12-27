@@ -443,14 +443,19 @@ mod tests {
             .to_string()
     }
 
-    /// The download is the installer itself, at this version. `/releases/latest` skips pre-releases.
+    /// The downloads are the setup program and the phone's package themselves, at this version.
     #[test]
-    fn get_started_links_the_installer_of_this_version() {
+    fn get_started_links_the_installers_of_this_version() {
         let v = version();
-        let asset = format!(
-            "href=\"https://github.com/nikhlgoel/dnet-engine/releases/download/v{v}/DNetEngine-{v}-x64-setup.exe\""
-        );
-        assert!(get_started().contains(&asset), "{asset}");
+        for file in [
+            format!("DNetEngine-Setup-{v}.exe"),
+            format!("DNetEngine-{v}-android.apk"),
+        ] {
+            let asset = format!(
+                "href=\"https://github.com/nikhlgoel/dnet-engine/releases/download/v{v}/{file}\""
+            );
+            assert!(get_started().contains(&asset), "{asset}");
+        }
         assert!(!page().contains("/releases/latest"));
         assert!(
             page().contains("href=\"#start\""),
@@ -494,8 +499,8 @@ mod tests {
             "Add the server",
             "click the orb",
             "Updating and removing",
-            "does not update itself",
-            "Delete the application data",
+            "From 0.2.2 or older",
+            "Also delete my saved servers and keys",
         ] {
             assert!(
                 start.contains(needed),
