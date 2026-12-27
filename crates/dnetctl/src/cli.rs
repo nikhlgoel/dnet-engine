@@ -69,6 +69,10 @@ pub enum Command {
     EncryptedDns {
         block: bool,
     },
+    /// Block (`true`, the default) or stop blocking ads and trackers (T252).
+    AdBlocking {
+        block: bool,
+    },
     /// Turn the kill switch on or off (`Some`), or show whether it is on and whether a guard is in (`None`).
     KillSwitch {
         on: Option<bool>,
@@ -136,6 +140,7 @@ impl Command {
                 | Command::RemoveEndpoint { .. }
                 | Command::SetEndpointEnabled { .. }
                 | Command::EncryptedDns { .. }
+                | Command::AdBlocking { .. }
                 | Command::KillSwitch { .. }
                 | Command::BrutalOn { .. }
                 | Command::BrutalOff { .. }
@@ -181,6 +186,7 @@ commands:
   disable-endpoint <id>  keep an endpoint but do not use it
   encrypted-dns <block|allow>
                          block (the default) or allow programs' own encrypted name lookups
+  ad-blocking <on|off>   block ads, trackers and known scam sites while connected (on by default)
   kill-switch <on|off|status>
                          keep a firewall guard in while connected, so a crash or a stopped service
                          cannot send traffic around the tunnel (off by default; 'status' shows it)
@@ -281,6 +287,7 @@ fn command_named(name: &str) -> Option<Command> {
             enabled: false,
         },
         "encrypted-dns" => Command::EncryptedDns { block: true },
+        "ad-blocking" => Command::AdBlocking { block: true },
         "kill-switch" => Command::KillSwitch { on: None },
         "guard-release" => Command::GuardRelease,
         "quit" => Command::Quit,
@@ -347,7 +354,7 @@ fn move_global_options_after_the_command(args: &[String]) -> Vec<String> {
 
 /// Every command the program knows, spelled as it is typed. A test keeps this and `command_named` in step, so a
 /// suggestion can only ever name a command that works.
-const COMMAND_NAMES: [&str; 30] = [
+const COMMAND_NAMES: [&str; 31] = [
     "status",
     "connect",
     "disconnect",
@@ -364,6 +371,7 @@ const COMMAND_NAMES: [&str; 30] = [
     "enable-endpoint",
     "disable-endpoint",
     "encrypted-dns",
+    "ad-blocking",
     "kill-switch",
     "guard-release",
     "quit",
@@ -669,6 +677,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 Some("block") => true,
                 Some("allow") => false,
                 _ => return Err("encrypted-dns needs 'block' or 'allow'".to_string()),
+            };
+        }
+        Command::AdBlocking { block } => {
+            *block = match word.as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("ad-blocking needs 'on' or 'off'".to_string()),
             };
         }
         Command::KillSwitch { on } => {

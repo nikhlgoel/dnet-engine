@@ -28,7 +28,8 @@ pub const GRACE: Duration = Duration::from_secs(120);
 #[must_use]
 pub fn poll_interval(window_visible: bool) -> Duration {
     if window_visible {
-        Duration::from_secs(2)
+        // The service probes through the tunnel once a second (T254): asked less often, the figures jump.
+        Duration::from_secs(1)
     } else {
         Duration::from_secs(15)
     }

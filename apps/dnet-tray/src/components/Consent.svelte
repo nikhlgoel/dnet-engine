@@ -79,7 +79,9 @@
     background: var(--c-raised);
     color: var(--c-text);
     width: min(460px, calc(100% - 32px));
-    box-shadow: var(--shadow-dialog);
+    box-shadow:
+      var(--plate-mark),
+      var(--shadow-dialog);
   }
 
   dialog::backdrop {

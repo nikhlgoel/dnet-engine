@@ -232,6 +232,12 @@ impl Invite {
         &self.label
     }
 
+    /// Everything about the server that the invite carries, with the placeholder where a device's key goes.
+    #[must_use]
+    pub fn credentials(&self) -> &EndpointCredentials {
+        &self.credentials
+    }
+
     /// The server's address.
     #[must_use]
     pub fn host(&self) -> &str {

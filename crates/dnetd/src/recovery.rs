@@ -103,8 +103,8 @@ impl std::fmt::Display for RecoveryError {
         };
         write!(
             f,
-            "{what}. DNet Engine will not connect until they are restored; \
-             restart the DNet Engine service to try again"
+            "{what}. DNet Engine will not connect until they are restored. \
+             Restart this computer to try again"
         )
     }
 }
@@ -764,7 +764,7 @@ mod tests {
         ] {
             let text = err.to_string();
             assert!(text.contains("will not connect"), "{text}");
-            assert!(text.contains("restart the DNet Engine service"), "{text}");
+            assert!(text.contains("Restart this computer"), "{text}");
         }
     }
 }

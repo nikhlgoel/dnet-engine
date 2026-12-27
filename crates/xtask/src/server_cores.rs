@@ -8,7 +8,8 @@
 //! workflow uploads them as release assets, and the installer ships `server-pins.json` beside the service,
 //! which is how the setup script learns what to download and what checksum to demand.
 //!
-//! The pinned source needs no patch here: the client's patch concerns only the Windows adapter loader.
+//! The changes the server needs too (`ModulePatch::on_server`) are applied here as for the client; the Windows
+//! adapter loader is not one of them.
 
 use std::path::Path;
 use std::process::Command;
@@ -16,11 +17,14 @@ use std::process::Command;
 use anyhow::{bail, Context, Result};
 use dnet_provision::server_pins::{BuiltFile, PinnedCore, ServerPins, PINS_VERSION};
 
-use crate::fetch_vendor::{capture, remove_tree, run_cmd, GoSource, GO_SOURCES};
+use crate::fetch_vendor::{
+    apply_module_patch, capture, patched_dir, remove_tree, run_cmd, GoSource, GO_SOURCES,
+};
 use crate::pins::sha256_hex;
 
 pub const OUT_DIR: &str = "target/server-cores";
 const ARCHES: [&str; 2] = ["amd64", "arm64"];
+const SERVER_NOTICES: &str = "THIRD-PARTY-LICENSES-server-cores.txt";
 
 /// What a core is built with on a server: the Hysteria 2 and REALITY inbounds, and the session endpoint they
 /// forward to (ADR-0008). The endpoint runs in user space, which is the gVisor tag; nothing else of the
@@ -74,6 +78,8 @@ pub fn run(repo_root: &Path, args: &[String]) -> Result<()> {
         }
     }
     std::fs::write(out.join("SHA256SUMS.txt"), sums)?;
+    // The licences that travel with these programs are a release file of their own (T247).
+    crate::notices::write_for_server_programs(repo_root, &out, &ARCHES, &out.join(SERVER_NOTICES))?;
     println!(
         "build-server-cores: OK - {} files and server-pins.json in {OUT_DIR}",
         ARCHES.len() * 2
@@ -121,6 +127,13 @@ fn build_core(src: &GoSource, out: &Path) -> Result<PinnedCore> {
         );
     }
 
+    let mut patched = Vec::new();
+    for patch in src.patches.iter().filter(|p| p.on_server) {
+        let dir = patched_dir(out, patch);
+        apply_module_patch(patch, &work, &dir)?;
+        patched.push(dir);
+    }
+
     crate::fetch_vendor::warm_go_cache(&work);
     let mut built = Vec::new();
     for arch in ARCHES {
@@ -155,6 +168,9 @@ fn build_core(src: &GoSource, out: &Path) -> Result<PinnedCore> {
         });
     }
     remove_tree(&work)?;
+    for dir in &patched {
+        remove_tree(dir)?;
+    }
     let mut built = built.into_iter();
     Ok(PinnedCore {
         name: src.dest.to_owned(),

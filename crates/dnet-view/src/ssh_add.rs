@@ -390,6 +390,44 @@ impl<L: Link> Bridge<L> {
         crate::outcome::done(json!({ "report": plain_keep_lines(&done.stdout) }))
     }
 
+    /// Turn join codes on for a server that was set up before them (T262): the service's script, run over `ssh` as
+    /// `user` with the key file `key`. The same rules as adding a device: the host is the stored one, and the page
+    /// supplies no script.
+    pub async fn turn_on_join_codes<S: Ssh>(
+        &self,
+        ssh: &S,
+        endpoint: &str,
+        user: &str,
+        key: &str,
+    ) -> Value {
+        if !valid_user(user) {
+            return refused(
+                "That is not a user name. It is the name you log in to the server with, such as ubuntu.",
+                "Refused",
+            );
+        }
+        let key = match check_key_file(key) {
+            Ok(key) => key,
+            Err(why) => return refused(&why, "Refused"),
+        };
+        let host = match self.endpoint_host(endpoint).await {
+            Ok(host) => host,
+            Err(why) => return refused(&why, "Refused"),
+        };
+        let script = match self.door_script().await {
+            Ok(script) => script,
+            Err(why) => return refused(&why, "Refused"),
+        };
+        let done = match ssh.run(args(&key, user, &host), script.into_bytes()).await {
+            Ok(done) => done,
+            Err(why) => return refused(&why, "Refused"),
+        };
+        if done.timed_out || done.code != Some(0) || !done.stdout.contains("DNET-DOOR-REPORT ") {
+            return refused(&explain(&done, user, &host), "Refused");
+        }
+        crate::outcome::done(json!({}))
+    }
+
     async fn endpoint_host(&self, endpoint: &str) -> Result<String, String> {
         let list = self.endpoints().await?;
         let address = list["endpoints"]

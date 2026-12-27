@@ -60,7 +60,7 @@ fn refused(detail: &str) -> ConfigureError {
 
 /// A label already in use is refused by the store itself, which is the one place that rule lives.
 fn label_taken() -> ConfigureError {
-    refused("an endpoint with that label already exists")
+    refused("a server with that name already exists")
 }
 
 /// The endpoint `new` would be, under a fresh id, and the key its credentials would be sealed
@@ -190,7 +190,7 @@ impl Configurator {
         ConfigureError,
     > {
         let Some(endpoint) = state.endpoint(id) else {
-            return Err(refused("there is no endpoint with that id"));
+            return Err(refused("there is no server with that id"));
         };
         let key = SecretKey::parse(endpoint.credentials()).map_err(storage)?;
         let credentials = self
@@ -216,7 +216,7 @@ impl Configurator {
         id: EndpointId,
     ) -> Result<(), ConfigureError> {
         let Some(endpoint) = state.endpoint(id) else {
-            return Err(refused("there is no endpoint with that id"));
+            return Err(refused("there is no server with that id"));
         };
         if endpoint.has_cloud_resources() {
             return Err(refused(
@@ -246,7 +246,7 @@ impl Configurator {
         enabled: bool,
     ) -> Result<(), ConfigureError> {
         if state.endpoint(id).is_none() {
-            return Err(refused("there is no endpoint with that id"));
+            return Err(refused("there is no server with that id"));
         }
         self.transact(state, |s| {
             s.set_endpoint_enabled(id, enabled);

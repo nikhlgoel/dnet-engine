@@ -1,0 +1,19 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the setup window may do: give the commands in build.rs, and listen for the Rust side's events. Nothing else: no shell, no file system, no network, no plugin.",
+  "windows": ["main"],
+  "permissions": [
+    "core:event:allow-listen",
+    "core:event:allow-unlisten",
+    "allow-setup-state",
+    "allow-setup-install",
+    "allow-setup-remove",
+    "allow-setup-open-app",
+    "allow-setup-open-log",
+    "allow-window-ready",
+    "allow-window-minimize",
+    "allow-window-start-drag",
+    "allow-window-close"
+  ]
+}

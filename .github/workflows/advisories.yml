@@ -2,7 +2,7 @@ name: Advisories
 
 # A security tool that carries a known vulnerability cannot be trusted to protect anyone. New advisories appear for code
 # that has not changed, so this runs every week as well as whenever a dependency file changes, and says what it found.
-# It reads two lock files and the public advisory databases; it needs no secret and may write nothing.
+# It reads the lock files and the public advisory databases; it needs no secret and may write nothing.
 
 on:
   schedule:
@@ -12,6 +12,7 @@ on:
     paths:
       - "Cargo.lock"
       - "apps/dnet-tray/src-tauri/Cargo.lock"
+      - "apps/dnet-setup/Cargo.lock"
       - "apps/dnet-tray/pnpm-lock.yaml"
       - "apps/dnet-tray/pnpm-workspace.yaml"
       - "crates/xtask/src/fetch_vendor.rs"
@@ -20,11 +21,14 @@ on:
     paths:
       - "Cargo.lock"
       - "apps/dnet-tray/src-tauri/Cargo.lock"
+      - "apps/dnet-setup/Cargo.lock"
       - "apps/dnet-tray/pnpm-lock.yaml"
       - "apps/dnet-tray/pnpm-workspace.yaml"
       - "crates/xtask/src/fetch_vendor.rs"
       - "deny.toml"
   workflow_dispatch:
+  # The release workflow runs all of this before it builds anything (T247).
+  workflow_call:
 
 permissions:
   contents: read
@@ -34,7 +38,7 @@ jobs:
     name: Rust dependencies
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: taiki-e/install-action@67339d17681acb16df9555b4ce5c56459b4266d4 # cargo-audit
         with:
           tool: cargo-audit,cargo-deny
@@ -44,12 +48,16 @@ jobs:
         run: cargo audit
       - name: The window shell (its own lock file)
         run: cargo audit --file apps/dnet-tray/src-tauri/Cargo.lock
+      - name: The setup window (its own lock file)
+        run: cargo audit --file apps/dnet-setup/Cargo.lock
       # Every dependency's licence is one this GPL-3.0-or-later project may combine with, and every dependency
       # comes from crates.io (deny.toml). A new licence or a git dependency fails here.
       - name: Licences and sources, the workspace
         run: cargo deny check licenses sources
       - name: Licences and sources, the window shell
         run: cargo deny --manifest-path apps/dnet-tray/src-tauri/Cargo.toml check licenses sources
+      - name: Licences and sources, the setup window
+        run: cargo deny --manifest-path apps/dnet-setup/Cargo.toml check licenses sources
 
   window:
     name: Window dependencies
@@ -58,11 +66,11 @@ jobs:
       run:
         working-directory: apps/dnet-tray
     steps:
-      - uses: actions/checkout@v6
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+      - uses: actions/checkout@v7
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12.4.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -79,7 +87,7 @@ jobs:
     name: Bundled network programs
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       # The two programs are built from pinned commits. The pins do not move by themselves, so say when upstream has
       # moved on: a newer release may carry a fix, and the notes are worth reading before the next release.
       - name: Is a pin behind its upstream?

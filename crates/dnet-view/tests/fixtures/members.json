@@ -1,0 +1,29 @@
+{
+  "me": {
+    "canInvite": true,
+    "invitedBy": null,
+    "key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=",
+    "me": true,
+    "name": "first device",
+    "owner": true
+  },
+  "members": [
+    {
+      "canInvite": true,
+      "invitedBy": null,
+      "key": "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCA=",
+      "me": true,
+      "name": "first device",
+      "owner": true
+    },
+    {
+      "canInvite": false,
+      "invitedBy": "first device",
+      "key": "EEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEEA=",
+      "me": false,
+      "name": "Ravi phone",
+      "owner": false
+    }
+  ],
+  "ok": true
+}

@@ -14,10 +14,8 @@ function mount(options: MockOptions = {}): void {
   render(App, { props: { bridge: createMockBridge({ probeMs: 5, disclosed: true, ...options }) } });
 }
 
-const bell = (): HTMLElement => {
-  const group = screen.getByRole('group', { name: 'Manage' });
-  return within(group).getByRole('link', { name: /^Notices/ });
-};
+/** The notices are in the top bar, beside the service state; they are not one of the navigation's places. */
+const bell = (): HTMLElement => within(document.querySelector('header') as HTMLElement).getByRole('link', { name: /^Notices/ });
 
 beforeEach(() => window.localStorage.clear());
 afterEach(() => cleanup());

@@ -232,6 +232,21 @@ pub enum QuitOutcome {
     NotStopped,
 }
 
+impl QuitOutcome {
+    /// What to tell the person when the quit did not work, or `None` when it did (T247).
+    pub fn failure(&self) -> Option<&'static str> {
+        match self {
+            Self::Done => None,
+            Self::StillRunning(_) => Some(
+                "The background service stopped, but a part of DNet Engine is still running. Restart the computer to close it.",
+            ),
+            Self::NotStopped => Some(
+                "DNet Engine could not be stopped and is still running. Try again and choose Yes when Windows asks.",
+            ),
+        }
+    }
+}
+
 /// Quit completely, and look. The service is asked to turn the connection off, take the guard out and stop; a service that
 /// is already stopped is not asked anything; one that would not take the request, or did not stop in time, is stopped with
 /// administrator rights (Windows asks); and a program of DNet Engine that is still running afterwards is ended. Only a
@@ -280,17 +295,22 @@ pub fn end_other_trays() {
 }
 
 /// `dnet-tray.exe --quit`: quit completely without a tray or a window, for a shortcut or a script. The exit code says how it
-/// ended: 0 done, 1 the service could not be stopped, 2 the service stopped but a program of it is still running.
+/// ended: 0 done, 1 the service could not be stopped, 2 the service stopped but a program of it is still running. A quit
+/// that did not work is also shown as a Windows notification, because a shortcut shows no exit code (T247).
 pub fn quit_cli() -> i32 {
-    tauri::async_runtime::block_on(async {
+    let outcome = tauri::async_runtime::block_on(async {
         let bridge = Bridge::new(Arc::new(PipeLink::service()));
-        match quit_service(&bridge).await {
-            QuitOutcome::Done => {
-                end_other_trays();
-                0
-            }
-            QuitOutcome::NotStopped => 1,
-            QuitOutcome::StillRunning(_) => 2,
+        quit_service(&bridge).await
+    });
+    if let Some(why) = outcome.failure() {
+        crate::shell::notify_without_tray("DNet Engine did not quit", why);
+    }
+    match outcome {
+        QuitOutcome::Done => {
+            end_other_trays();
+            0
         }
-    })
+        QuitOutcome::NotStopped => 1,
+        QuitOutcome::StillRunning(_) => 2,
+    }
 }

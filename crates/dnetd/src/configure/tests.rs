@@ -274,7 +274,7 @@ fn a_duplicate_label_is_refused_and_nothing_changes() {
         .configurator
         .add_endpoint(&mut rig.state, &new_endpoint("first"))
         .unwrap_err();
-    assert!(refused(&error).contains("label"));
+    assert!(refused(&error).contains("that name"));
     assert_eq!(rig.state.endpoints().len(), 1);
     assert_eq!(rig.file_bytes(), bytes);
     assert_eq!(rig.secrets.inner.len(), secrets);
@@ -403,7 +403,7 @@ fn removing_an_unknown_endpoint_is_refused_and_changes_nothing() {
         .configurator
         .remove_endpoint(&mut rig.state, EndpointId::new())
         .unwrap_err();
-    assert!(refused(&error).contains("no endpoint"));
+    assert!(refused(&error).contains("no server"));
     assert_eq!(rig.file_bytes(), bytes);
 }
 
@@ -515,7 +515,7 @@ fn enabling_an_unknown_endpoint_is_refused() {
         .configurator
         .set_endpoint_enabled(&mut rig.state, EndpointId::new(), true)
         .unwrap_err();
-    assert!(refused(&error).contains("no endpoint"));
+    assert!(refused(&error).contains("no server"));
     assert!(rig.file_bytes().is_none());
 }
 

@@ -1,4 +1,9 @@
 {
+  "adBlocking": {
+    "block": true,
+    "names": 431207,
+    "updatedUnix": 1798200000
+  },
   "encryptedDns": {
     "block": true,
     "needsDisclosure": false

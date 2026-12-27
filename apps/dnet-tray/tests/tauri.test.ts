@@ -230,6 +230,49 @@ describe('subscribe', () => {
     stop();
   });
 
+  it('reads the list again from the start when the program says it was rebuilt', async () => {
+    let backlog = [{ seq: 1, event: 'ProbeStarted', because: 'before the restart' }];
+    const { b } = await bridge((c) => (c === 'activity_backlog' ? backlog : answers[c]));
+    let seen: ActivityItem[] = [];
+    const stop = b.subscribe(
+      () => undefined,
+      (a) => seen.push(a),
+      undefined,
+      () => {
+        seen = [];
+      },
+    );
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    backlog = [{ seq: 1, event: 'ProbeStarted', because: 'after the restart' }];
+    await emit('dnet:backlog');
+    await vi.waitFor(() => expect(seen.map((a) => a.because)).toEqual(['after the restart']));
+    stop();
+  });
+
+  it('keeps an event that arrives while the rebuilt list is on its way', async () => {
+    let answer: Promise<unknown> = Promise.resolve([]);
+    const { b } = await bridge((c) => (c === 'activity_backlog' ? answer : answers[c]));
+    let seen: ActivityItem[] = [];
+    const stop = b.subscribe(
+      () => undefined,
+      (a) => seen.push(a),
+      undefined,
+      () => {
+        seen = [];
+      },
+    );
+    await tick();
+    let release: (value: unknown) => void = () => undefined;
+    answer = new Promise((resolve) => {
+      release = resolve;
+    });
+    await emit('dnet:backlog');
+    await emit('dnet:activity', { seq: 2, event: 'Degraded', because: 'just now' });
+    release([{ seq: 1, event: 'ProbeStarted', because: 'rebuilt' }]);
+    await vi.waitFor(() => expect(seen.map((a) => a.because)).toEqual(['rebuilt', 'just now']));
+    stop();
+  });
+
   it('does not show an event twice when it arrives while the backlog is on its way', async () => {
     let release: (value: unknown) => void = () => undefined;
     const backlog = new Promise((resolve) => {

@@ -39,16 +39,24 @@ export function filterRules(rules: readonly RuleView[], f: RuleFilters): RuleVie
   });
 }
 
-export type RuleKindInput = 'domain' | 'domain_suffix' | 'ip_cidr';
+export type RuleKindInput = 'domain' | 'domain_suffix' | 'ip_cidr' | 'application';
 
 /** What would be wrong with `value` as this kind of rule, in the window's words, or `null` when nothing is. */
-export type ValueProblem = 'scheme' | 'path' | 'space' | 'domain' | 'range' | 'prefix' | 'plainAddress' | null;
+export type ValueProblem = 'scheme' | 'path' | 'space' | 'domain' | 'range' | 'prefix' | 'plainAddress' | 'programPath' | null;
 
 const LABEL = /^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$/i;
 
-export function valueProblem(kind: RuleKindInput, raw: string): ValueProblem {
+/** What is sent: trimmed, and for a program without the quotes Explorer's "Copy as path" puts round it (T256). */
+export function cleanValue(kind: RuleKindInput, raw: string): string {
   const value = raw.trim();
+  return kind === 'application' ? value.replace(/^"(.*)"$/, '$1').trim() : value;
+}
+
+export function valueProblem(kind: RuleKindInput, raw: string): ValueProblem {
+  const value = cleanValue(kind, raw);
   if (value === '') return null; // nothing typed yet is not a mistake
+  // A program is matched by its whole path, which may hold spaces; a bare name would never match.
+  if (kind === 'application') return /^[a-z]:\\(.+\\)?[^\\]+\.exe$/i.test(value) ? null : 'programPath';
   if (/\s/.test(value)) return 'space';
   if (kind === 'ip_cidr') {
     if (!value.includes('/')) return /^[0-9a-f.:]+$/i.test(value) ? 'plainAddress' : 'range';
@@ -76,4 +84,5 @@ export const EXAMPLE: Record<RuleKindInput, string> = {
   domain_suffix: 'example.com',
   domain: 'www.example.com',
   ip_cidr: '198.51.100.0/24',
+  application: 'C:\\Program Files\\App\\app.exe',
 };

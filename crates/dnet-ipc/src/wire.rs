@@ -252,18 +252,30 @@ pub fn encode_event(event: &ConnectionEvent) -> Result<String, IpcError> {
     event_value(event).map(|v| v.to_string())
 }
 
+/// Note on an event when it happened (`at_unix_ms`, T247), here where it is published: a client that reads it later,
+/// from the backlog, is told the same time as one that read it at once. A clock set before 1970 says nothing.
+fn stamp(event: &mut serde_json::Map<String, Value>) {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    if let Some(millis) = since.ok().and_then(|d| u64::try_from(d.as_millis()).ok()) {
+        event.insert("at_unix_ms".into(), json!(millis));
+    }
+}
+
 /// The notice sent in place of events a slow subscriber missed. It carries a `because` like any
 /// other event, and no `seq`: the next real event's number shows how far the stream moved.
 pub fn events_lost(missed: u64) -> String {
-    json!({
+    let mut notice = json!({
         "event": "EventsLost",
         "missed": missed,
         "because": format!(
             "this client read events too slowly, so {missed} were dropped; request the session \
              for the full history"
         ),
-    })
-    .to_string()
+    });
+    if let Some(object) = notice.as_object_mut() {
+        stamp(object);
+    }
+    notice.to_string()
 }
 
 /// What a client needs from an event frame, read defensively.
@@ -381,7 +393,7 @@ impl EventBus {
         self.state().backlog.clear();
     }
 
-    /// Number an event, remember it, and send it to every subscriber.
+    /// Number an event, note when it happened, remember it, and send it to every subscriber.
     ///
     /// Fails, recording nothing, if the event has no real `because`. Having no subscriber is not
     /// a failure.
@@ -392,6 +404,7 @@ impl EventBus {
         state.next_seq += 1;
         if let Some(object) = value.as_object_mut() {
             object.insert("seq".into(), json!(seq));
+            stamp(object);
         }
         let frame = value.to_string();
         if state.backlog.len() == SESSION_BACKLOG {

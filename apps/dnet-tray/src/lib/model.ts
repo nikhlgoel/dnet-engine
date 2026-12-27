@@ -299,6 +299,44 @@ export function parseSnapshot(value: unknown, receivedAtMs: number): Snapshot {
   };
 }
 
+// ------------------------------------------------------------------ the app's own updates (T248, T250, ADR-0014)
+
+export const UPDATE_PHASES = ['idle', 'checking', 'current', 'downloading', 'ready', 'installing', 'failed'] as const;
+export type UpdatePhase = (typeof UPDATE_PHASES)[number];
+
+/** Where the program stands with its own updates. The service checks, downloads and installs; the window only says. */
+export interface AppUpdate {
+  current: string;
+  /** The newest version found; `null` when none is known. */
+  latest: string | null;
+  phase: UpdatePhase;
+  /** How much of a download has arrived, 0 to 100; `null` when the service did not say. */
+  percent: number | null;
+  /** The service's own words about this state (why it failed), whole. */
+  message: string | null;
+  /** When the service last looked, in seconds since 1970; `null` when it has not. */
+  checkedAt: number | null;
+  /** The setting "Check for updates automatically". */
+  automatic: boolean;
+}
+
+export function parseAppUpdate(value: unknown): AppUpdate {
+  const o = obj(value, 'the update state');
+  const phase = oneOf(o.phase, UPDATE_PHASES, 'an update phase');
+  const current = text(o.current, 'the current version', 40);
+  const latest = optionalText(o.latest, 'the newest version', 40);
+  const percent = optionalNum(o.percent, 'the download progress');
+  if (percent !== null && (percent < 0 || percent > 100)) throw new ModelError('the download progress is outside 0 to 100');
+  const checkedAt = optionalNum(o.checkedAt, 'the time of the last check');
+  if (checkedAt !== null && (checkedAt < 0 || checkedAt * 1000 > LAST_DATE_MS)) throw new ModelError('the time of the last check is impossible');
+  if (typeof o.automatic !== 'boolean') throw new ModelError('the update state does not say whether checks are automatic');
+  // A version that is offered has a name: "version is ready" with no version is not drawn.
+  if ((phase === 'ready' || phase === 'downloading' || phase === 'installing') && (latest === null || latest === '')) {
+    throw new ModelError('an update is offered without a version');
+  }
+  return { current, latest, phase, percent, message: optionalText(o.message, 'an update message', 1000), checkedAt, automatic: o.automatic };
+}
+
 // ------------------------------------------------------------------ the other lists
 
 export interface EndpointView {
@@ -368,16 +406,34 @@ export function parseProfiles(value: unknown): ProfileView[] {
   });
 }
 
+/** The blocking of ads and trackers (T252). */
+export interface AdBlockingSetting {
+  block: boolean;
+  /** How many names are blocked now: 0 when off or before the first download. */
+  names: number;
+  updatedUnix: number | null;
+}
+
 export interface RulesView {
   rules: RuleView[];
   encryptedDns: EncryptedDnsSetting;
+  /** `null` from a service that has no ad blocking. */
+  adBlocking: AdBlockingSetting | null;
 }
 
 /** The rules reply: the rule list, and the encrypted-DNS choice that rides with it. */
 export function parseRulesReply(value: unknown): RulesView {
   const o = obj(value, 'the rules');
   const dns = obj(o.encrypted_dns ?? o.encryptedDns, 'the encrypted-name setting');
+  const given = o.ad_blocking ?? o.adBlocking;
+  const ads = given === undefined || given === null ? null : obj(given, 'the ad-blocking setting');
+  const updated = ads?.updated_unix ?? ads?.updatedUnix;
   return {
+    adBlocking: ads && {
+      block: ads.block === true,
+      names: typeof ads.names === 'number' ? ads.names : 0,
+      updatedUnix: typeof updated === 'number' ? updated : null,
+    },
     rules: parseRules(value),
     encryptedDns: {
       block: dns.block === true,
@@ -581,13 +637,18 @@ export interface ActivityItem {
   seq: number | null;
   event: string;
   because: string;
-  /** Milliseconds, by the window's clock when it arrived. */
-  atMs: number;
+  /** When it happened, in milliseconds since 1970, by the service's side; `null` when nothing said (T247). */
+  atMs: number | null;
 }
 
-export function parseActivity(value: unknown, atMs: number): ActivityItem {
+/** The latest time a `Date` can hold: a larger number would throw when formatted. */
+const LAST_DATE_MS = 8.64e15;
+
+export function parseActivity(value: unknown): ActivityItem {
   const o = obj(value, 'an event');
   const seq = o.seq === undefined || o.seq === null ? null : num(o.seq, 'a sequence number');
+  // A time that is missing or impossible is unknown. It is never replaced by the time the window read it.
+  const atMs = typeof o.atMs === 'number' && o.atMs > 0 && o.atMs <= LAST_DATE_MS ? o.atMs : null;
   return { seq, event: text(o.event, 'an event name', 48), because: text(o.because, 'a reason', 400), atMs };
 }
 

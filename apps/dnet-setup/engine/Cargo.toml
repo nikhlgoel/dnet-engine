@@ -1,0 +1,23 @@
+[package]
+name = "dnet-setup-engine"
+version = "0.2.2"
+edition = "2021"
+rust-version = "1.92"
+license = "GPL-3.0-or-later"
+repository = "https://github.com/nikhlgoel/dnet-engine"
+authors = ["DNet Engine contributors"]
+description = "The web view environment the DNet Engine setup window is drawn in (ADR-0015)."
+publish = false
+
+[target.'cfg(windows)'.dependencies]
+# Both are Tauri's own dependencies.
+webview2-com = "0.39"
+windows-core = "0.62"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+] }

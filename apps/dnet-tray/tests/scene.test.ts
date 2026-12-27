@@ -65,10 +65,11 @@ describe('layout helpers', () => {
     }
   });
 
-  it('bounds the core’s radius', () => {
-    expect(radiusFor(0)).toBe(56);
-    expect(radiusFor(10_000)).toBe(120);
+  it('grows the figure with a large window and keeps it whole in a small one (T255)', () => {
+    expect(radiusFor(10_000)).toBe(150);
     expect(radiusFor(200)).toBeCloseTo(80, 5);
+    for (const h of [60, 80, 100, 130, 176]) expect(2 * radiusFor(h)).toBeLessThanOrEqual(h);
+    expect(radiusFor(0)).toBeGreaterThan(0);
   });
 
   it('leaves room for the figure between the network chips and inside the scene', () => {

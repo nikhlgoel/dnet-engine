@@ -20,14 +20,20 @@
 //! The shapes are pinned by golden files in `tests/fixtures`, which the window's own tests parse with the
 //! window's own parser, so the two sides cannot drift apart without a test failing on one of them.
 
+pub mod app_update;
 pub mod approver;
 pub mod bridge;
+pub mod drops;
 pub mod events;
 pub mod lifecycle;
 pub mod link;
 pub mod lists;
 pub mod notices;
 pub mod outcome;
+pub mod pages;
+pub mod prefs;
+pub mod report;
+pub mod service_watch;
 pub mod session;
 pub mod snapshot;
 pub mod ssh_add;

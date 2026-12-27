@@ -112,6 +112,30 @@ pub fn project(interfaces: &[RawInterface], routes: &[RawDefaultRoute]) -> Vec<N
 }
 
 /// `IfOperStatusUp`.
+/// Whether the computer has a way out of its own: a default route on an adapter that is up and is not the product's.
+/// The tunnel adds narrower routes over that one and leaves it in place, so this stays true while connected, which
+/// asking where a public address goes does not (T254).
+pub fn has_way_out(interfaces: &[RawInterface], routes: &[RawDefaultRoute]) -> bool {
+    interfaces
+        .iter()
+        .filter(|i| i.up && !i.name.to_ascii_lowercase().starts_with(OWN_ADAPTER_PREFIX))
+        .any(|i| routes.iter().any(|r| r.luid == i.luid))
+}
+
+/// [`has_way_out`] for this computer now. A table that cannot be read is not a network that is gone: `true`.
+#[cfg(windows)]
+pub fn way_out() -> bool {
+    read().map_or(true, |(interfaces, routes)| {
+        has_way_out(&interfaces, &routes)
+    })
+}
+
+/// Off Windows nothing is read, so nothing is claimed to be missing.
+#[cfg(not(windows))]
+pub fn way_out() -> bool {
+    true
+}
+
 #[cfg_attr(not(windows), allow(dead_code))] // read on Windows; tested everywhere
 const OPER_STATUS_UP: i32 = 1;
 /// `HardwareInterface`, bit 0 of `InterfaceAndOperStatusFlags`.
@@ -170,10 +194,12 @@ pub(crate) fn raw_default_route(
 }
 
 #[cfg(windows)]
-pub use windows_reader::{current, read};
+pub use windows_reader::{current, local_prefixes, read};
 
 #[cfg(windows)]
 mod windows_reader {
+    use std::net::Ipv4Addr;
+
     use windows::Win32::Foundation::NO_ERROR;
     use windows::Win32::NetworkManagement::IpHelper::{
         FreeMibTable, GetIfTable2, GetIpForwardTable2, MIB_IF_TABLE2, MIB_IPFORWARD_TABLE2,
@@ -242,6 +268,50 @@ mod windows_reader {
         Ok((interfaces, routes))
     }
 
+    /// Every IPv4 network and gateway this machine routes to, as (address, prefix length), for keeping the
+    /// tunnel's own address clear of them (T258). The tunnel's own adapters are left out; the default routes
+    /// give their gateways only.
+    pub fn local_prefixes() -> Result<Vec<(Ipv4Addr, u8)>, NetstateError> {
+        let (interfaces, _) = read()?;
+        let ours: Vec<u64> = interfaces
+            .iter()
+            .filter(|i| i.name.starts_with("dnet-"))
+            .map(|i| i.luid)
+            .collect();
+        let mut table: *mut MIB_IPFORWARD_TABLE2 = std::ptr::null_mut();
+        // SAFETY: `table` is a valid out-pointer; on success it owns a table freed below.
+        let status = unsafe { GetIpForwardTable2(AF_INET, &mut table) };
+        if status != NO_ERROR || table.is_null() {
+            return Err(NetstateError::Operation(format!(
+                "could not list routes (error {})",
+                status.0
+            )));
+        }
+        let mut found = Vec::new();
+        // SAFETY: `table` is non-null and holds `NumEntries` rows after the header; every row asked for is
+        // IPv4, so the union holds `Ipv4`.
+        unsafe {
+            let rows =
+                std::slice::from_raw_parts((*table).Table.as_ptr(), (*table).NumEntries as usize);
+            for row in rows {
+                if ours.contains(&row.InterfaceLuid.Value) {
+                    continue;
+                }
+                let prefix = &row.DestinationPrefix;
+                let to = Ipv4Addr::from(u32::from_be(prefix.Prefix.Ipv4.sin_addr.S_un.S_addr));
+                if prefix.PrefixLength > 0 {
+                    found.push((to, prefix.PrefixLength));
+                }
+                let via = Ipv4Addr::from(u32::from_be(row.NextHop.Ipv4.sin_addr.S_un.S_addr));
+                if !via.is_unspecified() {
+                    found.push((via, 32));
+                }
+            }
+            FreeMibTable(table as *const _);
+        }
+        Ok(found)
+    }
+
     /// The machine's paths right now.
     pub fn current() -> Result<Vec<NetworkPath>, NetstateError> {
         let (interfaces, routes) = read()?;
@@ -274,6 +344,36 @@ mod tests {
     fn only(paths: Vec<NetworkPath>) -> NetworkPath {
         assert_eq!(paths.len(), 1, "{paths:?}");
         paths.into_iter().next().unwrap()
+    }
+
+    /// T254. With the tunnel up, a public address is reached through the tunnel's own routes, so asking where one goes
+    /// does not say whether there is a network. The physical default route stays underneath: that says it.
+    #[test]
+    fn t254_the_network_underneath_the_tunnel_still_counts_as_a_way_out() {
+        let wifi = nic(1, "Wi-Fi", if_type::IEEE80211);
+        let home = route(1, Some([192, 168, 1, 1]), 25);
+        assert!(has_way_out(
+            std::slice::from_ref(&wifi),
+            std::slice::from_ref(&home)
+        ));
+
+        // A default route on the product's own adapter is the tunnel, not a way out.
+        let own = nic(2, "dnet-awg0", 53);
+        assert!(!has_way_out(&[own], &[route(2, None, 1)]));
+
+        // No route, or the adapter is down: there is no network.
+        assert!(!has_way_out(std::slice::from_ref(&wifi), &[]));
+        let mut down = wifi;
+        down.up = false;
+        assert!(!has_way_out(&[down], &[home]));
+
+        // A virtual switch that holds the only default route (a virtual machine host) still counts.
+        let mut switch = nic(3, "vEthernet (External)", if_type::ETHERNET);
+        switch.hardware = false;
+        assert!(has_way_out(
+            &[switch],
+            &[route(3, Some([192, 168, 1, 1]), 25)]
+        ));
     }
 
     #[test]
@@ -740,5 +840,15 @@ mod current_tests {
                 .any(|i| i.name.to_ascii_lowercase().contains("loopback")),
             "every machine lists its loopback interface"
         );
+    }
+}
+
+#[cfg(all(test, windows))]
+mod local_prefix_tests {
+    /// T258: the reader on a real machine gives the loopback network at least, and never one of the tunnel's.
+    #[test]
+    fn t258_this_machines_networks_can_be_read() {
+        let found = super::local_prefixes().unwrap();
+        assert!(found.iter().any(|(a, _)| a.is_loopback()), "{found:?}");
     }
 }

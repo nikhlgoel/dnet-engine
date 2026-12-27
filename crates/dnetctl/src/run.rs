@@ -302,6 +302,7 @@ pub async fn run<C: Connector>(
             }
         }
         Command::EncryptedDns { block } => Some(Request::SetEncryptedDnsHandling { block: *block }),
+        Command::AdBlocking { block } => Some(Request::SetAdBlocking { block: *block }),
         Command::KillSwitch { on: Some(enabled) } => {
             Some(Request::SetKillSwitch { enabled: *enabled })
         }
@@ -545,6 +546,20 @@ pub async fn run<C: Connector>(
                     "Encrypted name lookups by programs are no longer blocked.\n{}",
                     render::plain(consequence)
                 ))
+            })
+            .await
+        }
+        Command::AdBlocking { block } => {
+            let request = request.expect("built above for the ad-blocking choice");
+            change(&mut connection, &request, &invocation, sink, |reply| {
+                (reply.get("block").and_then(Value::as_bool) == Some(block)).then(|| {
+                    if block {
+                        "Ads, trackers and known scam sites are blocked while connected."
+                            .to_string()
+                    } else {
+                        "Ads and trackers are no longer blocked.".to_string()
+                    }
+                })
             })
             .await
         }

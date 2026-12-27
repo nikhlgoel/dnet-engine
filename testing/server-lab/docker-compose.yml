@@ -24,4 +24,5 @@ services:
       - "127.0.0.1:52820:52820/udp" # AmneziaWG
       - "127.0.0.1:45443:45443/udp" # Hysteria 2
       - "127.0.0.1:9443:9443/tcp" # VLESS+REALITY
+      - "127.0.0.1:80:80/tcp" # join codes (ADR-0018)
     restart: "no"

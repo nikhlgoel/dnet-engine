@@ -27,6 +27,27 @@ pub const SERVICE_NAME: &str = "DNetEngine";
 
 const SERVICE_TYPE: ServiceType = ServiceType::OWN_PROCESS;
 
+/// The service's own exit code for a control listener that could not run.
+const LISTENER_FAILED: u32 = 1;
+
+/// Why the service is stopping.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Ended {
+    /// Windows or the person asked.
+    Asked,
+    /// The control listener could not run, so nobody can talk to the service.
+    ListenerFailed,
+}
+
+/// What the SCM is told. The restarts set at install act only on a failure (T247): a stop nobody asked for must be
+/// one, and a stop somebody asked for must not.
+fn exit_code(ended: Ended) -> ServiceExitCode {
+    match ended {
+        Ended::Asked => ServiceExitCode::Win32(0),
+        Ended::ListenerFailed => ServiceExitCode::ServiceSpecific(LISTENER_FAILED),
+    }
+}
+
 define_windows_service!(ffi_service_main, service_main);
 
 /// Hand control to the SCM, which calls back into `service_main`.
@@ -72,6 +93,7 @@ fn run() -> anyhow::Result<()> {
 
     let report = |state: ServiceState,
                   accept: ServiceControlAccept,
+                  ended: Ended,
                   wait_hint: Duration|
      -> anyhow::Result<()> {
         status_handle
@@ -79,7 +101,7 @@ fn run() -> anyhow::Result<()> {
                 service_type: SERVICE_TYPE,
                 current_state: state,
                 controls_accepted: accept,
-                exit_code: ServiceExitCode::Win32(0),
+                exit_code: exit_code(ended),
                 checkpoint: 0,
                 wait_hint,
                 process_id: None,
@@ -94,44 +116,73 @@ fn run() -> anyhow::Result<()> {
         ServiceControlAccept::STOP
             | ServiceControlAccept::SHUTDOWN
             | ServiceControlAccept::POWER_EVENT,
+        Ended::Asked,
         Duration::default(),
     )?;
-    tracing::info!("dnetd running as a Windows service");
+    tracing::info!(
+        version = crate::VERSION,
+        windows = %crate::windows_version(),
+        "dnetd running as a Windows service"
+    );
 
     let runtime = tokio::runtime::Runtime::new()?;
     // The orchestrator spawns its tasks when the service is built, so a runtime must be current.
     let _entered = runtime.enter();
     let service = crate::build_service();
     let quit = service.stop_signal();
-    runtime.block_on(async {
-        tokio::select! {
+    let ended = runtime.block_on(async {
+        let ended = tokio::select! {
             result = dnet_ipc::server::run_control_listener(crate::listening(&service)) => {
-                if let Err(e) = result {
-                    tracing::error!(error = %e, "control listener stopped with an error");
+                // It runs until the service stops, so however it came to end here, it failed.
+                match result {
+                    Err(e) => tracing::error!(error = %e, "control listener stopped with an error"),
+                    Ok(()) => tracing::error!("control listener ended"),
                 }
+                Ended::ListenerFailed
             }
             _ = shutdown_rx.recv() => {
                 tracing::info!("stop requested by the SCM");
+                Ended::Asked
             }
             _ = quit.notified() => {
                 tracing::info!("stop requested by the person (quit completely)");
+                Ended::Asked
             }
-        }
+        };
         // Bringing a tunnel down can take a while; say so, so the SCM does not take it for a hang.
         let _ = report(
             ServiceState::StopPending,
             ServiceControlAccept::empty(),
+            Ended::Asked,
             crate::SHUTDOWN_WAIT,
         );
         // The orchestrator in use now: a configuration change replaces it.
         crate::shutdown_orchestrator(service.orchestrator_handle()).await;
         service.finish_quit();
+        ended
     });
 
     report(
         ServiceState::Stopped,
         ServiceControlAccept::empty(),
+        ended,
         Duration::default(),
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The restarts set at install act only on a stop that reports a failure (T247). A listener that could not run must
+    /// report one; being asked to stop must not, or the person could never stop it.
+    #[test]
+    fn only_a_stop_nobody_asked_for_is_reported_as_a_failure() {
+        assert_eq!(exit_code(Ended::Asked), ServiceExitCode::Win32(0));
+        match exit_code(Ended::ListenerFailed) {
+            ServiceExitCode::ServiceSpecific(code) => assert_ne!(code, 0),
+            other => panic!("{other:?}"),
+        }
+    }
 }

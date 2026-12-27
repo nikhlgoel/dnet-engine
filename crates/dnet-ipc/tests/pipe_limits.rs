@@ -75,6 +75,7 @@ async fn silent_clients_are_let_go_the_listener_lives_and_the_next_client_is_ser
         max_connections: 4,
         first_request_within: Duration::from_millis(800),
         idle_for: Duration::from_millis(800),
+        ..Limits::default()
     };
     let name = pipe_name();
     let listener =

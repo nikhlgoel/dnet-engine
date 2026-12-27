@@ -8,7 +8,7 @@
 //!
 //! **What counts.** Only an inbound attempt to this computer's own unicast address. Broadcast and multicast chatter (name
 //! lookups, printer and media discovery, DHCP) is refused constantly on every shared network and is not an attempt on this
-//! computer, so it is ignored.
+//! computer, so it is ignored. So are attempts on the ports this computer's own connections use ([`REPLY_PORTS_FROM`]).
 //! **What it says.** One address that tried [`SCAN_PORTS`] different ports inside [`WINDOW`] is a *Notice* ("tried several
 //! ports"); [`SWEEP_PORTS`] is a *Warning* ("swept"); and [`SENSITIVE_HITS`] attempts on ports that carry remote access or file
 //! sharing (445, 3389, 135, 139, 22, 5985 ...) is a *Notice* however few ports in all: they are what a person looking for a way
@@ -38,6 +38,11 @@ pub const QUIET: Duration = Duration::from_secs(600);
 pub const MAX_SOURCES: usize = 256;
 /// The most distinct ports kept per address.
 pub const MAX_PORTS_KEPT: usize = 128;
+
+/// The ports the system hands to this computer's own outgoing connections start here. A packet arriving there after the
+/// connection has closed is refused like a probe, so these are not counted (T254). Nothing an intruder looks for first
+/// listens this high; the firewall refuses them all the same.
+pub const REPLY_PORTS_FROM: u16 = 49_152;
 
 /// Ports that carry remote access or file sharing, which an attacker tries first.
 pub const SENSITIVE_PORTS: [u16; 9] = [21, 22, 23, 135, 139, 445, 3389, 5900, 5985];
@@ -172,6 +177,7 @@ impl ProbeWatch {
             || is_chatter(attempt.remote)
             || attempt.remote.is_unspecified()
             || attempt.remote.is_loopback()
+            || attempt.local_port >= REPLY_PORTS_FROM
         {
             return None;
         }
@@ -268,6 +274,27 @@ mod tests {
 
     fn at(s: u64, t0: Instant) -> Instant {
         t0 + Duration::from_secs(s)
+    }
+
+    /// Seen on the owner's computer (T254): "a device tried several ports" naming public addresses. A packet that
+    /// reaches a connection this computer has just closed is refused like any other, on the port Windows picked for it.
+    #[test]
+    fn t254_late_replies_to_this_computers_own_connections_are_not_a_scan() {
+        let t0 = Instant::now();
+        let mut w = ProbeWatch::new();
+        for p in 0..200 {
+            assert_eq!(w.observe(tcp(THEM, REPLY_PORTS_FROM + p), at(0, t0)), None);
+        }
+        assert!(w.is_empty(), "they are not even followed");
+        for p in 1000..1009 {
+            assert_eq!(w.observe(tcp(THEM, p), at(1, t0)), None);
+        }
+        let found = w.observe(tcp(THEM, 1009), at(1, t0));
+        assert_eq!(
+            found.map(|f| f.ports),
+            Some(10),
+            "only the real tries count"
+        );
     }
 
     #[test]

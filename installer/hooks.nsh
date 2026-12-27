@@ -1,6 +1,6 @@
 ; T114 - what the DNet Engine installer adds to the Tauri NSIS template (bundle > windows > nsis >
 ; installerHooks, in installer/tauri.installer.json). Checked against the template in @tauri-apps/cli
-; 2.12.2: PREINSTALL runs in "Section Install" before the window's files are copied, POSTINSTALL after
+; 2.13.0 (installer/nsis/installer.nsi): PREINSTALL runs in "Section Install" before the window's files are copied, POSTINSTALL after
 ; the shortcuts, PREUNINSTALL first in "Section Uninstall"; $UpdateMode and $DeleteAppDataCheckboxState
 ; are the template's own variables.
 ;
@@ -15,10 +15,42 @@
 !define DNET_PAYLOAD "${__FILEDIR__}\..\target\payload"
 !define DNET_RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 
+; The app and the command line hold their own files open. The template's own check asks Windows to close the app,
+; which Windows refuses from another session: the updater runs as the system account, so every update with the app
+; open stopped partway, after the service had been replaced (T249). Both hold nothing that closing loses, and they
+; are closed before anything is changed. taskkill answers 128 when there was none.
+!macro DNET_CLOSE_PROGRAM EXE
+  nsExec::Exec '"$SYSDIR\taskkill.exe" /F /IM "${EXE}"'
+  Pop $0
+  ${If} $0 S== "0"
+    Sleep 1000
+  ${ElseIf} $0 S!= "128"
+    MessageBox MB_ICONSTOP "DNet Engine is open and could not be closed. Close it and run this again. Nothing was changed." /SD IDOK
+    Abort
+  ${EndIf}
+!macroend
+
+!macro DNET_CLOSE_PROGRAMS
+  !insertmacro DNET_CLOSE_PROGRAM "${MAINBINARYNAME}.exe"
+  !insertmacro DNET_CLOSE_PROGRAM "dnetctl.exe"
+!macroend
+
 !macro NSIS_HOOK_PREINSTALL
+  !insertmacro DNET_CLOSE_PROGRAMS
   ; An upgrade over a running service: stop it so its files can be replaced. It takes its tunnel down
-  ; first, and comes back connected if it was left on.
-  ${If} ${FileExists} "$INSTDIR\dnetd.exe"
+  ; first, and comes back connected if it was left on. Only the program Windows has registered as the service is run:
+  ; a folder that merely holds a file of that name may be one anybody can write into (T249). Only an administrator can
+  ; write the registration, and the service refuses to register from a folder others can change.
+  Push $1
+  Push $2
+  ReadRegStr $1 HKLM "SYSTEM\CurrentControlSet\Services\DNetEngine" "ImagePath"
+  StrCpy $2 ""
+  ${If} $1 == '"$INSTDIR\dnetd.exe"'
+  ${OrIf} $1 == '$INSTDIR\dnetd.exe'
+    StrCpy $2 "registered"
+  ${EndIf}
+  ${If} $2 == "registered"
+  ${AndIf} ${FileExists} "$INSTDIR\dnetd.exe"
     nsExec::ExecToLog '"$INSTDIR\dnetd.exe" stop'
     Pop $0
     ${If} $0 != 0
@@ -26,6 +58,8 @@
       Abort
     ${EndIf}
   ${EndIf}
+  Pop $2
+  Pop $1
   SetOutPath "$INSTDIR"
   File "${DNET_PAYLOAD}\app\*.*"
   SetOutPath "$INSTDIR\licences"
@@ -47,9 +81,30 @@
   ; The name it had before 0.2.0 goes, so an upgrade does not leave two.
   Delete "$SMPROGRAMS\Quit DNet Engine (use my normal network).lnk"
   CreateShortcut "$SMPROGRAMS\Quit DNet Engine completely.lnk" "$INSTDIR\${MAINBINARYNAME}.exe" "--quit"
+  ; Windows' "Uninstall" opens the project's own window (ADR-0015, T249). A silent uninstall stays the NSIS
+  ; uninstaller, which winget and the installation tests run.
+  ${If} ${FileExists} "$INSTDIR\dnet-uninstall.exe"
+    WriteRegStr SHCTX "${UNINSTKEY}" "UninstallString" '"$INSTDIR\dnet-uninstall.exe"'
+    WriteRegStr SHCTX "${UNINSTKEY}" "QuietUninstallString" '"$INSTDIR\uninstall.exe" /S'
+  ${EndIf}
+  ; A silent or passive install (winget passes /S or /P) closed the tray above without asking: start it again, as the
+  ; signed-in person and not elevated (T247). With /R the template starts it itself; an ordinary install offers it on
+  ; the last page. An update (/UPDATE) starts nothing here: the service that ran it, or the setup window, does (T249).
+  ${If} $UpdateMode <> 1
+    ${If} $PassiveMode = 1
+    ${OrIf} ${Silent}
+      ClearErrors
+      ${GetOptions} $CMDLINE "/R" $0
+      ${If} ${Errors}
+        nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" "--background"
+      ${EndIf}
+      ClearErrors
+    ${EndIf}
+  ${EndIf}
 !macroend
 
 !macro NSIS_HOOK_PREUNINSTALL
+  !insertmacro DNET_CLOSE_PROGRAMS
   ; The service first: it restores the network before it is removed, and refuses to be removed if it
   ; cannot, so an uninstall never leaves this computer with a route or name server nobody will undo.
   ${If} ${FileExists} "$INSTDIR\dnetd.exe"
@@ -73,6 +128,7 @@
   Delete "$INSTDIR\amneziawg-go.exe"
   Delete "$INSTDIR\*.dll"
   Delete "$INSTDIR\server-pins.json"
+  Delete "$INSTDIR\dnet-uninstall.exe"
   RMDir /r "$INSTDIR\licences"
   ${If} $UpdateMode <> 1
     DeleteRegValue HKLM "${DNET_RUN_KEY}" "${PRODUCTNAME}"

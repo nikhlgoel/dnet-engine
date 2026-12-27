@@ -39,6 +39,14 @@ async function onServers(options: MockOptions = {}): Promise<MockController> {
   return mock;
 }
 
+/** The longer way to add a friend: from the server's People page (T262). */
+async function toInvite(server: string): Promise<void> {
+  await click(`People on ${server}`);
+  const longer = screen.getByRole('button', { name: 'Add with a request and an invite instead' }) as HTMLButtonElement;
+  await vi.waitFor(() => expect(longer.disabled).toBe(false));
+  await fireEvent.click(longer);
+}
+
 /** The alert of the page itself; the window has a live region of its own that is always present. */
 const pageAlert = (): Promise<HTMLElement> =>
   within(document.querySelector('section.view') as HTMLElement).findByRole('alert');
@@ -59,6 +67,7 @@ describe('joining a friend’s server', () => {
   async function openJoin(options: MockOptions = {}): Promise<void> {
     await onServers(options);
     await click('Join a friend’s server');
+    await click('I have a long invite instead');
     await screen.findByRole('heading', { level: 1, name: 'Join a friend’s server' });
   }
 
@@ -135,7 +144,7 @@ describe('joining a friend’s server', () => {
 describe('adding a friend’s device', () => {
   async function openInvite(options: MockOptions = {}): Promise<void> {
     await onServers(options);
-    await click('Add a friend’s device to endpoint-1');
+    await toInvite('endpoint-1');
     await screen.findByRole('heading', { level: 1, name: 'Add a friend’s device' });
   }
 

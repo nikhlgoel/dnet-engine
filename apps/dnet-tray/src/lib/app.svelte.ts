@@ -7,11 +7,15 @@
  * timer would defeat the reason the web view is destroyed after a grace period at all.
  */
 import type { ActionId, Look } from './describe';
-import { look as describe } from './describe';
+import { look as describe, STALE_AFTER_S } from './describe';
+import { InviteFlow, JoinFlow, WizardFlow } from './flows.svelte';
 import { en } from './messages';
 import type { Bridge, Outcome } from './bridge';
 import { plain } from './sanitize';
-import type { ActivityItem, SignalsView, Snapshot } from './model';
+import type { ActivityItem, AppUpdate, GuardView, SignalsView, Snapshot } from './model';
+
+/** An Activity line with a key of the window's own: sequence numbers start again when the service does (T247). */
+export type ActivityRow = ActivityItem & { key: number };
 
 export type ViewId =
   | 'status'
@@ -24,7 +28,9 @@ export type ViewId =
   | 'firstrun'
   | 'wizard'
   | 'join'
-  | 'invite';
+  | 'invite'
+  | 'joincode'
+  | 'people';
 export type ThemePref = 'system' | 'dark' | 'light';
 
 /** The most Activity lines kept: the service holds the session; this is only what is on screen. */
@@ -36,6 +42,10 @@ const ACKNOWLEDGED_KEY = 'dnet.acceptable-use.v1';
 const SEEN_SIGNAL_KEY = 'dnet.seen-notice.v1';
 /** How often the notices are read while the window is visible, in seconds. */
 const SIGNALS_EVERY_S = 10;
+/** How long an install is believed to be running; after that a silent service is said to be silent (T250). */
+const INSTALLING_FOR_MS = 5 * 60_000;
+/** A gap between two one-second ticks longer than this means the computer slept (T247). */
+const SLEPT_AFTER_MS = 5000;
 /** The version whose "what's new" the person has seen. */
 const SEEN_VERSION_KEY = 'dnet.seen-version.v1';
 
@@ -87,7 +97,28 @@ function loadPrefs(): Prefs {
 
 export class AppState {
   snapshot = $state<Snapshot | null>(null);
-  activity = $state<ActivityItem[]>([]);
+  activity = $state<ActivityRow[]>([]);
+  private rows = 0;
+  /** The program said the service stopped answering, and no reading has arrived since (T247). */
+  private reportedDown = $state(false);
+  /** Since when the window has been listening, so a reading's age is not counted across a time it was hidden. */
+  private listeningSince = $state<number | null>(null);
+  /** The service is being started at the person's request; why that did not work. */
+  starting = $state(false);
+  startError = $state<string | null>(null);
+  /** The kill switch, as last read while nothing is connected (T247); null when not read. */
+  guard = $state<GuardView | null>(null);
+  guardNote = $state<string | null>(null);
+  guardError = $state<string | null>(null);
+  releasing = $state(false);
+  /** The problem report being shown (T247); here so that a change of state on Status does not take it away. */
+  report = $state<string | null>(null);
+  reportBusy = $state(false);
+  reportError = $state<string | null>(null);
+  /** The longer flows keep their place here, not in their pages. */
+  join = $state.raw(JoinFlow.restore());
+  wizard = $state.raw(WizardFlow.restore());
+  invite = $state.raw(InviteFlow.restore());
   view = $state<ViewId>('status');
   /** The server an owner is adding a friend's device to, while the invite page is open (T188). */
   inviteFor = $state<string | null>(null);
@@ -99,6 +130,18 @@ export class AppState {
   notice = $state<string | null>(null);
   /** The window's clock, ticking once a second while it is visible, to age the heartbeat. */
   now = $state(Date.now());
+  /** Where the program stands with its own updates; null when not read, or the service cannot say (T250). */
+  update = $state<AppUpdate | null>(null);
+  /** The service's words when it cannot say where updates stand (an older service). */
+  updateRefusal = $state<string | null>(null);
+  /** Why something asked about updates did not happen. */
+  updateError = $state<string | null>(null);
+  updateBusy = $state(false);
+  private installingSince = $state<number | null>(null);
+  /** An update is being installed now: the connection drops and the service stops for a moment, as expected. */
+  readonly installing: boolean = $derived(
+    this.update?.phase === 'installing' && (this.installingSince === null || this.now - this.installingSince < INSTALLING_FOR_MS),
+  );
   visible = $state(true);
   theme = $state<ThemePref>('system');
   reduceMotion = $state(false);
@@ -124,9 +167,26 @@ export class AppState {
    */
   readonly whatsNew: boolean = $derived(this.version !== null && this.acknowledged && this.seenVersion !== this.version);
 
-  readonly look: Look | null = $derived(this.snapshot ? describe(this.snapshot) : null);
+  /**
+   * The service is not answering: the program said so, or no reading has arrived for too long. Nothing about the
+   * connection is then drawn or claimed (T247).
+   */
+  readonly serviceDown: boolean = $derived(
+    this.reportedDown ||
+      (this.listeningSince !== null && this.now - Math.max(this.snapshot?.receivedAtMs ?? 0, this.listeningSince) > STALE_AFTER_S * 1000),
+  );
+
+  readonly look: Look | null = $derived(this.snapshot && !this.serviceDown ? describe(this.snapshot) : null);
+
+  /** Whether the kill switch is why nothing gets through: it is, it may be, or nothing is claimed (T247). */
+  readonly blocked: 'yes' | 'maybe' | null = $derived.by(() => {
+    if (this.serviceDown || !this.snapshot || this.snapshot.status === 'Connected' || !this.guard) return null;
+    if (this.guard.guardIn === true) return 'yes';
+    return this.guard.guardIn === null && this.guard.killSwitch ? 'maybe' : null;
+  });
 
   private unsubscribe: (() => void) | null = null;
+  private unsubscribeUpdate: (() => void) | null = null;
   private ticker: ReturnType<typeof setInterval> | null = null;
 
   constructor(readonly bridge: Bridge) {
@@ -158,29 +218,159 @@ export class AppState {
         write(SEEN_VERSION_KEY, v);
       }
     });
+    if (this.acknowledged) void this.bridge.acknowledged();
+    this.now = Date.now();
+    this.listeningSince = this.now;
+    // Each subscription is given everything the program still holds, so the list starts again and is not added to.
+    this.activity = [];
     this.unsubscribe = this.bridge.subscribe(
-      (s) => {
-        this.snapshot = s;
-      },
+      (s) => this.take(s),
       (a) => {
-        this.activity = [a, ...this.activity].slice(0, ACTIVITY_LIMIT);
+        this.rows += 1;
+        this.activity = [{ ...a, key: this.rows }, ...this.activity].slice(0, ACTIVITY_LIMIT);
+      },
+      (up) => {
+        this.reportedDown = !up;
+        if (!up) this.tier2Prompt = false;
+      },
+      () => {
+        this.activity = [];
       },
     );
     let seconds = 0;
     this.ticker = setInterval(() => {
+      const before = this.now;
       this.now = Date.now();
+      // The ticker missed beats: the computer slept. Readings are waited for afresh, not judged stale by the sleep.
+      if (this.now - before > SLEPT_AFTER_MS) this.listeningSince = this.now;
       seconds += 1;
-      if (seconds % SIGNALS_EVERY_S === 0) void this.refreshSignals();
+      if (seconds % SIGNALS_EVERY_S !== 0) return;
+      void this.refreshSignals();
+      const status = this.snapshot?.status;
+      if (status === 'Disconnected' || status === 'Failed') void this.refreshGuard();
     }, 1000);
-    this.now = Date.now();
     void this.refreshSignals();
+    this.unsubscribeUpdate = this.bridge.onAppUpdate((u) => this.takeUpdate(u));
+    void this.openUpdate();
   }
 
   stop(): void {
+    this.unsubscribeUpdate?.();
+    this.unsubscribeUpdate = null;
     this.unsubscribe?.();
     this.unsubscribe = null;
     if (this.ticker !== null) clearInterval(this.ticker);
     this.ticker = null;
+    this.listeningSince = null;
+  }
+
+  /** A reading arrived: the service is answering. */
+  private take(s: Snapshot): void {
+    const before = this.snapshot?.status;
+    const wasDown = this.reportedDown;
+    this.snapshot = s;
+    this.reportedDown = false;
+    this.startError = null;
+    if (s.status === 'Connected') this.guard = null;
+    if (s.status === before && !wasDown) return;
+    this.guardNote = null;
+    this.guardError = null;
+    // A connection being brought up keeps what was last read, so a retry does not make the warning come and go.
+    if (s.status === 'Disconnected' || s.status === 'Failed') void this.refreshGuard();
+  }
+
+  // ------------------------------------------------------------------ the app's own updates (T250, ADR-0014)
+
+  private takeUpdate(u: AppUpdate): void {
+    if (u.phase !== 'installing') this.installingSince = null;
+    else if (this.update?.phase !== 'installing') this.installingSince = Date.now();
+    this.update = u;
+    this.updateRefusal = null;
+  }
+
+  /** The window opened: read where updates stand, and look for one only if the person leaves that on. */
+  private async openUpdate(): Promise<void> {
+    const reply = await this.bridge.appUpdate();
+    if (!reply.ok || !reply.update) {
+      // A service that is not answering has not said anything about updates; one that refuses has.
+      if (!reply.ok && reply.code !== 'ServiceBusy') {
+        this.update = null;
+        this.updateRefusal = reply.reason;
+      }
+      return;
+    }
+    this.takeUpdate(reply.update);
+    if (!reply.update.automatic || reply.update.phase === 'installing') return;
+    // A background check: a failure here is the service's to record, not an alarm on this page.
+    const checked = await this.bridge.checkAppUpdate(false);
+    if (checked.ok && checked.update) this.takeUpdate(checked.update);
+  }
+
+  /** The About page's button: look, and download and install at once when there is something newer. */
+  async checkForUpdates(): Promise<void> {
+    this.updateBusy = true;
+    this.updateError = null;
+    const reply = await this.bridge.checkAppUpdate(true);
+    this.updateBusy = false;
+    if (reply.ok && reply.update) this.takeUpdate(reply.update);
+    else if (!reply.ok) this.updateError = reply.reason;
+  }
+
+  /** "Restart to update". */
+  async installUpdate(): Promise<void> {
+    this.updateBusy = true;
+    this.updateError = null;
+    const outcome = await this.bridge.installAppUpdate();
+    this.updateBusy = false;
+    if (!outcome.ok) this.updateError = outcome.reason;
+  }
+
+  async setAutomaticUpdates(enabled: boolean): Promise<void> {
+    const outcome = await this.bridge.setAutomaticUpdates(enabled);
+    this.updateError = outcome.ok ? null : outcome.reason;
+    if (outcome.ok && this.update) this.update = { ...this.update, automatic: enabled };
+  }
+
+  // ------------------------------------------------------------------ the service and the kill switch (T247)
+
+  async startService(): Promise<void> {
+    this.starting = true;
+    this.startError = null;
+    const outcome = await this.bridge.startService();
+    this.starting = false;
+    // Running is what a reading shows, not what the request answers: the page changes when one arrives.
+    if (!outcome.ok) this.startError = outcome.reason;
+  }
+
+  async makeReport(): Promise<void> {
+    this.reportBusy = true;
+    this.reportError = null;
+    const outcome = await this.bridge.problemReport();
+    this.reportBusy = false;
+    if (outcome.ok && outcome.report !== undefined) this.report = outcome.report;
+    else this.reportError = outcome.ok ? en.errors.service : outcome.reason;
+  }
+
+  private async refreshGuard(): Promise<void> {
+    try {
+      this.guard = await this.bridge.guard();
+    } catch {
+      // Not knowing is not claimed either way.
+      this.guard = null;
+    }
+  }
+
+  async releaseGuard(): Promise<void> {
+    this.releasing = true;
+    this.guardError = null;
+    const outcome = await this.bridge.releaseGuard();
+    this.releasing = false;
+    if (!outcome.ok) {
+      this.guardError = outcome.reason;
+      return;
+    }
+    this.guardNote = outcome.effect ?? null;
+    await this.refreshGuard();
   }
 
   /** The window became visible or hidden. Hidden: nothing runs. */
@@ -254,6 +444,7 @@ export class AppState {
   acknowledgeAcceptableUse(shown: string): void {
     this.acknowledged = true;
     write(ACKNOWLEDGED_KEY, JSON.stringify({ at: new Date().toISOString(), text: shown }));
+    void this.bridge.acknowledged();
   }
 
   // ------------------------------------------------------------------ actions
@@ -289,17 +480,27 @@ export class AppState {
    * must still be able to fix the settings that caused the failure.
    */
   get tunnelUp(): boolean {
-    const status = this.snapshot?.status;
+    const status = this.serviceDown ? undefined : this.snapshot?.status;
     return status === 'Connected' || status === 'Probing';
   }
 
   async toggle(): Promise<void> {
-    const on = this.look?.switch.on ?? false;
-    this.notice = null;
-    if (on) {
+    // With no service there is nothing to switch; Status says so and offers to start it.
+    if (this.serviceDown) {
+      this.go('status');
+      return;
+    }
+    if (this.look?.switch.on) {
+      this.notice = null;
       this.refused(await this.bridge.stabilize(false));
       return;
     }
+    await this.turnOn();
+  }
+
+  /** Ask for a connection, whatever the switch shows: what the switch does when off, and what Retry does. */
+  private async turnOn(): Promise<void> {
+    this.notice = null;
     // Nothing is switched on before the acceptable-use acknowledgement (FR-032).
     if (!this.acknowledged) {
       this.go('firstrun');
@@ -310,6 +511,8 @@ export class AppState {
       this.tier2Prompt = true;
       return;
     }
+    // Busy because it is already trying again by itself is what was asked for, not a failure.
+    if (!outcome.ok && outcome.code === 'ServiceBusy' && this.tunnelUp) return;
     this.refused(outcome);
   }
 
@@ -336,7 +539,7 @@ export class AppState {
         this.drawerOpen = true;
         break;
       case 'retry':
-        await this.toggle();
+        await this.turnOn();
         break;
       case 'grant-rights':
         this.notice = en.help.grantRights;

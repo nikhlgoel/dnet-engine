@@ -241,8 +241,19 @@ pub fn rules(reply: &Value) -> Result<Value, String> {
         .get("encrypted_dns")
         .and_then(Value::as_object)
         .ok_or_else(|| "the service did not report the encrypted-name setting".to_owned())?;
+    // Absent from a service that has no ad blocking: the window then shows no switch for it.
+    let ad_blocking = match reply.get("ad_blocking").and_then(Value::as_object) {
+        None => Value::Null,
+        Some(ads) => json!({
+            "block": ads.get("block").and_then(Value::as_bool)
+                .ok_or_else(|| "the ad-blocking setting had no `block`".to_owned())?,
+            "names": ads.get("names").and_then(Value::as_u64).unwrap_or(0),
+            "updatedUnix": ads.get("updated_unix").and_then(Value::as_u64),
+        }),
+    };
     Ok(json!({
         "rules": out,
+        "adBlocking": ad_blocking,
         "encryptedDns": {
             "block": dns.get("block").and_then(Value::as_bool)
                 .ok_or_else(|| "the encrypted-name setting had no `block`".to_owned())?,

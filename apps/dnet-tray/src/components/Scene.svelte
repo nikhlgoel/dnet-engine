@@ -3,6 +3,7 @@
   import type { Chip, Look } from '../lib/describe';
   import { Scene, radiusFor, type Live, type SceneColors, type Slot } from '../lib/scene';
   import { en } from '../lib/messages';
+  import { tip } from '../lib/tip';
   import Icon from './Icon.svelte';
 
   let {
@@ -99,9 +100,13 @@
     });
   });
 
+  /** Room for the network chips beside the figure. The stylesheet puts them away under the same two sizes, and then
+      their beams are not drawn either: a beam from a chip that is not there says nothing. */
+  const roomy = $derived(!(width > 0 && width <= 520) && !(height > 0 && height <= 190));
+
   $effect(() => {
     scene?.setState(look.lamp, look.shape, still);
-    scene?.setNetworks(chips.map((c) => c.role));
+    scene?.setNetworks(roomy ? chips.map((c) => c.role) : []);
     kick();
   });
 
@@ -153,6 +158,7 @@
     aria-checked={look.switch.on}
     aria-busy={look.switch.busy}
     aria-label={en.switch.label}
+    use:tip={look.switch.busy ? en.switch.hintBusy : look.switch.on ? en.switch.hintOn : en.switch.hintOff}
     style:left="{width / 2 - hit}px"
     style:top="{height / 2 - hit}px"
     style:width="{hit * 2}px"
@@ -194,10 +200,20 @@
 </div>
 
 <style>
+  /* The figure takes whatever height the words leave, however little. */
   .scene {
     position: relative;
-    flex: 1;
-    min-height: 200px;
+    flex: 1 1 0;
+    min-height: 0;
+    container: scene / size;
+    user-select: none;
+  }
+
+  /* Too small for the chips beside the figure: they are put away, and the details list the networks too. */
+  @container scene (max-height: 190px) or (max-width: 520px) {
+    .sats {
+      display: none;
+    }
   }
 
   canvas {
@@ -281,7 +297,7 @@
   }
 
   .name {
-    font: 500 14px/1.2 var(--font-display);
+    font: 500 var(--fs-md) / var(--lh-tight) var(--font-display);
     letter-spacing: 0.01em;
   }
 

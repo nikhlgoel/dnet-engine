@@ -2,8 +2,10 @@
   import { onMount } from 'svelte';
   import type { AppState } from '../lib/app.svelte';
   import { en, fill } from '../lib/messages';
-  import { countKinds, filterActivity, isFiltering, kindOf, NO_FILTERS, pageOf, PAGE, type Filters, type KindFilter, type WindowFilter } from '../lib/activity';
-  import type { ActivityItem, ComponentsView } from '../lib/model';
+  import HelpActions from '../components/HelpActions.svelte';
+  import { countKinds, eventTitle, filterActivity, isFiltering, kindOf, NO_FILTERS, pageOf, PAGE, partName, type Filters, type KindFilter, type WindowFilter } from '../lib/activity';
+  import type { ActivityRow } from '../lib/app.svelte';
+  import type { ComponentsView } from '../lib/model';
 
   let { app }: { app: AppState } = $props();
 
@@ -24,7 +26,7 @@
   let filters = $state<Filters>({ ...NO_FILTERS });
   let pages = $state(1);
   let paused = $state(false);
-  let frozen = $state<ActivityItem[]>([]);
+  let frozen = $state<ActivityRow[]>([]);
   let partsOpen = $state(true);
   const source = $derived(paused ? frozen : app.activity);
   const counts = $derived(countKinds(source));
@@ -102,16 +104,17 @@
     <p class="hint">{p.note}</p>
     <ul class="panel parts" id="parts-list" aria-label={p.title}>
       {#each map.parts as part (part.kind + part.id)}
+        {@const name = partName(part, app.snapshot?.paths.paths ?? [])}
         <li class="row part">
           <span class={`dot ${lampOf[part.state]}`} aria-hidden="true"></span>
           <span class="text">
-            <strong class="title">{p.kinds[part.kind]}{' '}<span class="id">{part.id}</span></strong>
+            <strong class="title">{name || p.kinds[part.kind]}</strong>
             <span class="desc">{part.reason}</span>
             <span class="meta num">
-              {fill(p.for, { age: age(part.ageSeconds) })}
-              {#if part.latencyMs !== null} · {fill(p.latency, { ms: part.latencyMs })}{/if}
-              {#if part.lossPermille !== null} · {fill(p.loss, { percent: part.lossPermille / 10 })}{/if}
-              {#if part.restarts !== null && part.restarts > 0} · {fill(p.restarts, { count: part.restarts })}{/if}
+              <span>{fill(p.for, { age: age(part.ageSeconds) })}</span>
+              {#if part.latencyMs !== null}<span>{fill(p.latency, { ms: part.latencyMs })}</span>{/if}
+              {#if part.lossPermille !== null}<span>{fill(p.loss, { percent: part.lossPermille / 10 })}</span>{/if}
+              {#if part.restarts !== null && part.restarts > 0}<span>{fill(p.restarts, { count: part.restarts })}</span>{/if}
             </span>
           </span>
           <span class={`state ${part.state.toLowerCase()}`}>{p.states[part.state]}</span>
@@ -123,7 +126,7 @@
   <div class="cat-row">
     <h2 class="cat">{p.log}</h2>
     <button type="button" class="link" aria-pressed={paused} onclick={togglePause}>
-      {paused ? f.resume : f.pause}{#if paused && fresh > 0}<span class="num"> · {fill(f.paused, { count: fresh })}</span>{/if}
+      {paused ? f.resume : f.pause}{#if paused && fresh > 0}<span class="num">, {fill(f.paused, { count: fresh })}</span>{/if}
     </button>
   </div>
   {#if source.length === 0}
@@ -153,11 +156,15 @@
     {:else}
       <!-- Newest first. Each line says what happened and why (principle 3); a bare "Reconnecting…" is not acceptable. -->
       <ol class="panel log">
-        {#each shown as item (item.seq ?? item.atMs)}
+        {#each shown as item (item.key)}
           <li class="row entry" data-kind={kindOf(item.event)}>
-            <time class="num" datetime={new Date(item.atMs).toISOString()}>{clock(item.atMs)}</time>
+            {#if item.atMs === null}
+              <span class="time num">{t.timeUnknown}</span>
+            {:else}
+              <time class="time num" datetime={new Date(item.atMs).toISOString()}>{clock(item.atMs)}</time>
+            {/if}
             <span class="text">
-              <strong class="title">{item.event}</strong>
+              <strong class="title">{eventTitle(item.event)}</strong>
               <span class="desc">{item.because}</span>
             </span>
           </li>
@@ -174,6 +181,8 @@
       </div>
     {/if}
   {/if}
+
+  <HelpActions {app} quiet />
 </section>
 
 <style>
@@ -249,14 +258,12 @@
     margin-top: var(--s-2);
   }
 
-  .part .id,
   .part .meta {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--s-4);
     color: var(--c-text-3);
     font-size: var(--fs-sm);
-  }
-
-  .part .meta {
-    display: block;
   }
 
   /* The state in words, in its lamp colour; the dot beside it repeats it, and neither is the only sign. */
@@ -285,7 +292,7 @@
     gap: var(--s-4);
   }
 
-  .entry time {
+  .entry .time {
     flex: none;
     min-width: 6.5em;
     color: var(--c-text-3);

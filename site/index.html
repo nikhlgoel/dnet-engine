@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>DNet Engine: keeps a connection up. Not a bypass tool.</title>
-  <meta name="description" content="DNet Engine is a free, open-source Windows client that sends your traffic through a server you run and keeps the connection going when the network changes. It is not a bypass tool.">
+  <meta name="description" content="DNet Engine is a free, open-source Windows client that sends your traffic through a server you run, or a friend's, and keeps the connection going when the network changes. It is not a bypass tool.">
   <meta name="color-scheme" content="dark light">
   <link rel="icon" href="favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="tokens.css">
@@ -16,7 +16,7 @@
   <header class="wrap top">
     <a class="wordmark" href="./">DNet Engine</a>
     <span class="links">
-    <a class="source" href="https://github.com/nikhlgoel/dnet-engine/releases">Download</a>
+    <a class="source" href="#start">Get started</a>
     <a class="source" href="https://github.com/nikhlgoel/dnet-engine">Source on GitHub <span aria-hidden="true">&rarr;</span></a>
     </span>
   </header>
@@ -26,9 +26,10 @@
       <div class="hero-text">
       <p class="kicker">Free and open source</p>
       <h1 id="h-top">Keeps a connection up on networks that keep dropping it.</h1>
-      <p class="sub">A client for Windows that sends your traffic through a server <strong>you</strong> run, over whichever
-        connection method works on the network you are on, and keeps going when that network changes. Made for campus,
-        hostel and caf&eacute; networks. Free and open source.</p>
+      <p class="sub">A client for Windows that sends your traffic through a server <strong>you</strong> run, or a friend&rsquo;s, over
+        whichever connection method works on the network you are on, and keeps going when that network changes. Made for
+        campus, hostel and caf&eacute; networks.</p>
+      <p class="go"><a href="#start">Get started</a></p>
       </div>
 
       <figure class="hero-fig">
@@ -70,8 +71,8 @@
       <dl class="facts">
         <div><dt>Licence</dt><dd>GPL-3.0-or-later</dd></div>
         <div><dt>Platform</dt><dd>Windows 10 (version 1809) or later, 64-bit</dd></div>
-        <div><dt>Server</dt><dd>Yours. None is provided.</dd></div>
-        <div><dt>Status</dt><dd>Early. A first <a href="https://github.com/nikhlgoel/dnet-engine/releases">pre-release</a> is out; it has not had a test across several real networks.</dd></div>
+        <div><dt>Server</dt><dd>Yours, or a friend&rsquo;s. None is provided.</dd></div>
+        <div><dt>Status</dt><dd>Early. A first <a href="https://github.com/nikhlgoel/dnet-engine/releases/tag/v0.2.2">pre-release</a> is out; it has not been tested across a range of real networks.</dd></div>
       </dl>
     </section>
 
@@ -86,12 +87,12 @@
             so when the network changes. Nothing more.</p>
         </div>
         <ol class="reasons">
-          <li><strong>It comes with nothing to connect to.</strong> No server, no accounts, no shared keys. Without a
-            server you run yourself, it does nothing.</li>
+          <li><strong>It comes with nothing to connect to.</strong> No server, no accounts, no shared keys. It works only with a
+            server you run, or one a friend runs and invites you to.</li>
           <li><strong>It does not hide that you use a tunnel.</strong> The network you are on can still see that a tunnel
             exists, how much goes through it, and where it ends.</li>
-          <li><strong>It does not make you anonymous.</strong> Your traffic is encrypted to your own server, which sees
-            what any server sees.</li>
+          <li><strong>It does not make you anonymous.</strong> Your traffic is encrypted to the server, and whoever runs it
+            sees what any server sees.</li>
           <li><strong>It does not promise to get you past a block.</strong> It measures what works on a network and says
             plainly when nothing does.</li>
           <li><strong>The rules of your network still apply.</strong> A tunnel on a school, work or library network may
@@ -100,12 +101,74 @@
       </div>
     </section>
 
+    <section class="wrap start" id="start" aria-labelledby="h-start">
+      <h2 id="h-start">Get started</h2>
+      <p class="hint">For Windows 10 (version 1809) or later, 64-bit. You need administrator rights to install, and one server:
+        your own or a friend&rsquo;s.</p>
+      <ol class="steps">
+        <li>
+          <h3>Download</h3>
+          <p><a class="get" href="https://github.com/nikhlgoel/dnet-engine/releases/download/v0.2.2/DNetEngine-0.2.2-x64-setup.exe">Download DNet Engine 0.2.2 for Windows</a></p>
+          <p>One file. The others on the <a href="https://github.com/nikhlgoel/dnet-engine/releases/tag/v0.2.2">release page</a> are for servers; you do not
+            need them.</p>
+          <p>The window needs Microsoft&rsquo;s WebView2. Windows 11 has it. On a computer without it the installer downloads it, and
+            setup stops if it cannot: then <a href="https://developer.microsoft.com/microsoft-edge/webview2/">install WebView2</a>
+            first.</p>
+        </li>
+        <li>
+          <h3>Check the file</h3>
+          <p>Download <a href="https://github.com/nikhlgoel/dnet-engine/releases/download/v0.2.2/SHA256SUMS.txt">SHA256SUMS.txt</a> into the same folder,
+            open PowerShell and paste:</p>
+          <pre><code>cd $HOME\Downloads
+$file = '.\DNetEngine-0.2.2-x64-setup.exe'
+[bool](Select-String -Path .\SHA256SUMS.txt -Pattern (Get-FileHash $file).Hash -Quiet)</code></pre>
+          <p>It must print <code>True</code>. If it does not, do not run the file. You can also
+            <a href="https://github.com/nikhlgoel/dnet-engine/blob/master/docs/release-signing.md#checking-a-download">check who signed it</a>.</p>
+        </li>
+        <li>
+          <h3>Run it</h3>
+          <p>Windows says <strong>Windows protected your PC</strong> (unknown publisher), because the project signs with its own
+            key. After the check, choose <em>More info</em>, then <em>Run anyway</em>.</p>
+          <p>Some Windows 11 computers have Smart App Control turned on. It can block the installer with no <em>Run anyway</em>,
+            and Windows has no exception for a single program there. The project has not tested this.</p>
+        </li>
+        <li>
+          <h3>Add a server</h3>
+          <p>Open <strong>DNet Engine</strong> from the Start menu and pick one of these.</p>
+          <p><strong>A friend is sharing theirs.</strong> No cloud account needed.</p>
+          <ol class="turns">
+            <li>You: <em>Servers</em>, <em>Join a friend&rsquo;s server</em>, <em>Make my request</em>. Send the text to your friend.
+              Finish step 3 within about 6 hours.</li>
+            <li>Your friend: <em>Servers</em>, <em>Add a friend&rsquo;s device</em>. They paste your request, choose
+              <em>Add my friend</em>, approve, and send you the invite.</li>
+            <li>You: paste the invite, choose <em>Add the server</em>, and approve.</li>
+          </ol>
+          <p>To approve, choose <em>Approve&hellip;</em>, answer Windows, then type <code>yes</code> in the second window. The invite
+            holds the server&rsquo;s access details, so send it to nobody else.</p>
+          <p><strong>Or make your own.</strong> <em>Servers</em>, then <em>Set up a server for me</em>. The window shows each step, for
+            Oracle Cloud&rsquo;s free tier or any Ubuntu or Debian server.</p>
+        </li>
+        <li>
+          <h3>Connect</h3>
+          <p>On the <em>Status</em> page, click the orb. If it cannot connect, the window says why.</p>
+        </li>
+      </ol>
+
+      <h3 class="after" id="update">Updating and removing</h3>
+      <p>DNet Engine does not update itself and does not tell you about new versions. Look at the
+        <a href="https://github.com/nikhlgoel/dnet-engine/releases">releases page</a> now and then.</p>
+      <p><strong>Update:</strong> download the newer installer, check it and run it. Your servers are kept. If it asks about the old
+        version, leave <em>Delete the application data</em> unticked.</p>
+      <p><strong>Remove:</strong> Windows <em>Settings</em>, <em>Apps</em>, <em>DNet Engine</em>, <em>Uninstall</em>. Your network is
+        put back. Saved servers and keys stay on the computer unless you tick <em>Delete the application data</em>.</p>
+    </section>
+
     <section class="wrap path" aria-labelledby="h-path">
       <h2 id="h-path">The path, and who can see what</h2>
       <ol class="hops">
         <li><span class="who">Your computer</span><span class="sees">Runs DNet Engine. Your traffic is encrypted here.</span></li>
         <li class="seen"><span class="tag">Where it can be seen</span><span class="who">The network you are on</span><span class="sees">Sees a tunnel: that it exists, how much goes through it, where it ends. Not what is inside.</span></li>
-        <li><span class="who">Your server</span><span class="sees">Yours. It decrypts your traffic, so it sees what any server sees.</span></li>
+        <li><span class="who">Your server</span><span class="sees">Yours, or a friend&rsquo;s. It decrypts your traffic, so whoever runs it sees what any server sees.</span></li>
         <li><span class="who">The internet</span><span class="sees">Sees your server&rsquo;s address, not your computer&rsquo;s.</span></li>
       </ol>
     </section>
@@ -185,31 +248,33 @@
 
     <section class="wrap status" aria-labelledby="h-status">
       <h2 id="h-status">Where it stands</h2>
-      <p class="hint">Early. The engine runs in a simulated network and a Windows lab; it has not been used on a real network.
-        15 parts, in three groups. Checked 2026-11-10.</p>
+      <p class="hint">Early. It has not been tested across a range of real networks.
+        17 parts, in three groups. Checked 2026-12-25.</p>
       <div class="groups">
         <section class="group" data-group="works" aria-labelledby="g-works">
-          <h3 id="g-works">Works <span class="count">3</span></h3>
-          <p class="gnote">In a simulated network and a Windows lab.</p>
+          <h3 id="g-works">Works <span class="count">5</span></h3>
+          <p class="gnote">In a simulated network, a Windows lab and on the author&rsquo;s own computers and servers.</p>
           <ul>
             <li>Background service: three methods, two supervised transport programs, restores network settings</li>
             <li>Choosing a method by measurement; recovery when one is blocked</li>
             <li>Command-line client</li>
+            <li>A guide that makes your own server, in your own cloud account or on any Ubuntu or Debian server. It asks for no cloud password or key; its setup script has set up real servers</li>
+            <li>Sharing your server with a friend&rsquo;s computer by invite; no private key is sent</li>
           </ul>
         </section>
         <section class="group" data-group="built" aria-labelledby="g-built">
           <h3 id="g-built">Built and tested <span class="count">9</span></h3>
-          <p class="gnote">Not yet met a real network.</p>
+          <p class="gnote">Not yet shown to work across real networks.</p>
           <ul>
             <li>Following the network as it changes (one method; not yet proven on two real networks)</li>
             <li>Destination rules; noticing a sign-in page in the way</li>
             <li>Tray icon and window</li>
-            <li>A guide that makes your own server, in your own cloud account or on any Linux server. It asks for no cloud password or key; the setup script has run only in tests</li>
             <li>The live map of every part, with its state, how long and why: in the service, the command line and the window&rsquo;s Activity page</li>
             <li>Cheap checks while connected: about 1 MB an hour idle, worked out from the code, not yet measured on a wire</li>
             <li>The leak settings of the tunnel, pinned by tests for all three methods</li>
             <li>Installer built and signed with the project&rsquo;s own key; installed and removed on a clean Windows machine and on one real computer (Windows shows an unknown publisher)</li>
             <li>An optional kill switch: firewall rules that keep traffic inside the tunnel, off by default; checked in a lab virtual machine, not yet tried on a real network</li>
+            <li>Notices about signs that another device on the network is trying your computer; seen working in a lab</li>
           </ul>
         </section>
         <section class="group" data-group="not-yet" aria-labelledby="g-not">
@@ -231,7 +296,7 @@
         <h2 id="f-project">The project</h2>
         <ul>
           <li><a href="https://github.com/nikhlgoel/dnet-engine">Source on GitHub</a></li>
-          <li><a href="https://github.com/nikhlgoel/dnet-engine/releases">Download the pre-release</a></li>
+          <li><a href="#start">Download and get started</a></li>
           <li><a href="https://github.com/nikhlgoel/dnet-engine/blob/master/docs/code-signing-policy.md">Code signing policy and privacy</a></li>
           <li><a href="https://github.com/nikhlgoel/dnet-engine#building-and-testing">Build it yourself</a></li>
           <li><a href="https://github.com/nikhlgoel/dnet-engine/issues">Report a problem</a></li>
@@ -258,7 +323,7 @@
       <section aria-labelledby="f-name">
         <h2 id="f-name">The name</h2>
         <p>&ldquo;DNet Engine&rdquo; names the technology; the finished program may be called something else.</p>
-        <p class="fine">This page sets no cookies, loads nothing from other sites and runs no scripts. Checked 2026-11-10.</p>
+        <p class="fine">This page sets no cookies, loads nothing from other sites and runs no scripts. Checked 2026-12-25.</p>
       </section>
     </div>
   </footer>

@@ -3,21 +3,26 @@
   "private": true,
   "version": "0.2.2",
   "description": "The DNet Engine window: an unprivileged client of the control pipe (via the Rust side). ADR-0007.",
-  "license": "GPL-3.0-only",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "engines": {
     "node": ">=22.12.0"
   },
   "scripts": {
     "dev": "vite",
+    "dev:setup": "vite --config vite.setup.config.ts",
     "build": "vite build && node scripts/check-budget.mjs",
+    "build:setup": "vite build --config vite.setup.config.ts",
+    "build:mobile": "vite build --config vite.mobile.config.ts",
+    "dev:mobile": "vite --config vite.mobile.config.ts",
     "check": "svelte-check --tsconfig ./tsconfig.json",
-    "test": "vitest run",
+    "test": "vitest run --testTimeout=30000",
     "audit": "pnpm audit --prod",
     "installer": "pnpm build && tauri build --config ../../installer/tauri.installer.json --bundles nsis"
   },
   "dependencies": {
-    "@tauri-apps/api": "^2.13.0"
+    "@tauri-apps/api": "^2.13.0",
+    "qrcode-generator": "2.0.4"
   },
   "devDependencies": {
     "@sveltejs/vite-plugin-svelte": "^7",

@@ -14,7 +14,11 @@ mod import_harness;
 mod lint_branding;
 #[cfg(test)]
 mod log_hygiene;
+mod notices;
+mod nsis_template;
 mod pins;
+#[cfg(test)]
+mod release_facts;
 mod server_cores;
 mod site_facts;
 mod spdx;
@@ -31,6 +35,14 @@ fn main() -> Result<()> {
         Some("verify-vendor") => verify_vendor::run(&root),
         Some("lint-branding") => lint_branding::run(&root),
         Some("stage-installer") => stage_installer::run(&root),
+        Some("nsis-template") => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            nsis_template::run(&root, &rest)
+        }
+        Some("third-party-notices") => {
+            let rest: Vec<String> = std::env::args().skip(2).collect();
+            notices::run(&root, &rest)
+        }
         Some("check-static-runtime") => {
             let rest: Vec<String> = std::env::args().skip(2).collect();
             static_runtime::run(&rest)
@@ -72,6 +84,10 @@ fn print_help() {
     eprintln!(
         "  stage-installer verify, build and stage what the installer ships in target/payload"
     );
+    eprintln!("  third-party-notices <folder>");
+    eprintln!("                  write the licence texts of everything built in, as the installer ships them");
+    eprintln!("  nsis-template [--check]");
+    eprintln!("                  write, or compare, the installer's NSIS template (Tauri's own plus one change)");
     eprintln!("  check-static-runtime <file>...");
     eprintln!("                  fail if a program needs a C++ runtime library Windows does not ship (T197)");
     eprintln!("  feed-keygen --out <file>");

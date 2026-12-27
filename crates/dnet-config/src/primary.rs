@@ -216,7 +216,19 @@ pub struct DnsRule {
     pub query_type: Vec<&'static str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub invert: bool,
-    /// `route`, `reject` or `predefined` (an answer given at once, with no server asked).
+    /// Names held in a list file the route declares (T252).
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rule_set: Vec<String>,
+    /// `logical` for a rule made of other rules, joined by `mode`; absent for an ordinary one.
+    #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    pub kind: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mode: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rules: Vec<DnsRule>,
+    /// `route`, `reject` or `predefined` (an answer given at once, with no server asked). Empty only inside a logical
+    /// rule.
+    #[serde(skip_serializing_if = "str::is_empty")]
     pub action: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
@@ -276,6 +288,87 @@ pub struct Route {
     /// traffic cannot loop back into the TUN (R4).
     pub auto_detect_interface: bool,
     pub default_domain_resolver: String,
+    /// Lists the DNS rules name (T252). Absent when there are none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rule_set: Vec<RuleSet>,
+}
+
+/// A list of names in a compiled file on this computer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuleSet {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub tag: String,
+    pub format: &'static str,
+    pub path: String,
+}
+
+/// The tag of the downloaded list of names that get no answer (T252).
+pub const BLOCKLIST_TAG: &str = "blocked-names";
+
+/// The source text of a list file, in the core's own format: each name, and everything under it. The core compiles it
+/// to the binary form the configuration names.
+pub fn blocklist_source(names: &[String]) -> String {
+    serde_json::json!({ "version": 3, "rules": [{ "domain_suffix": names }] }).to_string()
+}
+
+impl PrimaryCoreConfig {
+    /// Answer "there is no such record", at once, for every name in the compiled list at `list` (T252). A name the
+    /// person's own rules send through the tunnel is still answered, so a site the list breaks can be allowed there; a
+    /// bypassed name is decided earlier in the chain, so it is allowed too.
+    pub fn block_names(&mut self, list: &str, rules: &[RoutingRule]) {
+        let (mut domain, mut domain_suffix) = (Vec::new(), Vec::new());
+        for rule in by_precedence(rules) {
+            if rule.action() == RuleAction::Tunnel {
+                match rule.matcher() {
+                    RuleMatcher::Domain(d) => domain.push(written(d)),
+                    RuleMatcher::DomainSuffix(d) => domain_suffix.push(written(d)),
+                    _ => {}
+                }
+            }
+        }
+        let listed = DnsRule {
+            rule_set: vec![BLOCKLIST_TAG.to_string()],
+            ..DnsRule::default()
+        };
+        let mut block = if domain.is_empty() && domain_suffix.is_empty() {
+            listed
+        } else {
+            let not_allowed = DnsRule {
+                domain,
+                domain_suffix,
+                invert: true,
+                ..DnsRule::default()
+            };
+            DnsRule {
+                kind: Some("logical"),
+                mode: Some("and"),
+                rules: vec![listed, not_allowed],
+                ..DnsRule::default()
+            }
+        };
+        block.action = "predefined";
+        block.rcode = Some("NOERROR");
+        // Ahead of the rules that answer every name, behind the ones that keep a bypassed name local.
+        let at = self
+            .dns
+            .rules
+            .iter()
+            .position(|r| {
+                matches!(
+                    r.server.as_deref(),
+                    Some(FAKEIP_DNS) | Some(REAL_ADDRESS_DNS)
+                )
+            })
+            .unwrap_or(self.dns.rules.len());
+        self.dns.rules.insert(at, block);
+        self.route.rule_set.push(RuleSet {
+            kind: "local",
+            tag: BLOCKLIST_TAG.to_string(),
+            format: "binary",
+            path: list.to_string(),
+        });
+    }
 }
 
 /// One route rule. Empty match fields are omitted so the output stays minimal and the
@@ -400,6 +493,7 @@ pub fn generate_primary_core_config(
 
     Ok(PrimaryCoreConfig {
         log: Log {
+            // `info`, not quieter: with no session the service waits for the core's "started" line (T200).
             level: "info",
             timestamp: true,
         },
@@ -418,11 +512,22 @@ pub fn generate_primary_core_config(
             final_outbound: PROXY_TAG.to_string(),
             auto_detect_interface: true,
             default_domain_resolver: LOCAL_DNS.to_string(),
+            rule_set: Vec::new(),
         },
         experimental: None,
     })
 }
 
+impl PrimaryCoreConfig {
+    /// Give the tunnel adapter an address none of this machine's networks use (T258).
+    pub fn avoid_networks(&mut self, in_use: &[(std::net::Ipv4Addr, u8)], rules: &[RoutingRule]) {
+        let address = crate::tun_routes::pick_tun_address(in_use);
+        for inbound in &mut self.inbounds {
+            inbound.address = vec![address.to_string()];
+            inbound.route_exclude_address = crate::tun_routes::route_excludes(rules, address);
+        }
+    }
+}
 /// The tunnel inbound every generated configuration has.
 pub(crate) fn tun_inbound(rules: &[RoutingRule]) -> TunInbound {
     TunInbound {

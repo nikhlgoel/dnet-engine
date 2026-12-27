@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-set-ad-blocking"
+description = "Enables the set_ad_blocking command without any pre-configured scope."
+commands.allow = ["set_ad_blocking"]
+
+[[permission]]
+identifier = "deny-set-ad-blocking"
+description = "Denies the set_ad_blocking command without any pre-configured scope."
+commands.deny = ["set_ad_blocking"]

@@ -5,6 +5,7 @@
 //! a network, or the supervised processes.
 //!
 
+pub mod adblock;
 pub mod builtin_rules;
 pub mod catalogue;
 pub mod crash;

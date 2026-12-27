@@ -126,6 +126,19 @@ pub struct SessionBundle {
     pub hy2_login: Option<Secret>,
 }
 
+impl SessionBundle {
+    /// The device's private key as bytes, for the one other thing it proves: who is asking the server's door
+    /// (ADR-0018). `None` when it is not a key.
+    #[must_use]
+    pub fn device_key_bytes(&self) -> Option<zeroize::Zeroizing<[u8; 32]>> {
+        use base64::engine::general_purpose::STANDARD;
+        use base64::Engine as _;
+        let bytes =
+            zeroize::Zeroizing::new(STANDARD.decode(self.device_private_key.expose()).ok()?);
+        Some(zeroize::Zeroizing::new(bytes.as_slice().try_into().ok()?))
+    }
+}
+
 /// A Hysteria 2 login is what the server made for one device: 24 to 64 letters, digits, `-` and `_`.
 #[must_use]
 pub fn is_hy2_login(text: &str) -> bool {

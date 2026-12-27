@@ -491,7 +491,8 @@ async fn the_session_composed_from_the_products_own_generators_carries_a_transfe
         let rules = server["route"]["rules"].as_array_mut().unwrap();
         let at = rules
             .iter()
-            .position(|r| r.get("override_address").is_some())
+            // By its port: the rule for join codes (ADR-0018) redirects too, and comes first.
+            .position(|r| r["override_port"] == json!(origin_port) || r["override_port"] == json!(ORIGIN_PORT))
             .expect("the origin rule");
         rules[at]["override_port"] = json!(origin_port);
         let mut stream_rule = rules[at].clone();

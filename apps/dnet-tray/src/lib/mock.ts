@@ -4,9 +4,10 @@
  * snapshots are built to the same shape and the same consistency rules the real ones obey, and they go through
  * `parseSnapshot` like the real ones, so a mock that drew something the real service cannot say would fail.
  */
-import type { Bridge, Capabilities, NewEndpointInput, Outcome } from './bridge';
+import type { Bridge, Capabilities, NewEndpointInput, Outcome, Member } from './bridge';
 import type {
   ActivityItem,
+  AppUpdate,
   ComponentsView,
   SignalsView,
   EncryptedDnsSetting,
@@ -20,7 +21,7 @@ import type {
   RulesView,
   Snapshot,
 } from './model';
-import { parseComponents, parseGuard, parseSignals, parseSnapshot } from './model';
+import { parseAppUpdate, parseComponents, parseGuard, parseSignals, parseSnapshot } from './model';
 import type { NoticeLevel } from './model';
 import { RELEASES } from './whatsnew';
 
@@ -28,6 +29,9 @@ import { RELEASES } from './whatsnew';
 const DEVICE_NAME = /^(?! )[A-Za-z0-9 ._-]{1,32}(?<! )$/;
 /** A public key as the service prints one: 32 bytes in base64, not all zero. */
 const MOCK_DEVICE_KEY = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
+/** The one code the mock service takes. */
+export const MOCK_JOIN_CODE = '4K7M-QX2T-9PHD-W3RA';
+const memberKey = (c: string): string => `${c.repeat(42)}A=`;
 
 export type MockState = 'off' | 'probe' | 'ok' | 'warn' | 'fail';
 export type MockNetworks = 'one' | 'two' | 'three';
@@ -195,15 +199,37 @@ export interface MockOptions {
    * rest of the window can be developed without approving each server first. */
   holdChanges?: boolean;
   /** The server refuses the owner's key when a friend is added over ssh (T233). */
+  /** The server has no join codes yet, or cannot be reached (T262). */
+  noDoor?: boolean;
   sshFails?: boolean;
+  /** Start with the background service not answering (T247). */
+  serviceDown?: boolean;
+  /** Starting the stopped service does not work. */
+  startFails?: boolean;
+  /** Whether the tray program starts at sign-in. */
+  autostart?: boolean;
+  /** Send the state again this often, as the real program does. Off by default, so tests control time. */
+  heartbeatMs?: number;
+  /** Where the app's own updates stand (T250). Nothing newer, and automatic checks on, by default. */
+  update?: Partial<AppUpdate>;
+  /** The version a check finds; none by default. */
+  newerVersion?: string;
+  /** Pretend the service is too old to update itself. */
+  noAppUpdate?: boolean;
 }
 
 export interface MockController extends Bridge {
   /** Jump to a state, as the design preview's toolbar does. */
   set(scenario: Partial<Scenario>): void;
   readonly scenario: Scenario;
+  /** Change the update state and tell the window, as the program's event does. */
+  setUpdate(next: Partial<AppUpdate>): void;
   /** Push an event into the Activity view. */
   emit(event: string, because: string): void;
+  /** Push lines exactly as given, times and sequence numbers included. */
+  replay(items: ActivityItem[]): void;
+  /** Stop answering, or answer again, as the background service would. */
+  setService(up: boolean): void;
   /** Make the next `stabilize(true)` fail with this reason. */
   failNext(reason: string): void;
   /** Put a change that redirects traffic in the waiting list, as the service does; returns its id. Approving it
@@ -243,6 +269,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       ? { supported: false, killSwitch: false, guardIn: null }
       : { supported: true, killSwitch: options.guard?.killSwitch ?? false, guardIn: options.guard?.guardIn === undefined ? false : options.guard.guardIn };
   let ownRules: RuleView[] = [];
+  let ads = { block: true, names: 431207, updatedUnix: Math.floor(now() / 1000) - 3600 };
   let held: PendingView[] = [];
   let heldCount = 0;
   const heldApply = new Map<string, () => void>();
@@ -253,23 +280,53 @@ export function createMockBridge(options: MockOptions = {}): MockController {
   ];
   const snapshotListeners = new Set<(s: Snapshot) => void>();
   const activityListeners = new Set<(a: ActivityItem) => void>();
+  const serviceListeners = new Set<(up: boolean) => void>();
+  /** What the tray program still holds, replayed to each new subscriber, oldest first. */
+  let history: ActivityItem[] = [];
+  let up = options.serviceDown !== true;
+  let autostart = options.autostart === true;
   let seq = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let failure: string | null = null;
 
   const build = (): Snapshot => parseSnapshot(rawSnapshot(scenario, now()), now());
   const push = (): void => {
+    if (!up) return;
     const s = build();
     for (const l of snapshotListeners) l(s);
   };
-  const emit = (event: string, because: string): void => {
-    const item: ActivityItem = { seq: (seq += 1), event, because, atMs: now() };
-    for (const l of activityListeners) l(item);
+  const replay = (items: ActivityItem[]): void => {
+    history = [...history, ...items].slice(-256);
+    for (const item of items) for (const l of activityListeners) l(item);
+  };
+  const emit = (event: string, because: string): void => replay([{ seq: (seq += 1), event, because, atMs: now() }]);
+  const setService = (next: boolean): void => {
+    up = next;
+    for (const l of serviceListeners) l(up);
+    push();
+  };
+  const NO_ANSWER = 'The background service did not answer.';
+  const version = options.version ?? RELEASES[0]?.version ?? '0.0.0';
+  const TOO_OLD = 'The background service is too old to update itself: it does not know this request.';
+  const updateListeners = new Set<(u: AppUpdate) => void>();
+  let update: AppUpdate = {
+    current: version,
+    latest: null,
+    phase: 'idle',
+    percent: null,
+    message: null,
+    checkedAt: null,
+    automatic: true,
+    ...options.update,
+  };
+  const setUpdate = (next: Partial<AppUpdate>): void => {
+    update = { ...update, ...next };
+    for (const l of updateListeners) l(parseAppUpdate(update));
   };
   const connected = (): boolean => scenario.state === 'ok' || scenario.state === 'warn' || scenario.state === 'probe';
   const refuse = (reason: string, code: 'ServiceBusy' | 'Refused' = 'Refused'): Outcome => ({ ok: false, reason, code });
   const idleOnly = (): Outcome | null =>
-    connected() ? refuse('disconnect before changing endpoints or encrypted-name settings', 'Refused') : null;
+    connected() ? refuse('disconnect before changing servers or encrypted-name settings', 'Refused') : null;
   const hold = (what: string, apply?: () => void): string => {
     heldCount += 1;
     const id = `c${heldCount}`;
@@ -293,6 +350,38 @@ export function createMockBridge(options: MockOptions = {}): MockController {
   const preparedDevices = new Set<string>();
   /** Invites made after an approval and waiting to be asked for once. */
   const readyInvites = new Set<string>();
+  /** The answers of approved changes to a server's people, each handed over once (T262). */
+  const answers = new Map<string, unknown>();
+  /** Who is on each server. A server nobody has touched has this computer, as its owner, and one friend. */
+  const roster = new Map<string, Member[]>();
+  const people = (endpoint: string): Member[] => {
+    const known = roster.get(endpoint);
+    if (known) return known;
+    const fresh: Member[] = [
+      { key: memberKey('C'), name: 'first device', owner: true, canInvite: true, invitedBy: null, me: true },
+      { key: memberKey('E'), name: 'Ravi phone', owner: false, canInvite: false, invitedBy: 'first device', me: false },
+    ];
+    roster.set(endpoint, fresh);
+    return fresh;
+  };
+  const waits = (what: string, change: string): { ok: false; code: 'ApprovalRequired'; reason: string } => ({
+    ok: false,
+    code: 'ApprovalRequired',
+    reason: `${what} waits for approval (change ${change}). Approve it with \`dnetctl approve ${change}\` and answer the Windows prompt; it is dropped after ten minutes`,
+  });
+  /** `apply` now, or hold it and keep its `result` to be asked for, as the service does for a server's people. */
+  const heldOrDone = <T>(what: string, key: string, result: T | (() => T), apply: () => void): T | ReturnType<typeof waits> => {
+    const answer = (): T => (typeof result === 'function' ? (result as () => T)() : result);
+    if (options.holdChanges !== true) {
+      apply();
+      return answer();
+    }
+    const change = hold(what, () => {
+      apply();
+      answers.set(key, answer());
+    });
+    return waits(what, change);
+  };
   const addServer = (label: string, host: string) => (): string => {
     const id = `e${endpoints.length + 2}`;
     endpoints = [...endpoints, { id, label, address: `${host}:44443`, enabled: true, health: 'Unknown' }];
@@ -301,7 +390,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
 
   return {
     capabilities,
-    version: async () => options.version ?? RELEASES[0]?.version ?? '0.0.0',
+    version: async () => version,
     scenario,
 
     set(next) {
@@ -309,21 +398,61 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       push();
     },
     emit,
+    replay,
+    setService,
+    setUpdate,
     failNext(reason) {
       failure = reason;
     },
 
-    subscribe(onSnapshot, onActivity) {
+    subscribe(onSnapshot, onActivity, onService) {
       snapshotListeners.add(onSnapshot);
       activityListeners.add(onActivity);
-      queueMicrotask(() => onSnapshot(build()));
+      if (onService) serviceListeners.add(onService);
+      for (const item of history) onActivity(item);
+      queueMicrotask(() => {
+        if (up) onSnapshot(build());
+        else onService?.(false);
+      });
+      const beat = options.heartbeatMs === undefined ? undefined : setInterval(push, options.heartbeatMs);
       return (): void => {
+        clearInterval(beat);
         snapshotListeners.delete(onSnapshot);
         activityListeners.delete(onActivity);
+        if (onService) serviceListeners.delete(onService);
       };
     },
 
+    async startService() {
+      if (options.startFails === true) return refuse('The service could not be started. Restart your computer and try again.');
+      setService(true);
+      return { ok: true };
+    },
+    async openPage() {
+      return { ok: true };
+    },
+    async problemReport() {
+      const lines = history.map((h) => `${h.event}: ${h.because}`);
+      return {
+        ok: true,
+        report: [`DNet Engine ${version} (preview)`, `Service: ${up ? 'answering' : 'not answering'}`, '', 'Latest log lines:', ...lines].join('\n'),
+      };
+    },
+    async acknowledged() {},
+    async getAutostart() {
+      return autostart;
+    },
+    async setAutostart(enabled) {
+      autostart = enabled;
+      return { ok: true };
+    },
+    async quitCompletely() {
+      setService(false);
+      return { ok: true };
+    },
+
     async stabilize(on, opts) {
+      if (!up) return refuse(NO_ANSWER, 'ServiceBusy');
       clearTimeout(timer);
       if (!on) {
         scenario.state = 'off';
@@ -358,7 +487,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
     async addEndpoint(input: NewEndpointInput) {
       const blocked = idleOnly();
       if (blocked) return blocked;
-      if (endpoints.some((e) => e.label === input.label)) return refuse('an endpoint with that label already exists');
+      if (endpoints.some((e) => e.label === input.label)) return refuse('a server with that name already exists');
       if (input.credentials.trim() === '') return refuse('`credentials` holds no connection method');
       return applyOrHold(`Adding the server "${input.label}" at ${input.host}`, addServer(input.label, input.host));
     },
@@ -387,7 +516,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       if (!input.report.includes('DNET-BOOTSTRAP-REPORT')) {
         return refuse('the result cannot be used: the server printed no bootstrap report');
       }
-      if (endpoints.some((e) => e.label === input.label)) return refuse('an endpoint with that label already exists');
+      if (endpoints.some((e) => e.label === input.label)) return refuse('a server with that name already exists');
       return applyOrHold(`Adding the server "${input.label}" at ${input.host} made by the setup guide`, addServer(input.label, input.host));
     },
     async requestJoin(name) {
@@ -410,14 +539,14 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       if (joining === null) return refuse('this computer has not asked to join a server; start from the first step');
       if (!/DNET-INVITE-1:[A-Za-z0-9_-]+/.test(invite)) return refuse('the invite cannot be used: that is not an invite');
       const name = (label ?? '').trim() === '' ? 'Shared server' : (label ?? '').trim();
-      if (endpoints.some((e) => e.label === name)) return refuse('an endpoint with that label already exists');
+      if (endpoints.some((e) => e.label === name)) return refuse('a server with that name already exists');
       return applyOrHold(`Adding the server "${name}" at 203.0.113.9 from a friend's invite`, () => {
         joining = null;
         return addServer(name, '203.0.113.9')();
       });
     },
     async prepareDevice(endpoint, request) {
-      if (!endpoints.some((e) => e.id === endpoint)) return refuse('there is no endpoint with that id');
+      if (!endpoints.some((e) => e.id === endpoint)) return refuse('there is no server with that id');
       const name = /"name":"([^"]{1,32})"/.exec(request)?.[1];
       if (!request.includes('DNET-DEVICE-REQUEST ') || name === undefined || !DEVICE_NAME.test(name)) {
         return refuse('the request cannot be used: that is not a device request');
@@ -469,10 +598,96 @@ export function createMockBridge(options: MockOptions = {}): MockController {
         reason: `${what} waits for approval (change ${change}). Approve it with \`dnetctl approve ${change}\` and answer the Windows prompt; it is dropped after ten minutes`,
       };
     },
+    async createJoinCode(endpoint, canInvite) {
+      const known = endpoints.find((e) => e.id === endpoint);
+      if (!known) return refuse('there is no server with that id');
+      if (options.noDoor === true) return refuse('the server could not be reached');
+      const mine = people(endpoint);
+      const me = mine.find((p) => p.me);
+      if (canInvite && !me?.owner) return refuse('only the owner of this server can do that');
+      if (!me?.canInvite) return refuse('you have not been given the right to add people to this server');
+      const made = { code: MOCK_JOIN_CODE, validForSeconds: 600, canInvite };
+      const key = `code:${endpoint}:${canInvite}`;
+      if (answers.delete(key)) return { ok: true, made };
+      const what = `Making a join code for the server "${known.label}": whoever types it within ten minutes can use that server`;
+      return heldOrDone(what, key, { ok: true as const, made }, () => undefined);
+    },
+    async joinWithCode(code, name) {
+      const blocked = idleOnly();
+      if (blocked) return blocked;
+      if (!DEVICE_NAME.test(name)) return refuse('`name` must be 1 to 32 letters, digits, spaces, dots, dashes or underscores');
+      const typed = code.toUpperCase().replace(/[\s-]/g, '');
+      if (!/^[0-9A-Z]{16}$/.test(typed)) return refuse('that is not a join code: check it and type it again');
+      const key = `join:${typed}:${name}`;
+      const waiting = answers.get(key);
+      if (waiting !== undefined) {
+        answers.delete(key);
+        return waiting as { ok: true; id: string } | { ok: false; reason: string };
+      }
+      if (typed !== MOCK_JOIN_CODE.replaceAll('-', '')) {
+        const refusal = refuse('the server did not take the code: it may be mistyped, already used, or older than ten minutes');
+        if (options.holdChanges !== true) return refusal;
+        const change = hold('Joining the server at 203.0.113.9 with a join code', () => void answers.set(key, refusal));
+        return waits('Joining the server at 203.0.113.9 with a join code', change);
+      }
+      const add = addServer('Shared server', '203.0.113.9');
+      let id = '';
+      return heldOrDone('Joining the server at 203.0.113.9 with a join code', key, () => ({ ok: true as const, id }), () => {
+        id = add();
+        roster.set(id, [
+          { key: memberKey('C'), name: 'first device', owner: true, canInvite: true, invitedBy: null, me: false },
+          { key: memberKey('I'), name, owner: false, canInvite: false, invitedBy: 'first device', me: true },
+        ]);
+      });
+    },
+    async members(endpoint) {
+      if (!endpoints.some((e) => e.id === endpoint)) return refuse('there is no server with that id');
+      if (options.noDoor === true) return refuse('the server could not be reached');
+      const list = people(endpoint);
+      const me = list.find((p) => p.me);
+      if (!me) return refuse('this device is no longer on the server\u2019s list');
+      const seen = me.owner ? list : list.filter((p) => p.me || (me.canInvite && p.invitedBy === me.name));
+      return { ok: true, list: { me: { ...me }, members: seen.map((p) => ({ ...p })) } };
+    },
+    async removeMember(endpoint, key) {
+      const target = people(endpoint).find((p) => p.key === key);
+      if (!target) return refuse('you have not been given the right to add people to this server');
+      if (answers.delete(`remove:${key}`)) return { ok: true };
+      return heldOrDone(`Taking the device "${target.name}" off the server`, `remove:${key}`, { ok: true as const }, () => {
+        roster.set(endpoint, people(endpoint).filter((p) => p.key !== key));
+      });
+    },
+    async setMemberInvite(endpoint, key, allowed) {
+      const target = people(endpoint).find((p) => p.key === key);
+      if (!target) return refuse('you have not been given the right to add people to this server');
+      const apply = () => {
+        roster.set(endpoint, people(endpoint).map((p) => (p.key === key ? { ...p, canInvite: allowed } : p)));
+      };
+      if (!allowed) {
+        apply();
+        return { ok: true };
+      }
+      if (answers.delete(`allow:${key}`)) return { ok: true };
+      return heldOrDone(`Letting the device "${target.name}" add other people`, `allow:${key}`, { ok: true as const }, apply);
+    },
+    async leaveServer(endpoint) {
+      const blocked = idleOnly();
+      if (blocked) return blocked;
+      if (people(endpoint).find((p) => p.me)?.owner) return refuse('the owner cannot be removed');
+      endpoints = endpoints.filter((e) => e.id !== endpoint);
+      return { ok: true };
+    },
+    async turnOnJoinCodes(_endpoint, user, key) {
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]{0,31}$/.test(user)) return refuse('that is not a user name');
+      if (options.sshFails === true) return refuse('the server did not accept that key for the user "' + user + '"');
+      if (!/^[A-Za-z]:\\|^\//.test(key)) return refuse('give the full path of the key file');
+      options.noDoor = false;
+      return { ok: true };
+    },
     async removeEndpoint(id) {
       const blocked = idleOnly();
       if (blocked) return blocked;
-      if (!endpoints.some((e) => e.id === id)) return refuse('there is no endpoint with that id');
+      if (!endpoints.some((e) => e.id === id)) return refuse('there is no server with that id');
       endpoints = endpoints.filter((e) => e.id !== id);
       return { ok: true };
     },
@@ -480,7 +695,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
       const blocked = idleOnly();
       if (blocked) return blocked;
       const target = endpoints.find((e) => e.id === id);
-      if (!target) return refuse('there is no endpoint with that id');
+      if (!target) return refuse('there is no server with that id');
       const apply = () => {
         endpoints = endpoints.map((e) => (e.id === id ? { ...e, enabled } : e));
         return id;
@@ -540,8 +755,9 @@ export function createMockBridge(options: MockOptions = {}): MockController {
             : scenario.state === 'probe'
               ? [part('Session', 'session', 'Starting', 'Testing each connection method.', 2)]
               : [
-                  part('NetworkPath', 'wi-fi', scenario.state === 'warn' ? 'Degraded' : 'Ok', scenario.state === 'warn' ? 'Lossy: 8% of probes were lost.' : 'Answering.', 95),
-                  part('NetworkPath', 'ethernet', 'Ok', 'Answering.', 95),
+                  // The service names a network part by the system's interface number.
+                  part('NetworkPath', `interface-${WIFI.id}`, scenario.state === 'warn' ? 'Degraded' : 'Ok', scenario.state === 'warn' ? 'Wi-Fi: carrying the connection, but lossy or slow' : 'Wi-Fi: carrying the connection', 95),
+                  part('NetworkPath', `interface-${CABLE.id}`, 'Ok', 'Ethernet: available, not carrying', 95),
                   part('Session', 'session', 'Ok', 'Carrying traffic.', 94),
                 ];
       const overall = scenario.state === 'ok' ? 'Ok' : scenario.state === 'warn' ? 'Degraded' : scenario.state === 'fail' ? 'Failed' : scenario.state === 'probe' ? 'Starting' : 'Off';
@@ -563,7 +779,11 @@ export function createMockBridge(options: MockOptions = {}): MockController {
     },
 
     async rules(): Promise<RulesView> {
-      return { rules: [...BUILTIN_RULES, ...ownRules].map((r) => ({ ...r })), encryptedDns: { ...dns } };
+      return { rules: [...BUILTIN_RULES, ...ownRules].map((r) => ({ ...r })), encryptedDns: { ...dns }, adBlocking: { ...ads } };
+    },
+    async setAdBlocking(block) {
+      ads = { ...ads, block, names: block ? 431207 : 0 };
+      return { ok: true };
     },
     async addRule(rule) {
       const blocked = idleOnly();
@@ -639,6 +859,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
     },
 
     async guard() {
+      if (!up) throw NO_ANSWER;
       return parseGuard({ ...guardState });
     },
     async setKillSwitch(enabled) {
@@ -665,6 +886,39 @@ export function createMockBridge(options: MockOptions = {}): MockController {
 
     async openLoginPage() {
       return { ok: true };
+    },
+
+    async appUpdate() {
+      if (!up) return refuse(NO_ANSWER, 'ServiceBusy');
+      if (options.noAppUpdate === true) return refuse(TOO_OLD);
+      return { ok: true, update: parseAppUpdate(update) };
+    },
+    async checkAppUpdate(install) {
+      if (!up) return refuse(NO_ANSWER, 'ServiceBusy');
+      if (options.noAppUpdate === true) return refuse(TOO_OLD);
+      // A version already downloaded is what a check finds again.
+      const found = options.newerVersion ?? (update.phase === 'ready' ? update.latest : null);
+      const checkedAt = Math.floor(now() / 1000);
+      setUpdate(
+        found === null || found === undefined
+          ? { phase: 'current', latest: version, percent: null, message: null, checkedAt }
+          : { phase: install ? 'installing' : 'ready', latest: found, percent: null, message: null, checkedAt },
+      );
+      return { ok: true, update: parseAppUpdate(update) };
+    },
+    async installAppUpdate() {
+      if (update.phase !== 'ready') return refuse('there is no downloaded update to install');
+      setUpdate({ phase: 'installing' });
+      return { ok: true };
+    },
+    async setAutomaticUpdates(enabled) {
+      if (options.noAppUpdate === true) return refuse(TOO_OLD);
+      setUpdate({ automatic: enabled });
+      return { ok: true };
+    },
+    onAppUpdate(listener) {
+      updateListeners.add(listener);
+      return () => void updateListeners.delete(listener);
     },
   } satisfies MockController;
 }

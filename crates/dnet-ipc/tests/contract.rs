@@ -125,6 +125,7 @@ fn ipc01_request_classes_match_the_contract_table() {
             profile: dnet_core::ids::ProfileId::new("hy2-default"),
         },
         SetEncryptedDnsHandling { block: true },
+        SetAdBlocking { block: true },
         SetKillSwitch { enabled: true },
         ReleaseGuard,
         Shutdown,

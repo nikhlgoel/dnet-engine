@@ -235,7 +235,7 @@ describe('bringing the result back', () => {
     await click('Check and add the server');
     await screen.findByRole('heading', { level: 2, name: 'Turn it on' });
     expect((await mock.endpoints()).map((e) => e.label)).toContain('Frankfurt');
-    await click('Go to Status');
+    await click('Go to Home');
     await screen.findByRole('switch');
   });
 

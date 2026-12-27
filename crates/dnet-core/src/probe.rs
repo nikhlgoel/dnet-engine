@@ -16,7 +16,7 @@
 use std::time::Duration;
 
 use crate::ids::ProfileId;
-use crate::profile::ConnectionProfile;
+use crate::profile::{Carrier, ConnectionProfile};
 use crate::tier::FailoverTier;
 
 /// Least data a probe must move before its rate means anything.
@@ -31,6 +31,13 @@ pub const TIER_GRACE: Duration = Duration::from_secs(3);
 pub const SPEED_GRACE: Duration = Duration::from_millis(1500);
 /// A profile that has not reported usable traffic by now has failed (SC-003: 15 s when the
 /// first profile tried works).
+/// How many times faster a method over TCP must be than one over UDP to be chosen instead (T253).
+///
+/// The race measures a short download, and calls, screen sharing and games do not feel like one. Over TCP every lost
+/// packet holds back everything behind it until it is sent again: measured in the lab at 1% loss, voice over the TCP
+/// method arrived up to a second late one time in seven, and over the UDP method never. The two download at much the
+/// same speed, so on speed alone the worse one for a call could win by a hair.
+pub const TCP_MUST_BE_FASTER_BY: u64 = 3;
 pub const PROBE_DEADLINE: Duration = Duration::from_secs(15);
 
 /// What the prober observed for one profile.
@@ -113,6 +120,7 @@ enum State {
 struct Entry {
     id: ProfileId,
     tier: FailoverTier,
+    carrier: Carrier,
     state: State,
 }
 
@@ -130,6 +138,7 @@ impl ProbeRace {
                 .map(|p| Entry {
                     id: p.id().clone(),
                     tier: p.tier(),
+                    carrier: p.carrier(),
                     state: State::Pending,
                 })
                 .collect(),
@@ -221,9 +230,14 @@ impl ProbeRace {
         if any_pending && !timed_out && now < first_at.saturating_add(SPEED_GRACE) {
             return RaceDecision::Pending;
         }
-        // Fastest rate; equal rates go to the earlier report.
-        let Some((entry, bits_per_sec, at)) =
-            usable_in_tier().max_by(|a, b| a.1.cmp(&b.1).then(b.2.cmp(&a.2)))
+        // Fastest rate, with a method over TCP counted at a fraction of its rate ([`TCP_MUST_BE_FASTER_BY`]);
+        // equal rates go to the earlier report.
+        let worth = |entry: &Entry, bits_per_sec: u64| match entry.carrier {
+            Carrier::Udp => bits_per_sec,
+            Carrier::Tcp => bits_per_sec / TCP_MUST_BE_FASTER_BY,
+        };
+        let Some((entry, bits_per_sec, at)) = usable_in_tier()
+            .max_by(|a, b| worth(a.0, a.1).cmp(&worth(b.0, b.1)).then(b.2.cmp(&a.2)))
         else {
             return RaceDecision::NoneUsable;
         };
@@ -424,6 +438,45 @@ mod tests {
             RaceDecision::Selected { ref profile, bits_per_sec, .. }
                 if *profile == id("hy2") && bits_per_sec == 6_400_000
         ));
+    }
+
+    fn carried(mbit: u64) -> ProfileProbe {
+        ProfileProbe::Transferred {
+            bytes: mbit * 125_000,
+            elapsed: SEC,
+        }
+    }
+
+    /// Which of the two wins when the UDP method carries `udp` Mbit/s and the TCP one `tcp`.
+    fn udp_or_tcp(udp: u64, tcp: u64) -> String {
+        let profiles = [
+            t2("reality", ProfileKind::VlessReality),
+            t2("hy2", ProfileKind::Hysteria2),
+        ];
+        let mut race = ProbeRace::start(&profiles);
+        race.record(&id("reality"), carried(tcp), SEC);
+        race.record(&id("hy2"), carried(udp), SEC);
+        match race.decide(secs(5)) {
+            RaceDecision::Selected {
+                profile,
+                bits_per_sec,
+                ..
+            } => {
+                // The rate reported is the one measured, not the one it was weighed at.
+                let measured = if profile == id("hy2") { udp } else { tcp };
+                assert_eq!(bits_per_sec, measured * 1_000_000);
+                profile.as_str().to_owned()
+            }
+            other => format!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_tcp_method_has_to_be_far_faster_to_be_chosen_over_a_udp_one() {
+        assert_eq!(udp_or_tcp(80, 90), "hy2");
+        assert_eq!(udp_or_tcp(30, 90), "hy2");
+        assert_eq!(udp_or_tcp(29, 90), "reality");
+        assert_eq!(udp_or_tcp(1, 90), "reality");
     }
 
     /// A profile that has not answered by the end of the window does not hold the race up further.

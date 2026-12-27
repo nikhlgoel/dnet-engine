@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The icon, at the size and place the page's opening begins with (Intro.svelte). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="288dp"
+    android:height="288dp"
+    android:viewportWidth="838"
+    android:viewportHeight="838">
+    <group android:translateX="163" android:translateY="163">
+        <path android:name="bar" android:pathData="M75,417 H437" android:strokeColor="@color/mark_bar" android:strokeWidth="18" android:strokeLineCap="round" />
+        <path android:name="threshold" android:pathData="M183,417 H329" android:strokeColor="@color/mark_door" android:strokeWidth="18" android:strokeLineCap="round" />
+        <path android:name="outer" android:pathData="M92,404 V248 A164,164 0 0 1 420,248 V404" android:strokeColor="@color/mark_arch" android:strokeWidth="30" android:strokeLineCap="round" />
+        <path android:name="inner" android:pathData="M140,404 V274 A116,116 0 0 1 372,274 V404" android:strokeColor="@color/mark_inner" android:strokeWidth="26" android:strokeLineCap="round" />
+        <path android:name="core" android:pathData="M188,404 V300 A68,68 0 0 1 324,300 V404 Z" android:fillColor="@color/mark_door" />
+        <path android:name="far" android:pathData="M239,342 a17,17 0 1 0 34,0 a17,17 0 1 0 -34,0" android:fillColor="@color/surface" />
+    </group>
+</vector>

@@ -124,6 +124,11 @@ pub enum Request {
     SetEncryptedDnsHandling {
         block: bool,
     },
+    /// Block ads, trackers and known phishing or malware names (`block: true`, the default), or not (T252). Takes
+    /// effect while connected. `ListRules` says how many names are blocked and when the lists were last downloaded.
+    SetAdBlocking {
+        block: bool,
+    },
     /// The person's choice about the kill switch (T161, ADR-0006 §5a): `enabled: true` makes the service keep
     /// a firewall guard in while a connection is up, so a crash or a stopped service leaves no way out around
     /// the tunnel; `false` (the default) leaves the guard out. The reply says what it did and whether a guard is
@@ -164,6 +169,22 @@ pub enum Request {
     /// is only ever the result of this explicit request. Takes no field: what to fetch and from where
     /// are compiled in. The reply says the check began; its result arrives as an event.
     FetchFeed,
+    /// The state of the program's own update (T248, ADR-0014). Read-only: it names versions, never an address.
+    AppUpdateStatus,
+    /// Look for a newer release of the program and download it (T248). `install` means "install it as soon as
+    /// it is verified", which only a person asks for (the About page). `automatic` marks a check nobody pressed a
+    /// button for: the service may skip it (turned off, or one was made within the hour), and it can never ask
+    /// to install.
+    AppUpdateCheck {
+        install: bool,
+        automatic: bool,
+    },
+    /// Install the downloaded release now (T248). It drops the connection, so it is a click.
+    AppUpdateInstall,
+    /// Whether the service's own automatic checks happen (T248). On unless the person turns it off.
+    AppUpdateSetAutomatic {
+        enabled: bool,
+    },
     /// Begin setting up the person's own server (T150): the service makes the keys that stay on this
     /// computer and answers with the script to run on the server and the ports to open. `arch` is the
     /// kind of processor the server has.
@@ -203,6 +224,40 @@ pub enum Request {
         request: String,
         report: String,
     },
+    /// T262: a code that lets one device on to this server, for ten minutes (ADR-0018).
+    CreateJoinCode {
+        endpoint: EndpointId,
+        can_invite: bool,
+        /// Random, made by whoever asks and never listed: an approved code is handed only to a request that
+        /// carries it, so another program cannot collect it by asking for the same thing.
+        claim: String,
+    },
+    /// T262: join a server with the code its owner read out.
+    JoinWithCode {
+        code: String,
+        name: String,
+    },
+    /// T262: who is on the server, as far as this device may see.
+    ListMembers {
+        endpoint: EndpointId,
+    },
+    /// T262: take a device off the server.
+    RemoveMember {
+        endpoint: EndpointId,
+        key: String,
+    },
+    /// T262: give or take the right to add people.
+    SetMemberInvite {
+        endpoint: EndpointId,
+        key: String,
+        allowed: bool,
+    },
+    /// T262: take this device off the server, and the server off this computer.
+    LeaveServer {
+        endpoint: EndpointId,
+    },
+    /// T262: the script that turns join codes on for a server set up before them.
+    DoorScript,
     StartProvisioning,
     CancelProvisioning,
     /// Apply a held change (T160). Only an elevated client in the console session may ask; the change
@@ -340,6 +395,13 @@ fn check_pasted(field: &str, text: &str, max: usize) -> Result<(), IpcError> {
 }
 
 /// The rules for the name a friend's device gives itself.
+fn check_member_key(key: &str) -> Result<&str, IpcError> {
+    if !crate::members::is_member_key(key) {
+        return Err(invalid("`key` is not a device's key".to_string()));
+    }
+    Ok(key)
+}
+
 fn check_device_name(name: &str) -> Result<&str, IpcError> {
     if !dnet_config::invite::valid_name(name) {
         return Err(invalid(format!(
@@ -397,9 +459,8 @@ impl Request {
         use Request::*;
         match self {
             GetVersion | GetState | GetSession | GetPaths | GetStats | GetComponents | GetGuard
-            | ListEndpoints | ListProfiles | ListRules | GetDiagnostics | ListPending => {
-                RequestClass::ReadOnly
-            }
+            | ListEndpoints | ListProfiles | ListRules | GetDiagnostics | ListPending
+            | AppUpdateStatus | DoorScript => RequestClass::ReadOnly,
             Subscribe => RequestClass::Stream,
             Connect { .. }
             | Disconnect
@@ -412,6 +473,7 @@ impl Request {
             | EnableBrutal { .. }
             | DisableBrutal { .. }
             | SetEncryptedDnsHandling { .. }
+            | SetAdBlocking { .. }
             | SetKillSwitch { .. }
             | ReleaseGuard
             | Shutdown
@@ -420,12 +482,21 @@ impl Request {
             | GetSignals
             | ImportFeed(_)
             | FetchFeed
+            | AppUpdateCheck { .. }
+            | AppUpdateInstall
+            | AppUpdateSetAutomatic { .. }
             | PrepareServer { .. }
             | FinishServer { .. }
             | RequestJoin { .. }
             | AcceptInvite { .. }
             | PrepareDevice { .. }
             | FinishDevice { .. }
+            | CreateJoinCode { .. }
+            | JoinWithCode { .. }
+            | ListMembers { .. }
+            | RemoveMember { .. }
+            | SetMemberInvite { .. }
+            | LeaveServer { .. }
             | StartProvisioning
             | CancelProvisioning
             | RejectChange { .. } => RequestClass::Mutating,
@@ -1262,6 +1333,12 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
                 block: field_bool(&value, "block")?,
             }
         }
+        "SetAdBlocking" => {
+            only_fields(&value, &["request", "block"])?;
+            Request::SetAdBlocking {
+                block: field_bool(&value, "block")?,
+            }
+        }
         "SetKillSwitch" => {
             only_fields(&value, &["request", "enabled"])?;
             Request::SetKillSwitch {
@@ -1302,6 +1379,30 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
         "FetchFeed" => {
             only_fields(&value, &["request"])?;
             Request::FetchFeed
+        }
+        "AppUpdateStatus" => {
+            only_fields(&value, &["request"])?;
+            Request::AppUpdateStatus
+        }
+        "AppUpdateCheck" => {
+            only_fields(&value, &["request", "install", "automatic"])?;
+            let install = optional_flag(&value, "install")?;
+            let automatic = optional_flag(&value, "automatic")?;
+            // Installing drops the connection, so it is never something a timer asks for.
+            if install && automatic {
+                return Err(invalid("an automatic check cannot ask to install"));
+            }
+            Request::AppUpdateCheck { install, automatic }
+        }
+        "AppUpdateInstall" => {
+            only_fields(&value, &["request"])?;
+            Request::AppUpdateInstall
+        }
+        "AppUpdateSetAutomatic" => {
+            only_fields(&value, &["request", "enabled"])?;
+            Request::AppUpdateSetAutomatic {
+                enabled: field_bool(&value, "enabled")?,
+            }
         }
         "PrepareServer" => {
             only_fields(&value, &["request", "arch"])?;
@@ -1362,6 +1463,57 @@ pub fn decode_request(wire: &str) -> Result<Request, IpcError> {
                 report: field_str(&value, "report")?.to_owned(),
             }
         }
+        "CreateJoinCode" => {
+            only_fields(&value, &["request", "endpoint", "can_invite", "claim"])?;
+            let claim = field_str(&value, "claim")?;
+            if !crate::members::is_claim(claim) {
+                return Err(invalid(
+                    "`claim` must be 32 hexadecimal characters".to_string(),
+                ));
+            }
+            Request::CreateJoinCode {
+                endpoint: parse_endpoint_id(field_str(&value, "endpoint")?)?,
+                can_invite: field_bool(&value, "can_invite")?,
+                claim: claim.to_owned(),
+            }
+        }
+        "JoinWithCode" => {
+            only_fields(&value, &["request", "code", "name"])?;
+            let code = field_str(&value, "code")?;
+            check_pasted("code", code, crate::members::MAX_TYPED_CODE_CHARS)?;
+            Request::JoinWithCode {
+                code: code.to_owned(),
+                name: check_device_name(field_str(&value, "name")?)?.to_owned(),
+            }
+        }
+        "ListMembers" => {
+            only_fields(&value, &["request", "endpoint"])?;
+            Request::ListMembers {
+                endpoint: parse_endpoint_id(field_str(&value, "endpoint")?)?,
+            }
+        }
+        "RemoveMember" => {
+            only_fields(&value, &["request", "endpoint", "key"])?;
+            Request::RemoveMember {
+                endpoint: parse_endpoint_id(field_str(&value, "endpoint")?)?,
+                key: check_member_key(field_str(&value, "key")?)?.to_owned(),
+            }
+        }
+        "SetMemberInvite" => {
+            only_fields(&value, &["request", "endpoint", "key", "allowed"])?;
+            Request::SetMemberInvite {
+                endpoint: parse_endpoint_id(field_str(&value, "endpoint")?)?,
+                key: check_member_key(field_str(&value, "key")?)?.to_owned(),
+                allowed: field_bool(&value, "allowed")?,
+            }
+        }
+        "LeaveServer" => {
+            only_fields(&value, &["request", "endpoint"])?;
+            Request::LeaveServer {
+                endpoint: parse_endpoint_id(field_str(&value, "endpoint")?)?,
+            }
+        }
+        "DoorScript" => Request::DoorScript,
         "StartProvisioning" => Request::StartProvisioning,
         "CancelProvisioning" => Request::CancelProvisioning,
         "ApproveChange" => {
@@ -1410,6 +1562,7 @@ pub fn encode_request(request: &Request) -> String {
         Request::EnableBrutal { .. } => "EnableBrutal",
         Request::DisableBrutal { .. } => "DisableBrutal",
         Request::SetEncryptedDnsHandling { .. } => "SetEncryptedDnsHandling",
+        Request::SetAdBlocking { .. } => "SetAdBlocking",
         Request::SetKillSwitch { .. } => "SetKillSwitch",
         Request::ReleaseGuard => "ReleaseGuard",
         Request::Shutdown => "Shutdown",
@@ -1417,12 +1570,23 @@ pub fn encode_request(request: &Request) -> String {
         Request::GetLog { .. } => "GetLog",
         Request::ImportFeed(_) => "ImportFeed",
         Request::FetchFeed => "FetchFeed",
+        Request::AppUpdateStatus => "AppUpdateStatus",
+        Request::AppUpdateCheck { .. } => "AppUpdateCheck",
+        Request::AppUpdateInstall => "AppUpdateInstall",
+        Request::AppUpdateSetAutomatic { .. } => "AppUpdateSetAutomatic",
         Request::PrepareServer { .. } => "PrepareServer",
         Request::FinishServer { .. } => "FinishServer",
         Request::RequestJoin { .. } => "RequestJoin",
         Request::AcceptInvite { .. } => "AcceptInvite",
         Request::PrepareDevice { .. } => "PrepareDevice",
         Request::FinishDevice { .. } => "FinishDevice",
+        Request::CreateJoinCode { .. } => "CreateJoinCode",
+        Request::JoinWithCode { .. } => "JoinWithCode",
+        Request::ListMembers { .. } => "ListMembers",
+        Request::RemoveMember { .. } => "RemoveMember",
+        Request::SetMemberInvite { .. } => "SetMemberInvite",
+        Request::LeaveServer { .. } => "LeaveServer",
+        Request::DoorScript => "DoorScript",
         Request::StartProvisioning => "StartProvisioning",
         Request::CancelProvisioning => "CancelProvisioning",
         Request::ApproveChange { .. } => "ApproveChange",
@@ -1472,11 +1636,15 @@ pub fn encode_request(request: &Request) -> String {
             object.insert("endpoint".into(), Value::String(endpoint.to_string()));
             object.insert("enabled".into(), Value::Bool(*enabled));
         }
-        Request::SetEncryptedDnsHandling { block } => {
+        Request::SetEncryptedDnsHandling { block } | Request::SetAdBlocking { block } => {
             object.insert("block".into(), Value::Bool(*block));
         }
-        Request::SetKillSwitch { enabled } => {
+        Request::SetKillSwitch { enabled } | Request::AppUpdateSetAutomatic { enabled } => {
             object.insert("enabled".into(), Value::Bool(*enabled));
+        }
+        Request::AppUpdateCheck { install, automatic } => {
+            object.insert("install".into(), Value::Bool(*install));
+            object.insert("automatic".into(), Value::Bool(*automatic));
         }
         Request::WatchApp { pid } => {
             object.insert("pid".into(), Value::from(*pid));
@@ -1495,6 +1663,35 @@ pub fn encode_request(request: &Request) -> String {
             object.insert("label".into(), Value::String(label.clone()));
             object.insert("host".into(), Value::String(host.clone()));
             object.insert("report".into(), Value::String(report.clone()));
+        }
+        Request::CreateJoinCode {
+            endpoint,
+            can_invite,
+            claim,
+        } => {
+            object.insert("endpoint".into(), Value::String(endpoint.to_string()));
+            object.insert("can_invite".into(), Value::Bool(*can_invite));
+            object.insert("claim".into(), Value::String(claim.clone()));
+        }
+        Request::JoinWithCode { code, name } => {
+            object.insert("code".into(), Value::String(code.clone()));
+            object.insert("name".into(), Value::String(name.clone()));
+        }
+        Request::ListMembers { endpoint } | Request::LeaveServer { endpoint } => {
+            object.insert("endpoint".into(), Value::String(endpoint.to_string()));
+        }
+        Request::RemoveMember { endpoint, key } => {
+            object.insert("endpoint".into(), Value::String(endpoint.to_string()));
+            object.insert("key".into(), Value::String(key.clone()));
+        }
+        Request::SetMemberInvite {
+            endpoint,
+            key,
+            allowed,
+        } => {
+            object.insert("endpoint".into(), Value::String(endpoint.to_string()));
+            object.insert("key".into(), Value::String(key.clone()));
+            object.insert("allowed".into(), Value::Bool(*allowed));
         }
         Request::RequestJoin { name } => {
             object.insert("name".into(), Value::String(name.clone()));

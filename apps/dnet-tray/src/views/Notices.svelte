@@ -88,8 +88,8 @@
               {#if newOnArrival.has(s.id)}<span class="fresh">{fill(t.unseen, { count: 1 })}</span>{/if}
             </strong>
             <span class="meta num">
-              {t.levels[s.level]} · {t.kinds[s.kind]} · {clock(s.lastAtUnixMs)}
-              {#if s.count > 1} · {fill(t.seenTimes, { count: s.count })}{/if}
+              <span>{t.levels[s.level]}</span><span>{t.kinds[s.kind]}</span><span>{clock(s.lastAtUnixMs)}</span>
+              {#if s.count > 1}<span>{fill(t.seenTimes, { count: s.count })}</span>{/if}
             </span>
             <details>
               <summary>{t.details}</summary>
@@ -131,7 +131,9 @@
   }
 
   .meta {
-    display: block;
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--s-4);
     color: var(--c-text-3);
     font-size: var(--fs-sm);
   }

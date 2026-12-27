@@ -74,6 +74,7 @@ a:hover {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: var(--s-4);
   padding-block: var(--s-5) 0;
 }
@@ -86,6 +87,7 @@ a:hover {
   font-size: var(--fs-xl);
   font-weight: 600;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .wordmark::before {
@@ -100,6 +102,7 @@ a:hover {
   color: var(--c-text-2);
   font-size: var(--fs-md);
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .links {
@@ -779,6 +782,114 @@ td:last-child {
   .paths .labels .warn-a {
     opacity: 1;
   }
+}
+
+/* ---- getting started: one column, read top to bottom. The download is the one strong thing. ----- */
+.go {
+  margin: var(--s-5) 0 0;
+  font-size: var(--fs-xl);
+  font-weight: 600;
+}
+
+.go a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+}
+
+.start {
+  padding-block: calc(var(--s-7) * 1.5) 0;
+}
+
+.start p {
+  max-width: 64ch;
+  margin: 0 0 var(--s-3);
+}
+
+.steps {
+  margin: var(--s-5) 0 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.steps > li {
+  counter-increment: step;
+  position: relative;
+  min-width: 0;
+  padding: var(--s-5) 0 var(--s-3) var(--s-7);
+  border-block-start: 1px solid var(--c-line-strong);
+}
+
+.steps > li:last-child {
+  border-block-end: 1px solid var(--c-line-strong);
+}
+
+.steps > li::before {
+  content: counter(step);
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block-start: var(--s-5);
+  font-family: var(--font-num);
+  font-size: var(--fs-2xl);
+  line-height: 1;
+  color: var(--c-text-2);
+}
+
+.steps h3 {
+  margin: 0 0 var(--s-3);
+  font-size: var(--fs-xl);
+  line-height: var(--lh-tight);
+}
+
+.turns {
+  margin: 0 0 var(--s-3);
+  padding-inline-start: 1.4em;
+  max-width: 62ch;
+}
+
+.turns li {
+  margin-block-end: var(--s-2);
+}
+
+.get {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--hit);
+  padding: var(--s-3) var(--s-5);
+  background: var(--c-paper);
+  color: var(--c-on-paper);
+  border-radius: var(--r-ctl);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.get:hover {
+  text-decoration: underline;
+}
+
+code {
+  font-family: var(--font-num);
+  overflow-wrap: anywhere;
+}
+
+pre {
+  margin: 0 0 var(--s-3);
+  padding: var(--s-4);
+  overflow-x: auto;
+  background: var(--c-card);
+  border: 1px solid var(--c-line);
+  border-radius: var(--r-card);
+  font-size: var(--fs-md);
+}
+
+pre code {
+  overflow-wrap: normal;
+}
+
+.after {
+  margin: var(--s-7) 0 var(--s-3);
+  font-size: var(--fs-xl);
 }
 
 /* ---- the panel's one-line summary --------------------------------------------------------------- */

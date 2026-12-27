@@ -356,10 +356,9 @@ pub fn tail(dir: &Path, lines: usize) -> io::Result<Vec<String>> {
 /// The directory the log lives in: `%ProgramData%\DNet Engine\logs`.
 #[cfg_attr(not(windows), allow(dead_code))] // Windows builds the sink; the tests use a folder of their own.
 pub fn default_dir() -> PathBuf {
-    let base = std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join("DNet Engine").join("logs")
+    dnet_config::write::program_data()
+        .join("DNet Engine")
+        .join("logs")
 }
 
 /// The sink for the real service: the console, and the log file in its private directory if that can be made. Any

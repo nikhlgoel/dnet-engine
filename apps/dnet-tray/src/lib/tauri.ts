@@ -12,17 +12,23 @@ import type {
   Bridge,
   Capabilities,
   InvitedDevice,
+  JoinCodeMade,
   JoinRequest,
+  Member,
+  MemberList,
   NewEndpointInput,
   Outcome,
   OutcomeCode,
   PreparedDevice,
   PreparedServer,
+  UpdateReply,
 } from './bridge';
 import { brutalWarning } from './messages';
+import { plain } from './sanitize';
 import { parseVersion } from './whatsnew';
 import {
   parseActivity,
+  parseAppUpdate,
   parseComponents,
   parseNoticeLevel,
   parseSignals,
@@ -43,9 +49,11 @@ function outcome(value: unknown): Outcome & Record<string, unknown> {
   if (typeof value === 'object' && value !== null) {
     const v = value as Record<string, unknown>;
     if (v.ok === true) return v as Outcome & Record<string, unknown>;
-    if (v.ok === false && typeof v.reason === 'string') {
+    // The update commands name the words `detail` (T248); every other command names them `reason`.
+    const why = typeof v.reason === 'string' ? v.reason : v.detail;
+    if (v.ok === false && typeof why === 'string') {
       const code = typeof v.code === 'string' && CODES.has(v.code) ? (v.code as OutcomeCode) : undefined;
-      return { ok: false, reason: v.reason, ...(code ? { code } : {}) };
+      return { ok: false, reason: plain(why, 1000), ...(code ? { code } : {}) };
     }
   }
   return { ok: false, reason: 'The service gave an answer this window does not understand.', code: 'Refused' };
@@ -61,6 +69,17 @@ async function call(command: string, args?: Record<string, unknown>): Promise<Ou
     return outcome(await invoke(command, args));
   } catch (error) {
     return failed(error) as Outcome & Record<string, unknown>;
+  }
+}
+
+/** A reply that carries the update state, read as untrusted: a state that is not the agreed shape is refused. */
+async function updateCall(command: string, args?: Record<string, unknown>): Promise<UpdateReply> {
+  const reply = await call(command, args);
+  if (!reply.ok) return reply;
+  try {
+    return { ok: true, update: parseAppUpdate(reply.update) };
+  } catch {
+    return { ok: false, reason: UNEXPECTED };
   }
 }
 
@@ -121,7 +140,48 @@ function parseInvitedDevice(value: Record<string, unknown>): InvitedDevice | nul
   return { name, address, invite };
 }
 
+const JOIN_CODE = /^[0-9A-Z]{4}(-[0-9A-Z]{4}){3}$/;
+const MEMBER_KEY = /^[A-Za-z0-9+/]{43}=$/;
+
+export function parseJoinCode(value: Record<string, unknown>): JoinCodeMade | null {
+  const { code, validForSeconds, canInvite } = value;
+  if (typeof code !== 'string' || !JOIN_CODE.test(code)) return null;
+  if (typeof validForSeconds !== 'number' || !Number.isInteger(validForSeconds) || validForSeconds < 1 || validForSeconds > 600) return null;
+  if (typeof canInvite !== 'boolean') return null;
+  return { code, validForSeconds, canInvite };
+}
+
+function parseMember(value: unknown): Member | null {
+  if (typeof value !== 'object' || value === null) return null;
+  const { key, name, owner, canInvite, invitedBy, me } = value as Record<string, unknown>;
+  if (typeof key !== 'string' || !MEMBER_KEY.test(key)) return null;
+  if (typeof name !== 'string' || !DEVICE_NAME.test(name)) return null;
+  if (typeof owner !== 'boolean' || typeof canInvite !== 'boolean' || typeof me !== 'boolean') return null;
+  if (invitedBy !== null && !(typeof invitedBy === 'string' && DEVICE_NAME.test(invitedBy))) return null;
+  return { key, name, owner, canInvite, invitedBy, me };
+}
+
+export function parseMembers(value: Record<string, unknown>): MemberList | null {
+  const me = parseMember(value.me);
+  if (me === null || !Array.isArray(value.members) || value.members.length > 64) return null;
+  const members = value.members.map(parseMember);
+  if (members.includes(null)) return null;
+  return { me, members: members as Member[] };
+}
+
 const UNEXPECTED = 'The background service’s answer was not what was expected.';
+
+/** The most of a problem report that is shown, in characters. The end is kept: that is where the newest log lines are. */
+const REPORT_MAX = 200_000;
+
+/** The report, cleaned line by line like every other string from the service; its line breaks are kept (T247). */
+function cleanReport(report: string): string {
+  return report
+    .slice(-REPORT_MAX)
+    .split(/\r?\n/)
+    .map((line) => plain(line.replaceAll('\t', '  '), 2000))
+    .join('\n');
+}
 
 function capabilitiesFrom(value: unknown): Capabilities {
   const v = (typeof value === 'object' && value !== null ? value : {}) as Record<string, unknown>;
@@ -149,8 +209,10 @@ export async function createTauriBridge(): Promise<Bridge> {
       }
     },
 
-    subscribe(onSnapshot, onActivity) {
+    subscribe(onSnapshot, onActivity, onService, onActivityReset) {
       let live = true;
+      // Whether any reading has arrived: a first read that fails late must not hide a later one that worked.
+      let heard = false;
       const stops: Array<() => void> = [];
       const take = (stop: () => void): void => {
         if (live) stops.push(stop);
@@ -169,14 +231,52 @@ export async function createTauriBridge(): Promise<Bridge> {
 
       void listen<unknown>('dnet:snapshot', (event) => {
         try {
-          onSnapshot(parseSnapshot(event.payload, Date.now()));
+          const snapshot = parseSnapshot(event.payload, Date.now());
+          heard = true;
+          onSnapshot(snapshot);
         } catch {
           // A malformed snapshot is dropped; the heartbeat then shows that updates stopped.
         }
       }).then(take);
+      void listen<unknown>('dnet:service', (event) => {
+        const up = (event.payload as { up?: unknown } | null)?.up;
+        if (typeof up === 'boolean') onService?.(up);
+      }).then(take);
+      // Reading the list the program keeps: at the start, and again when the program rebuilt it. Live events wait
+      // while it is on its way and follow it unless it had them; only the newest reading counts.
+      let reading = 0;
+      const readBacklog = (rebuilt: boolean): void => {
+        const mine = ++reading;
+        held ??= [];
+        invoke<unknown>('activity_backlog')
+          .then((value) => {
+            if (!live || mine !== reading || !Array.isArray(value)) return;
+            if (rebuilt) {
+              onActivityReset?.();
+              seen.clear();
+            }
+            for (const raw of value) {
+              try {
+                show(parseActivity(raw));
+              } catch {
+                // An item the window cannot read is skipped, not drawn.
+              }
+            }
+          })
+          .catch(() => undefined)
+          .finally(() => {
+            if (mine !== reading) return;
+            const waiting = held ?? [];
+            held = null;
+            if (!live) return;
+            for (const item of waiting) if (item.seq === null || !seen.has(item.seq)) show(item);
+          });
+      };
+
+      void listen('dnet:backlog', () => readBacklog(true)).then(take);
       void listen<unknown>('dnet:activity', (event) => {
         try {
-          const item = parseActivity(event.payload, Date.now());
+          const item = parseActivity(event.payload);
           if (held !== null) held.push(item);
           else show(item);
         } catch {
@@ -184,32 +284,23 @@ export async function createTauriBridge(): Promise<Bridge> {
         }
       }).then(take);
 
-      invoke<unknown>('activity_backlog')
-        .then((value) => {
-          if (!live) return;
-          if (Array.isArray(value)) {
-            for (const raw of value) {
-              try {
-                show(parseActivity(raw, Date.now()));
-              } catch {
-                // An item the window cannot read is skipped, not drawn.
-              }
-            }
-          }
-        })
-        .catch(() => undefined)
-        .finally(() => {
-          const waiting = held ?? [];
-          held = null;
-          if (!live) return;
-          for (const item of waiting) if (item.seq === null || !seen.has(item.seq)) show(item);
-        });
+      readBacklog(false);
 
       // The state right now, so a window that opens after the service started is not blank.
       invoke<unknown>('snapshot')
-        .then((value) => {
-          if (live) onSnapshot(parseSnapshot(value, Date.now()));
-        })
+        .then(
+          (value) => {
+            if (!live) return;
+            const snapshot = parseSnapshot(value, Date.now());
+            heard = true;
+            onSnapshot(snapshot);
+          },
+          // The command failed: the service is not answering.
+          () => {
+            if (live && !heard) onService?.(false);
+          },
+        )
+        // A reading the window cannot believe is dropped.
         .catch(() => undefined);
 
       return (): void => {
@@ -219,6 +310,28 @@ export async function createTauriBridge(): Promise<Bridge> {
     },
 
     stabilize: (on, options) => call('stabilize', { on, acknowledgeTier2: options?.acknowledgeTier2 === true }),
+
+    startService: () => call('start_service'),
+    openPage: (page) => call('open_page', { page }),
+    async problemReport() {
+      const reply = await call('problem_report');
+      if (!reply.ok) return reply;
+      const report = reply.report;
+      if (typeof report !== 'string' || report.trim() === '') return { ok: false as const, reason: UNEXPECTED };
+      return { ok: true as const, report: cleanReport(report) };
+    },
+    async acknowledged() {
+      // Told again at the next start if it did not arrive.
+      await call('acknowledged');
+    },
+    async getAutostart() {
+      const reply = await call('get_autostart');
+      if (!reply.ok) throw reply.reason;
+      if (typeof reply.enabled !== 'boolean') throw UNEXPECTED;
+      return reply.enabled;
+    },
+    setAutostart: (enabled) => call('set_autostart', { enabled }),
+    quitCompletely: () => call('quit_completely'),
 
     async endpoints() {
       return parseEndpoints(await invoke('list_endpoints'));
@@ -276,6 +389,26 @@ export async function createTauriBridge(): Promise<Bridge> {
       const invited = parseInvitedDevice(reply);
       return invited ? { ok: true as const, invited } : { ok: false as const, reason: UNEXPECTED };
     },
+    async createJoinCode(endpoint, canInvite) {
+      const reply = await call('create_join_code', { endpoint, canInvite });
+      if (!reply.ok) return reply;
+      const made = parseJoinCode(reply);
+      return made ? { ok: true as const, made } : { ok: false as const, reason: UNEXPECTED };
+    },
+    async joinWithCode(code, name) {
+      const reply = await call('join_with_code', { code, name });
+      return reply.ok && typeof reply.id === 'string' ? { ok: true as const, id: reply.id } : reply;
+    },
+    async members(endpoint) {
+      const reply = await call('list_members', { endpoint });
+      if (!reply.ok) return reply;
+      const list = parseMembers(reply);
+      return list ? { ok: true as const, list } : { ok: false as const, reason: UNEXPECTED };
+    },
+    removeMember: (endpoint, key) => call('remove_member', { endpoint, key }),
+    setMemberInvite: (endpoint, key, allowed) => call('set_member_invite', { endpoint, key, allowed }),
+    leaveServer: (endpoint) => call('leave_server', { endpoint }),
+    turnOnJoinCodes: (endpoint, user, key) => call('turn_on_join_codes', { endpoint, user, key }),
     removeEndpoint: (id) => call('remove_endpoint', { id }),
     setEndpointEnabled: (id, enabled) => call('set_endpoint_enabled', { id, enabled }),
 
@@ -313,6 +446,8 @@ export async function createTauriBridge(): Promise<Bridge> {
     approveChange: (id) => call('approve_change', { id }),
     rejectChange: (id) => call('reject_change', { id }),
 
+    setAdBlocking: (block) => call('set_ad_blocking', { block }),
+
     async setEncryptedDns(block) {
       const reply = await call('set_encrypted_dns', { block });
       return reply.ok && typeof reply.consequence === 'string' ? { ok: true as const, consequence: reply.consequence } : reply;
@@ -346,6 +481,33 @@ export async function createTauriBridge(): Promise<Bridge> {
     },
 
     openLoginPage: () => call('open_login_page'),
+
+    appUpdate: () => updateCall('app_update'),
+    checkAppUpdate: (install) => updateCall('check_app_update', { install }),
+    installAppUpdate: () => call('install_app_update'),
+    setAutomaticUpdates: (enabled) => call('set_automatic_updates', { enabled }),
+    onAppUpdate(listener) {
+      let live = true;
+      let stop: (() => void) | null = null;
+      void listen<unknown>('dnet:update', (event) => {
+        if (!live) return;
+        let update;
+        try {
+          update = parseAppUpdate(event.payload);
+        } catch {
+          // A state the window cannot read is dropped, not drawn.
+          return;
+        }
+        listener(update);
+      }).then((off) => {
+        if (live) stop = off;
+        else off();
+      });
+      return (): void => {
+        live = false;
+        stop?.();
+      };
+    },
   };
 }
 

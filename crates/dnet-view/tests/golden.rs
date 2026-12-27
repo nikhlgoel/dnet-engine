@@ -168,7 +168,8 @@ async fn the_endpoint_and_rule_lists() {
               "precedence": 1, "action": "Bypass", "reliability": "Deterministic", "builtin": true },
             { "id": "21111111-2222-4333-8444-555555555555", "kind": "application", "value": "C:\\Apps\\app.exe\u{202e}",
               "precedence": 200, "action": "Bypass", "reliability": "BestEffort", "builtin": false, "extra": "dropped" }
-        ], "encrypted_dns": { "block": true, "needs_disclosure": false }})),
+        ], "encrypted_dns": { "block": true, "needs_disclosure": false },
+           "ad_blocking": { "block": true, "names": 431207, "updated_unix": 1798200000 }})),
         other => panic!("unexpected {other:?}"),
     });
     let bridge = dnet_view::Bridge::new(link);
@@ -325,4 +326,54 @@ async fn signals_older_service() {
         "signals-unsupported",
         &dnet_view::Bridge::new(link).signals().await.unwrap(),
     );
+}
+
+// ---------------------------------------------------------------- T262: join codes (ADR-0018)
+
+/// A member as the service writes one.
+fn member(key: char, name: &str, owner: bool, by: Option<&str>, me: bool) -> Value {
+    json!({
+        "key": format!("{}A=", key.to_string().repeat(42)), "name": name, "owner": owner,
+        "can_invite": owner, "invited_by": by, "me": me,
+    })
+}
+
+#[tokio::test]
+async fn who_is_on_a_server() {
+    let link = FakeLink::new(|_| {
+        let me = member('C', "first device", true, None, true);
+        done(json!({
+            "me": me,
+            "members": [me, member('E', "Ravi phone", false, Some("first device"), false)],
+        }))
+    });
+    let out = dnet_view::Bridge::new(link)
+        .list_members("00000000-0000-4000-8000-000000000001")
+        .await;
+    golden("members", &out);
+}
+
+#[tokio::test]
+async fn a_code_that_was_made_and_one_that_waits_for_approval() {
+    let made = FakeLink::new(|_| {
+        done(json!({ "code": "4K7M-QX2T-9PHD-W3RA", "valid_for_s": 600, "can_invite": false }))
+    });
+    let out = dnet_view::Bridge::new(made)
+        .create_join_code("00000000-0000-4000-8000-000000000001", false)
+        .await;
+    golden("join-code", &out);
+
+    let held = FakeLink::new(|_| refusal("ApprovalRequired", "approve it first"));
+    let out = dnet_view::Bridge::new(held)
+        .create_join_code("00000000-0000-4000-8000-000000000001", false)
+        .await;
+    assert_eq!(out["ok"], json!(false));
+    assert_eq!(out["code"], json!("ApprovalRequired"));
+
+    // Anything that is not a code is never shown as one.
+    let odd = FakeLink::new(|_| done(json!({ "code": "<b>", "valid_for_s": 600 })));
+    let out = dnet_view::Bridge::new(odd)
+        .create_join_code("00000000-0000-4000-8000-000000000001", false)
+        .await;
+    assert_eq!(out["ok"], json!(false), "{out}");
 }

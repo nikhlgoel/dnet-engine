@@ -56,7 +56,8 @@ use crate::feed_service::SharedDefinitions;
 use crate::listener;
 use crate::orchestrator::{Effects, RaceOutcome};
 use crate::plan::{
-    origin_for, plan_tunnel, probe_job, race_origin, reach_ports, SessionInfo, AMNEZIAWG_ADAPTER,
+    origin_for, plan_tunnel_with, probe_job, race_origin, reach_ports, PlanInputs, SessionInfo,
+    AMNEZIAWG_ADAPTER,
 };
 use crate::portal_probe::{self, PortalMemory};
 use crate::recovery::windows_ops::CORE_EXECUTABLES;
@@ -71,6 +72,10 @@ const REACH_TIMEOUT: Duration = Duration::from_millis(2500);
 
 /// How long the AmneziaWG adapter may take to appear after its core starts.
 const ADAPTER_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// What the core prints once everything in it has started, which is after it has added the tunnel's routes. The word
+/// "started" alone is also printed earlier, for its local listener and for the tunnel adapter (T254).
+const PRIMARY_STARTED_LINE: &str = " started (";
 
 /// How long the primary core may take to report it has started.
 const PRIMARY_READY_TIMEOUT: Duration = Duration::from_secs(30);
@@ -214,7 +219,7 @@ impl TunnelHost for WindowsHost {
             // control port takes a connection. A core with no session still prints the word (T200).
             ready_marker: match &plan.session {
                 Some(_) => None,
-                None => Some("started".into()),
+                None => Some(PRIMARY_STARTED_LINE.into()),
             },
             ready_port: plan.control_port(),
             ready_timeout: PRIMARY_READY_TIMEOUT,
@@ -426,6 +431,8 @@ pub struct RealEffects {
     definitions: SharedDefinitions,
     /// The kill switch (T161): the person's choice and the door to the firewall guard, when there is one.
     guard: Option<crate::guard_control::GuardWiring>,
+    /// The names to block (T252), when the service holds lists.
+    blocklists: Option<Arc<crate::adblock::Blocklists>>,
 }
 
 /// A session connection that is up (ADR-0008): which endpoint it is on, its carriers and the one it runs on, how
@@ -487,6 +494,8 @@ pub struct Dependencies {
     pub definitions: SharedDefinitions,
     /// The person's kill-switch choice and the door to the firewall guard (T161); `None` leaves the guard out.
     pub guard: Option<crate::guard_control::GuardWiring>,
+    /// The names to block (T252); `None` leaves blocking out.
+    pub blocklists: Option<Arc<crate::adblock::Blocklists>>,
 }
 
 impl RealEffects {
@@ -580,6 +589,7 @@ impl RealEffects {
             layout,
             definitions,
             guard,
+            blocklists,
         } = dependencies;
         let assessed = crate::plan::assess_endpoints(endpoints, secrets.as_ref());
         // Only profiles some usable endpoint can serve: see `served_profiles`.
@@ -665,11 +675,29 @@ impl RealEffects {
             portal: Mutex::new(PortalMemory::default()),
             definitions,
             guard,
+            blocklists,
         };
         if !effects.watch_paths {
             tracing::warn!("--no-path-watch: the network is not watched and no path is probed");
         }
         (effects, profiles, assessed.usable)
+    }
+
+    /// The compiled file of blocked names, brought in line with the switch. A failure leaves blocking out of this
+    /// connection and never stops the connection.
+    async fn blocklist(&self) -> Option<String> {
+        let lists = Arc::clone(self.blocklists.as_ref()?);
+        let made = tokio::task::spawn_blocking(move || {
+            if let Err(e) = lists.apply() {
+                tracing::warn!(kind = ?e.kind(), "the blocked-names list could not be prepared");
+            }
+            // A file made earlier is still good. Without any, the connection goes ahead with nothing blocked.
+            Some(lists.compiled()).filter(|path| path.is_file())
+        })
+        .await;
+        made.ok()
+            .flatten()
+            .map(|path| path.to_string_lossy().into_owned())
     }
 
     /// The stored credentials of `endpoint`, read now.
@@ -762,7 +790,7 @@ fn install_message(problem: &InstallProblem) -> String {
 /// Whether the programs are checked. They always are, except in a development run: `--console`
 /// together with `--allow-untrusted-install`. The flag alone does nothing, so a service started
 /// with it by mistake still checks.
-fn install_check_enabled(args: impl Iterator<Item = String>) -> bool {
+pub(crate) fn install_check_enabled(args: impl Iterator<Item = String>) -> bool {
     let args: Vec<String> = args.collect();
     let console = args.iter().any(|a| a == "--console");
     let allowed = args.iter().any(|a| a == "--allow-untrusted-install");
@@ -829,7 +857,9 @@ impl Effects for RealEffects {
     fn environment(&self) -> Environment {
         Environment {
             privileged: self.privileged,
-            usable_paths: usize::from(default_gateway().is_ok()),
+            // Not "where would a public packet go": with the tunnel up that is the tunnel, and it read as no network,
+            // so every failed check ended the connection instead of trying another way (T254).
+            usable_paths: usize::from(dnet_netstate::paths::way_out()),
             captive_portal: self
                 .portal
                 .lock()
@@ -944,14 +974,20 @@ impl Effects for RealEffects {
         let endpoint_id = endpoint;
         let (endpoint, credentials) = self.credentials(endpoint).await.map_err(configuration)?;
         let origin = origin_for(profile.kind(), &credentials);
+        let blocklist = self.blocklist().await;
         // One half per start, taken even if this start fails: the next must not reuse it.
-        let plan = plan_tunnel(
-            profile,
-            &endpoint,
-            &credentials,
-            &self.client_definitions(),
-            &self.rules,
-            self.fakeip.take(),
+        let plan = plan_tunnel_with(
+            PlanInputs {
+                profile,
+                endpoint: &endpoint,
+                credentials: &credentials,
+                client: &self.client_definitions(),
+                rules: &self.rules,
+                fakeip: self.fakeip.take(),
+                blocklist: blocklist.as_deref(),
+                in_use: &local_networks(),
+            },
+            None,
         )
         .map_err(FailureCause::from)?;
         // What the network watch will need, taken now while the credentials are in hand: the
@@ -1131,6 +1167,12 @@ impl Effects for RealEffects {
         }
     }
 
+    fn untested(&self, profile: &ProfileId) -> bool {
+        self.profiles
+            .iter()
+            .any(|p| p.id() == profile && !p.kind().proxy_probeable())
+    }
+
     async fn live_check(&self, _profile: &ProfileId) -> LiveCheck {
         let result = match self.carrying_origin() {
             Some(origin) => {
@@ -1232,6 +1274,18 @@ fn is_elevated() -> bool {
 }
 
 /// Taking a tunnel down leaves the kill switch's guard in (T203).
+/// The networks this machine is on (T258). Unreadable is empty: the tunnel then takes its usual address.
+fn local_networks() -> Vec<(std::net::Ipv4Addr, u8)> {
+    #[cfg(windows)]
+    {
+        dnet_netstate::paths::local_prefixes().unwrap_or_default()
+    }
+    #[cfg(not(windows))]
+    {
+        Vec::new()
+    }
+}
+
 #[cfg(test)]
 mod teardown_tests {
     use super::*;
@@ -1318,6 +1372,25 @@ mod teardown_tests {
         undo.apply(route(), || Ok(Mutation::Applied)).unwrap();
         undo.apply(guard(), || Ok(Mutation::Applied)).unwrap();
         assert!(replay_leaving_the_guard(&undo, &Refuses).is_err());
+    }
+}
+
+#[cfg(test)]
+mod ready_tests {
+    use super::*;
+
+    /// T254. The core prints "started" for its local listener and for the tunnel adapter before it has added a single
+    /// route; only its last start line means the tunnel carries traffic.
+    #[test]
+    fn t254_the_core_counts_as_started_only_once_everything_has_started() {
+        for early in [
+            "INFO inbound/mixed[control]: tcp server started at 127.0.0.1:50000",
+            "INFO inbound/tun[tun-in]: started at dnet-tun0",
+            "INFO core pre-started (0.01s)",
+        ] {
+            assert!(!early.contains(PRIMARY_STARTED_LINE), "{early}");
+        }
+        assert!("INFO core started (0.35s)".contains(PRIMARY_STARTED_LINE));
     }
 }
 

@@ -36,6 +36,9 @@ dist/
 .pnpm-store/
 apps/dnet-tray/src-tauri/target/
 apps/dnet-tray/src-tauri/gen/
+# The setup window (ADR-0015): its built page and what Tauri generates.
+apps/dnet-tray/dist-setup/
+apps/dnet-setup/gen/
 
 # ---------- Vendored third-party artifacts ----------
 # Binaries are produced by `cargo xtask fetch-vendor` (downloaded for Wintun,

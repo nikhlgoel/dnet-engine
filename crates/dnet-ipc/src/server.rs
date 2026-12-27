@@ -22,6 +22,8 @@ use crate::authz::{authorize, ClientIdentity, ConsoleSession};
 use crate::frame;
 use crate::protocol::{decode_request, encode_ipc_error, IpcError, Request};
 use crate::service::Service;
+#[cfg(any(windows, test))]
+use crate::shares::Shares;
 use crate::wire::{events_lost, Subscription};
 
 /// The control pipe (contract §Transport).
@@ -52,6 +54,11 @@ pub struct Limits {
     /// How long a client may go without sending anything between, or in the middle of, requests.
     /// Event subscriptions are a separate matter (`stream_events`).
     pub idle_for: Duration,
+    /// Connections one account may hold that is neither the person at the computer nor elevated (T247).
+    pub max_per_other_account: usize,
+    /// Connections all such accounts may hold together: the other slots, and the other event subscriptions, stay free
+    /// for the person at the computer (T247).
+    pub max_other_accounts: usize,
 }
 
 impl Default for Limits {
@@ -60,6 +67,8 @@ impl Default for Limits {
             max_connections: 32,
             first_request_within: Duration::from_secs(10),
             idle_for: Duration::from_secs(120),
+            max_per_other_account: 4,
+            max_other_accounts: 8,
         }
     }
 }
@@ -70,6 +79,30 @@ impl Default for Limits {
 fn backoff(failures: u32) -> Duration {
     let doublings = failures.saturating_sub(1).min(6);
     Duration::from_millis(100u64 << doublings).min(Duration::from_secs(5))
+}
+
+/// How many times the first pipe instance is tried before the listener gives up (T247): about 1.5 s of pauses.
+#[cfg(any(windows, test))]
+const FIRST_INSTANCE_ATTEMPTS: u32 = 5;
+
+/// Make the first pipe instance, trying again after a pause: a conflict that passes must not leave the service without
+/// a control pipe. The last failure is given back.
+#[cfg(any(windows, test))]
+async fn first_instance<T>(mut create: impl FnMut() -> Result<T, IpcError>) -> Result<T, IpcError> {
+    let mut failures = 0;
+    loop {
+        match create() {
+            Ok(made) => return Ok(made),
+            Err(error) => {
+                failures += 1;
+                if failures >= FIRST_INSTANCE_ATTEMPTS {
+                    return Err(error);
+                }
+                tracing::warn!(%error, failures, "could not create the control pipe; trying again");
+                tokio::time::sleep(backoff(failures)).await;
+            }
+        }
+    }
 }
 
 /// Something that hands over one client connection at a time.
@@ -222,6 +255,30 @@ fn log_refusal(class: crate::protocol::RequestClass, identity: &ClientIdentity, 
     }
 }
 
+/// Its own limit, so that a flood of these does not hide the refusals of requests.
+#[cfg(any(windows, test))]
+static TURNED_AWAY: std::sync::Mutex<RefusalLimiter> = std::sync::Mutex::new(RefusalLimiter {
+    last: None,
+    suppressed: 0,
+});
+
+/// Say in the log that a client was turned away for holding its share of the connections (T247).
+#[cfg(any(windows, test))]
+fn log_turned_away(identity: &ClientIdentity) {
+    let held_back = TURNED_AWAY
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .admit(std::time::Instant::now(), REFUSAL_LOG_EVERY);
+    if let Some(held_back) = held_back {
+        tracing::warn!(
+            sid = %identity.sid,
+            session = identity.session_id,
+            held_back,
+            "a client was turned away: its account holds as many connections as it may"
+        );
+    }
+}
+
 /// Authorize one decoded request against the captured identity and act on it: a `Subscribe`
 /// becomes a stream (when the service offers one), every other request is dispatched.
 ///
@@ -355,6 +412,78 @@ where
     }
 }
 
+/// Tell a client over its share that the service is busy. Its request is given a moment to arrive first, since closing
+/// before it has written would turn the reply into a broken pipe; but only a few are waited for at once, and the rest
+/// are closed on without a word.
+#[cfg(any(windows, test))]
+async fn refuse_busy<S>(
+    stream: &mut S,
+    account: &ClientIdentity,
+    busy: IpcError,
+    shares: &Shares,
+) -> Result<(), IpcError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    log_turned_away(account);
+    let Some(_turn) = shares.may_linger() else {
+        return Ok(());
+    };
+    let bytes = frame::encode(&encode_ipc_error(&busy)).map_err(|e| IpcError::InternalError {
+        detail: format!("failed to encode response: {e}"),
+    })?;
+    let mut unread = [0u8; 256];
+    let _ = tokio::time::timeout(REFUSAL_LINGER, stream.read(&mut unread)).await;
+    // A client that does not read is not waited for.
+    let _ = tokio::time::timeout(STREAM_WRITE_TIMEOUT, stream.write_all(&bytes)).await;
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+const REFUSAL_LINGER: Duration = Duration::from_millis(100);
+
+/// Serve one client: give it its place among its account's connections (T247) before anything is read from it, so
+/// that saying nothing does not avoid the count, or tell it the service is busy and close. Then read its first
+/// request, ask `identify` who it really is, and dispatch its requests gated on that.
+///
+/// `account` is used for the count only. A client that sends nothing within `limits.first_request_within` is let go:
+/// its identity cannot be captured until it writes, and a connection that never does would hold a pipe instance.
+#[cfg(any(windows, test))]
+async fn serve_client<S>(
+    mut stream: S,
+    account: ClientIdentity,
+    identify: impl FnOnce(&S) -> ClientIdentity,
+    service: Arc<dyn Service>,
+    shares: &Arc<Shares>,
+    limits: Limits,
+) -> Result<(), IpcError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let _share = match shares.admit(&account, service.console_session().as_ref(), limits) {
+        Ok(share) => share,
+        Err(busy) => return refuse_busy(&mut stream, &account, busy, shares).await,
+    };
+    let mut chunk = [0u8; READ_CHUNK];
+    let n = match tokio::time::timeout(limits.first_request_within, stream.read(&mut chunk)).await {
+        Ok(read) => read.map_err(io_err)?,
+        Err(_) => return Ok(()),
+    };
+    let initial = chunk[..n].to_vec();
+    // Synchronous: no await runs while the client is impersonated.
+    let identity = identify(&stream);
+    frame_loop(stream, initial, Some(limits.idle_for), move |payload| {
+        let console = service.console_session();
+        Some(dispatch_request(
+            payload,
+            &identity,
+            console.as_ref(),
+            &*service,
+        ))
+    })
+    .await
+}
+
 /// Run the framing loop over a stream, calling `on_frame` for each decoded frame and
 /// writing back any response it returns.
 ///
@@ -433,13 +562,13 @@ mod windows_pipe {
     use std::os::windows::io::AsRawHandle;
     use std::sync::Arc;
 
-    use tokio::io::AsyncReadExt;
     use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
 
-    use super::{accept_forever, frame_loop, io_err, pipe_sddl, Accept, Limits, READ_CHUNK};
+    use super::{accept_forever, first_instance, io_err, pipe_sddl, serve_client, Accept, Limits};
     use crate::protocol::IpcError;
     use crate::service::Service;
-    use crate::win::{capture_client_identity, SecurityAttributes};
+    use crate::shares::Shares;
+    use crate::win::{capture_client_identity, client_process_identity, SecurityAttributes};
 
     fn win_err(e: windows::core::Error) -> IpcError {
         IpcError::InternalError {
@@ -468,45 +597,27 @@ mod windows_pipe {
         Ok(server)
     }
 
-    /// Serve one connected pipe client: prime a read, capture its identity by
-    /// impersonation, then dispatch its requests gated on that identity.
-    ///
-    /// A client that sends nothing within `limits.first_request_within` is let go: the identity
-    /// cannot be captured until it writes, and a connection that never does would hold a pipe
-    /// instance and a task for ever.
+    /// Serve one connected pipe client: count it against its account, then identify it by impersonation and
+    /// dispatch its requests gated on that identity.
     pub async fn serve_pipe_connection(
-        mut server: NamedPipeServer,
+        server: NamedPipeServer,
         service: Arc<dyn Service>,
         limits: Limits,
     ) -> Result<(), IpcError> {
-        // Prime the pipe: impersonation requires the client to have written first.
-        let mut chunk = [0u8; READ_CHUNK];
-        let n = match tokio::time::timeout(limits.first_request_within, server.read(&mut chunk))
-            .await
-        {
-            Ok(read) => read.map_err(io_err)?,
-            Err(_) => return Ok(()),
-        };
-        let initial = chunk[..n].to_vec();
+        serve_pipe_client(server, service, limits, &Arc::default()).await
+    }
 
-        // Capture identity synchronously — no await runs while impersonating, and the
-        // raw handle never crosses an await point, so the future stays Send.
-        let identity = {
-            let raw = server.as_raw_handle();
-            capture_client_identity(raw)
-        };
-
-        let service_for_loop = Arc::clone(&service);
-        frame_loop(server, initial, Some(limits.idle_for), move |payload| {
-            let console = service_for_loop.console_session();
-            Some(super::dispatch_request(
-                payload,
-                &identity,
-                console.as_ref(),
-                &*service_for_loop,
-            ))
-        })
-        .await
+    /// [`serve_pipe_connection`] with the account shares of the listener it belongs to (T247).
+    async fn serve_pipe_client(
+        server: NamedPipeServer,
+        service: Arc<dyn Service>,
+        limits: Limits,
+        shares: &Arc<Shares>,
+    ) -> Result<(), IpcError> {
+        // The raw handle never crosses an await point, so the future stays Send.
+        let account = client_process_identity(server.as_raw_handle());
+        let identify = |server: &NamedPipeServer| capture_client_identity(server.as_raw_handle());
+        serve_client(server, account, identify, service, shares, limits).await
     }
 
     /// Accept and serve exactly one connection on the control pipe.
@@ -555,7 +666,7 @@ mod windows_pipe {
     ///
     /// The first instance is created with "first instance" required: if the pipe's name is already
     /// taken, someone else is squatting on it, and serving from beside them would be wrong, so that
-    /// is the one failure that returns. Everything after it is retried (see [`accept_forever`]), and
+    /// is the one failure that returns (after a few tries, see [`first_instance`]). Everything after it is retried (see [`accept_forever`]), and
     /// clients are limited (see [`Limits`]).
     pub async fn run_control_listener(service: Arc<dyn Service>) -> Result<(), IpcError> {
         run_control_listener_with(service, Limits::default()).await
@@ -576,15 +687,17 @@ mod windows_pipe {
         service: Arc<dyn Service>,
         limits: Limits,
     ) -> Result<(), IpcError> {
-        let first = create_server(name, true)?;
+        let first = first_instance(|| create_server(name, true)).await?;
         let acceptor = PipeAcceptor {
             name: name.to_owned(),
             waiting: Some(first),
         };
+        let shares = Arc::new(Shares::default());
         accept_forever(acceptor, limits, move |connected| {
             let service = Arc::clone(&service);
+            let shares = Arc::clone(&shares);
             async move {
-                if let Err(e) = serve_pipe_connection(connected, service, limits).await {
+                if let Err(e) = serve_pipe_client(connected, service, limits, &shares).await {
                     tracing::warn!(error = %e, "control connection ended with error");
                 }
             }
@@ -647,6 +760,43 @@ mod tests {
         assert_eq!(pauses, [100, 200, 400, 800, 1600, 3200, 5000, 5000, 5000]);
         assert_eq!(backoff(0), Duration::from_millis(100), "never a zero pause");
         assert_eq!(backoff(u32::MAX), Duration::from_secs(5), "and no overflow");
+    }
+
+    // ------------------------------------------------------------------ the first instance (T247)
+
+    /// The first instance is the one failure that ends the listener, and a passing conflict must not: it is tried a
+    /// few times, with pauses, before giving up.
+    #[tokio::test(start_paused = true)]
+    async fn a_first_instance_that_fails_is_tried_again_before_giving_up() {
+        let mut calls = 0;
+        let made = first_instance(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(IpcError::ServiceBusy)
+            } else {
+                Ok(calls)
+            }
+        })
+        .await;
+        assert_eq!(made, Ok(3));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_first_instance_that_keeps_failing_is_given_up_after_a_bounded_number_of_tries() {
+        let started = tokio::time::Instant::now();
+        let mut calls = 0;
+        let made: Result<(), IpcError> = first_instance(|| {
+            calls += 1;
+            Err(IpcError::ServiceBusy)
+        })
+        .await;
+        assert_eq!(made, Err(IpcError::ServiceBusy));
+        assert_eq!(calls, FIRST_INSTANCE_ATTEMPTS);
+        let waited = started.elapsed();
+        assert!(
+            waited >= Duration::from_secs(1) && waited < Duration::from_secs(30),
+            "{waited:?}: paused between tries, and not for long"
+        );
     }
 
     // ------------------------------------------------------------------ a client that goes quiet
@@ -838,5 +988,164 @@ mod tests {
 
         assert_eq!(*served.lock().unwrap(), [2]);
         assert!(!task.is_finished());
+    }
+
+    // ------------------------------------------------------------------ each account's share of the slots (T247)
+
+    mod shares {
+        use std::sync::Arc;
+
+        use tokio::io::{duplex, AsyncReadExt, AsyncWriteExt, DuplexStream};
+
+        use super::super::*;
+
+        struct AtTheComputer;
+
+        impl Service for AtTheComputer {
+            fn console_session(&self) -> Option<ConsoleSession> {
+                Some(ConsoleSession {
+                    session_id: 1,
+                    user_sid: "S-1-5-21-owner".into(),
+                })
+            }
+            fn dispatch(&self, _: &Request) -> Result<String, IpcError> {
+                Ok("{}".to_string())
+            }
+        }
+
+        fn who(sid: &str, elevated: bool) -> ClientIdentity {
+            ClientIdentity {
+                sid: sid.into(),
+                session_id: 2,
+                authenticated: true,
+                elevated,
+            }
+        }
+
+        fn serve(server: DuplexStream, identity: ClientIdentity, shares: Arc<Shares>) {
+            tokio::spawn(async move {
+                let service: Arc<dyn Service> = Arc::new(AtTheComputer);
+                let captured = identity.clone();
+                let limits = Limits::default();
+                serve_client(server, identity, |_| captured, service, &shares, limits).await
+            });
+        }
+
+        /// A client that says nothing takes its place too: an account could otherwise hold every slot by saying
+        /// nothing and connecting again each time it is let go.
+        #[tokio::test(start_paused = true)]
+        async fn a_silent_client_counts_against_its_account() {
+            let shares = Arc::new(Shares::default());
+            let mut silent = Vec::new();
+            for _ in 0..4 {
+                let (client, server) = duplex(4096);
+                serve(server, who("S-1-5-21-other", false), Arc::clone(&shares));
+                silent.push(client);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let (_fifth, reply) = ask(who("S-1-5-21-other", false), &shares).await;
+            assert!(reply.contains("ServiceBusy"), "{reply}");
+            // Once they are let go for saying nothing, their places are free.
+            tokio::time::sleep(Limits::default().first_request_within).await;
+            let (_again, reply) = ask(who("S-1-5-21-other", false), &shares).await;
+            assert!(!reply.contains("error"), "{reply}");
+        }
+
+        /// A refused client that says nothing is given a moment only while few others are being given one: a flood
+        /// of them would otherwise keep every slot busy being told no.
+        #[tokio::test(start_paused = true)]
+        async fn refused_clients_cannot_keep_the_slots_busy() {
+            let shares = Arc::new(Shares::default());
+            let mut open = Vec::new();
+            // The account's share, then as many refused ones as may wait for their request.
+            for _ in 0..6 {
+                let (client, server) = duplex(4096);
+                serve(server, who("S-1-5-21-other", false), Arc::clone(&shares));
+                open.push(client);
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            let (mut extra, server) = duplex(4096);
+            serve(server, who("S-1-5-21-other", false), Arc::clone(&shares));
+            let mut rest = Vec::new();
+            tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                extra.read_to_end(&mut rest),
+            )
+            .await
+            .expect("closed at once")
+            .unwrap();
+            assert!(rest.is_empty());
+        }
+
+        /// Connect as `identity`, ask the version, and give back the connection (still open) with the reply.
+        async fn ask(identity: ClientIdentity, shares: &Arc<Shares>) -> (DuplexStream, String) {
+            let (mut client, server) = duplex(4096);
+            let shares = Arc::clone(shares);
+            serve(server, identity, shares);
+            // A refused client may find the other end already closed; what it was told is still there.
+            let first = frame::encode(r#"{"request":"GetVersion"}"#).unwrap();
+            let _ = client.write_all(&first).await;
+            let mut length = [0u8; 4];
+            client.read_exact(&mut length).await.unwrap();
+            let mut payload = vec![0u8; u32::from_le_bytes(length) as usize];
+            client.read_exact(&mut payload).await.unwrap();
+            (client, String::from_utf8(payload).unwrap())
+        }
+
+        #[tokio::test(start_paused = true)]
+        async fn another_account_cannot_take_more_than_its_share_and_the_person_at_the_computer_is_still_served(
+        ) {
+            let shares = Arc::new(Shares::default());
+            let mut held = Vec::new();
+            for n in 0..4 {
+                let (connection, reply) = ask(who("S-1-5-21-other", false), &shares).await;
+                assert!(!reply.contains("error"), "{n}: {reply}");
+                held.push(connection);
+            }
+
+            let (mut fifth, reply) = ask(who("S-1-5-21-other", false), &shares).await;
+            assert!(reply.contains("ServiceBusy"), "{reply}");
+            // And it is closed: nothing more is read from it.
+            let mut rest = Vec::new();
+            fifth.read_to_end(&mut rest).await.unwrap();
+            assert!(rest.is_empty());
+
+            for _ in 0..10 {
+                let (connection, reply) = ask(who("S-1-5-21-owner", false), &shares).await;
+                assert!(
+                    !reply.contains("error"),
+                    "the person at the computer: {reply}"
+                );
+                held.push(connection);
+            }
+            let (_admin, reply) = ask(who("S-1-5-21-admin", true), &shares).await;
+            assert!(!reply.contains("error"), "an elevated program: {reply}");
+
+            // One of the other account's connections ends, and its place is free again.
+            let mut gone = held.remove(0);
+            gone.shutdown().await.unwrap();
+            drop(gone);
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            let (_again, reply) = ask(who("S-1-5-21-other", false), &shares).await;
+            assert!(!reply.contains("error"), "{reply}");
+        }
+
+        /// Several accounts together cannot fill the slots, or the event subscriptions, either.
+        #[tokio::test(start_paused = true)]
+        async fn all_other_accounts_together_are_limited_too() {
+            let limits = Limits::default();
+            assert!(limits.max_other_accounts < crate::wire::MAX_SUBSCRIBERS);
+            assert!(limits.max_other_accounts < limits.max_connections);
+            let shares = Arc::new(Shares::default());
+            let mut held = Vec::new();
+            for n in 0..8 {
+                let sid = format!("S-1-5-21-account-{}", n / 2);
+                let (connection, reply) = ask(who(&sid, false), &shares).await;
+                assert!(!reply.contains("error"), "{n}: {reply}");
+                held.push(connection);
+            }
+            let (_ninth, reply) = ask(who("S-1-5-21-account-new", false), &shares).await;
+            assert!(reply.contains("ServiceBusy"), "{reply}");
+        }
     }
 }

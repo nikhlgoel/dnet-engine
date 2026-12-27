@@ -30,7 +30,10 @@ export default defineConfig({
   // The testing plugin resolves Svelte's browser build and cleans up after each test; it is not in the app.
   plugins: [svelte(), contentSecurityPolicy(), ...(process.env.VITEST ? [svelteTesting()] : [])],
   // The one stylesheet that defines a colour, a size or a duration lives under docs/design (R7).
-  server: { fs: { allow: ['../..'] }, port: 5173, strictPort: true },
+  // Only this page: the default looks for HTML in every folder, the Rust build folder of gigabytes included,
+  // and the development server then takes minutes to answer. Changes in there are not watched either.
+  optimizeDeps: { entries: ['index.html'] },
+  server: { fs: { allow: ['../..'] }, port: 5173, strictPort: true, watch: { ignored: ['**/src-tauri/**'] } },
   build: { target: 'es2022', sourcemap: false, cssCodeSplit: false, assetsInlineLimit: 0 },
   test: {
     environment: 'jsdom',

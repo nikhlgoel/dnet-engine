@@ -35,18 +35,60 @@ matching `v*.*.*` and waits for the owner's approval; no other environment or br
 
 ## Checking a download
 
+You need two files from the same release: the setup program and `SHA256SUMS.txt`. Put both in your Downloads folder,
+open PowerShell and paste this, with your file's version number in the name. (Releases up to 0.2.2 have only
+`DNetEngine-<version>-x64-setup.exe`; use that name for those.)
+
+```powershell
+cd $HOME\Downloads
+$file = '.\DNetEngine-Setup-<version>.exe'
+[bool](Select-String -Path .\SHA256SUMS.txt -Pattern (Get-FileHash $file).Hash -Quiet)
+```
+
+It must print `True`. If it prints `False` or an error, do not run the file.
+
+Then check that it was signed with the project's key, in the same PowerShell window:
+
+```powershell
+$signature = Get-AuthenticodeSignature $file
+$signature.SignerCertificate.GetCertHashString('SHA256')
+$signature.Status
+```
+
+- The first line must be this (capital or small letters do not matter):
+  `ab484a617207eea3cd885d586c0dbb3cc2db414ca6d017291311e5c8e58f51b1`
+- The second line is normally `UnknownError`, because Windows does not trust the project's key.
+  `HashMismatch` (the file was changed) or `NotSigned` means do not run it.
+
+If you have a copy of the repository, one script does the signature check:
+
 ```powershell
 installer\Test-Signature.ps1 -CertSha256 (Get-Content installer\signing-cert.sha256 -Raw).Trim() <the file>
 ```
 
-`OK` means signed, unchanged, and by the project's key. `FAIL` says why (not signed, changed after signing, or a
-different key). Windows will call the signature "not trusted" in the file's Properties: that is expected.
+`OK` means signed, unchanged, and by the project's key. `FAIL` says why. Windows will call the signature "not trusted"
+in the file's Properties: that is expected.
 
 ## What is signed
 
-`dnetd.exe`, `dnetctl.exe`, the tray program and the installer (and its uninstaller). **Not** signed by us: the
-third-party transport programs and the adapter library. They are pinned by digest instead (ADR-0004), and the
+`dnetd.exe`, `dnetctl.exe`, the tray program, the installer (and its uninstaller), the setup window
+(`DNetEngine-Setup-<version>.exe` and the installed `dnet-uninstall.exe`, the same program without the installer inside)
+and `update.json` (below). **Not** signed by us: the
+third-party transport programs and the adapter library. They are pinned by digest instead, and the
 adapter library carries its own vendor's signature, which must not be replaced.
+
+## What the app's own updater trusts
+
+From the release after 0.2.2, the service updates the program. Each signed release carries `update.json`
+(`{"version","file","size","sha256"}`, naming `DNetEngine-<version>-x64-setup.exe`) and `update.json.sig`, the raw RSA
+PKCS#1 v1.5 SHA-256 signature of its exact bytes, both made by `installer\New-UpdateManifest.ps1` with the key above.
+The service has the public half compiled in and installs nothing whose manifest, size or hash does not check out. So:
+
+- **Whoever holds the key can run code as the system on every installed computer.** It stays in the release
+  environment's secrets, behind the owner's approval.
+- **The key cannot simply be replaced.** A new key (or a certificate Windows trusts) needs a release that carries the
+  new public key and is signed with the old one.
+- A release built without the key has no `update.json`, so installed copies do not see it.
 
 ## One-time: make the key (the owner does this)
 
@@ -83,28 +125,32 @@ the build folder, so that copy carries no signature. Check the installed one: af
 
 The release workflow signs **only on a release tag**, and only if the secrets exist. A branch build never signs. A tag
 without the secrets builds an unsigned installer and says so as a warning in the run; the attestation is made either
-way. With the key, the workflow imports it into the runner's certificate store as a key that cannot be exported,
-deletes the key file at once, and signs by thumbprint: the password is used by that one step and by nothing after
-it. It signs the service and the command-line tool, lets Tauri sign the tray program and the installer
-(`bundle.windows.signCommand`), then fails the job unless every file checks out against
-`installer/signing-cert.sha256`, and finally removes the key from the runner. A key set without that file is refused:
-nothing would say whose it is.
+way. The work is split so that the key is never in a job that compiles other people's code:
+
+1. **build** compiles everything, with no secrets.
+2. **sign** imports the key into the runner's certificate store as a key that cannot be exported, deletes the key file
+   at once, signs the service, the command-line tool, the window program, the uninstall window and the installer, puts
+   the installer inside an unsigned copy of the setup window (`installer\Add-SetupPayload.ps1`) and signs that, writes
+   and signs the update manifest, checks the signatures against `installer/signing-cert.sha256` and the certificate, and
+   removes the key. Nothing is compiled here; the pinned Tauri packaging tool, NSIS and the project's own scripts run.
+3. **install and upgrade tests** run without the key.
+
+A key set without the fingerprint file is refused: nothing would say whose it is.
 
 A local build signs with `DNET_SIGN_PFX` and `DNET_SIGN_PFX_PASSWORD` (the key file), or with
 `DNET_SIGN_THUMBPRINT` if you kept the key in your store (`-KeepInStore`, at the risk described above). With none of
 them set, `installer\Sign-Files.ps1` signs nothing and succeeds.
 
 **What a signature does not cover:** the check does not require a timestamp, so a file signed later with a stolen key
-would still pass against the old fingerprint. That follows from the design; the answer is rotation (above). The build
-step that signs runs the whole dependency tree (cargo build scripts, the web build) in a job that can use the imported
-key, which is why the lockfiles are frozen and dependency install scripts are off.
+would still pass against the old fingerprint. That follows from the design; the answer is rotation (above).
 
 ## Rehearsing without the real key
 
 Run the release workflow by hand on any branch with `rehearse_signing` ticked. It makes a throwaway key on the runner
 and runs the whole path with it: signing by thumbprint, Tauri signing the tray program and the installer, the
 check against the expected fingerprint, and the install test's comparison of the installed files with the installer's
-signer. What it builds is named `...-SIGNING-REHEARSAL-not-the-project-key.exe` and is not for anyone to use. A release
+signer. What it builds is named `...-SIGNING-REHEARSAL-not-the-project-key.exe` and is not for anyone to use; its
+update manifest is made and thrown away. A release
 tag never rehearses and never runs without its own approval.
 
 ## Later: a certificate Windows trusts

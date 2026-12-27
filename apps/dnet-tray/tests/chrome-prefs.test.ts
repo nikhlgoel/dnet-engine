@@ -22,40 +22,77 @@ const go = async (name: string): Promise<void> => {
 beforeEach(() => window.localStorage.clear());
 afterEach(() => cleanup());
 
-describe('the bottom bar', () => {
-  it('has exactly three stations, Activity, Status and Settings, with Status in the middle', async () => {
+describe('the one navigation', () => {
+  it('has five places, each with its word, Home in the middle', async () => {
+    mount();
+    await screen.findByRole('switch');
+    // One navigation in the whole window: nothing else lists the places a second time.
+    expect(screen.getAllByRole('navigation')).toHaveLength(1);
+    const nav = screen.getByRole('navigation');
+    const links = within(nav).getAllByRole('link');
+    expect(links.map((a) => a.textContent?.trim())).toEqual(['Servers', 'Rules', 'Home', 'Activity', 'Settings']);
+    for (const link of links) expect(link.querySelector('svg')?.closest('[aria-hidden="true"]')).not.toBeNull();
+    // No handle, no folded parts: nothing in the bar is a button.
+    expect(within(nav).queryAllByRole('button')).toHaveLength(0);
+    for (const name of ['Servers', 'Rules', 'Home', 'Activity', 'Settings']) expect(screen.getAllByRole('link', { name })).toHaveLength(1);
+  });
+
+  it('lights the place you are on, and keeps Servers lit on the pages that belong to it', async () => {
     mount();
     await screen.findByRole('switch');
     const nav = screen.getByRole('navigation');
-    const names = within(nav).getAllByRole('link').map((a) => a.getAttribute('aria-label'));
-    expect(names).toEqual(['Activity', 'Status', 'Settings']);
-    // No handle, no folded parts: nothing in the bar is a button.
-    expect(within(nav).queryAllByRole('button')).toHaveLength(0);
-  });
-
-  it('puts Servers and Rules in the top bar, and lights the one you are on', async () => {
-    mount();
-    await screen.findByRole('switch');
-    const group = screen.getByRole('group', { name: 'Manage' });
-    expect(within(group).getAllByRole('link').map((a) => a.getAttribute('aria-label'))).toEqual(['Servers', 'Rules', 'Notices']);
+    const current = (): string[] => within(nav).getAllByRole('link').filter((a) => a.getAttribute('aria-current') === 'page').map((a) => a.textContent?.trim() ?? '');
+    expect(current()).toEqual(['Home']);
     await go('Rules');
     await screen.findByRole('heading', { level: 1, name: /rules/i });
-    expect(within(group).getByRole('link', { name: 'Rules' }).getAttribute('aria-current')).toBe('page');
-    expect(within(group).getByRole('link', { name: 'Servers' }).getAttribute('aria-current')).toBeNull();
+    expect(current()).toEqual(['Rules']);
+    await go('Servers');
+    await fireEvent.click(await screen.findByRole('button', { name: 'Set up a server for me' }));
+    await screen.findByRole('heading', { level: 1, name: /set up your server/i });
+    expect(current()).toEqual(['Servers']);
+  });
+
+  it('leaves the notices and the service state to the top bar', async () => {
+    mount();
+    await screen.findByRole('switch');
+    const top = document.querySelector('header') as HTMLElement;
+    expect(within(top).getByRole('link', { name: 'Notices' })).toBeTruthy();
+    expect(within(top).getByText('Service running')).toBeTruthy();
+    expect(within(screen.getByRole('navigation')).queryByRole('link', { name: /Notices/ })).toBeNull();
   });
 });
 
-describe('the orb is the switch', () => {
-  it('is one labelled switch, there is no second one on the page, and pressing it turns the connection off', async () => {
+describe('Home has one switch and one button', () => {
+  it('the orb and the labelled button both turn the connection, and there is no second switch', async () => {
     mount({ initial: { state: 'ok' } });
     const toggle = await screen.findByRole('switch', { name: 'Stabilize this connection' });
     expect(screen.getAllByRole('switch', { name: 'Stabilize this connection' })).toHaveLength(1);
     expect(toggle.getAttribute('aria-checked')).toBe('true');
+    expect(toggle.getAttribute('aria-description')).toBe('Click the orb to turn off');
     expect(document.querySelector('.pill')).toBeNull();
-    expect(screen.getByText('Click the orb to turn off')).toBeTruthy();
-    await fireEvent.click(toggle);
-    await waitFor(() => expect(screen.getByRole('switch', { name: 'Stabilize this connection' }).getAttribute('aria-checked')).toBe('false'));
-    expect(screen.getByText('Click the orb to turn on')).toBeTruthy();
+    expect(document.querySelectorAll('.row-actions button')).toHaveLength(1);
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn off' }));
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('false'));
+    expect(toggle.getAttribute('aria-description')).toBe('Click the orb to turn on');
+    await fireEvent.click(screen.getByRole('button', { name: 'Turn on' }));
+    await waitFor(() => expect(toggle.getAttribute('aria-checked')).toBe('true'));
+  });
+
+  it('says one plain sentence naming the server and the network, with no meta line of method and tier', async () => {
+    mount({ initial: { state: 'ok' } });
+    await screen.findByText('Your traffic goes through endpoint-1 over Hostel-5G.');
+    const caption = document.querySelector('.caption')?.textContent ?? '';
+    expect(caption).not.toMatch(/ · /);
+    expect(caption).not.toMatch(/Tier|Hysteria/);
+    // The method and the measured tier are one press away, in the details.
+    await fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+    const drawer = screen.getByRole('region', { name: 'Your networks' });
+    expect(within(drawer).getByText('Tier 2')).toBeTruthy();
+    expect(within(drawer).getByText('Hysteria 2')).toBeTruthy();
+    // What changes what to expect stays on Home; a setting working as chosen is in the details.
+    expect(caption).toMatch(/drops open connections when your network changes/);
+    expect(caption).not.toMatch(/name lookups/);
+    expect(within(drawer).getByText(/own encrypted name lookups are blocked/)).toBeTruthy();
   });
 });
 

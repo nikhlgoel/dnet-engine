@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quit-completely"
+description = "Enables the quit_completely command without any pre-configured scope."
+commands.allow = ["quit_completely"]
+
+[[permission]]
+identifier = "deny-quit-completely"
+description = "Denies the quit_completely command without any pre-configured scope."
+commands.deny = ["quit_completely"]

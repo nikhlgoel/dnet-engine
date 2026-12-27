@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The page draws everything; these show only before it does, and match docs/design/tokens.css. -->
+<resources>
+    <color name="surface">#E2E5DA</color>
+    <color name="mark_arch">#1D3B31</color>
+    <color name="mark_inner">#465650</color>
+    <color name="mark_door">#096A4C</color>
+    <color name="mark_bar">#5D6C62</color>
+    <color name="icon_background">#1B2523</color>
+    <color name="widget_card">#F3F4EC</color>
+    <color name="widget_edge">#405D6C62</color>
+    <color name="widget_text">#13201A</color>
+    <color name="widget_text_2">#2E3F36</color>
+    <color name="switch_track">#A5ADA4</color>
+    <color name="switch_track_deep">#858E85</color>
+    <color name="switch_on_track">#4E9179</color>
+    <color name="switch_on_deep">#35715B</color>
+    <color name="switch_busy_track">#988853</color>
+    <color name="switch_busy_deep">#786938</color>
+    <color name="switch_rim">#D9FFFFFF</color>
+    <color name="switch_shadow">#4D15261E</color>
+    <color name="switch_knob_top">#FFFFFF</color>
+    <color name="switch_knob_bottom">#E6EADE</color>
+    <color name="switch_glyph">#5D6C62</color>
+    <color name="switch_glyph_on">#096A4C</color>
+    <color name="switch_glyph_busy">#6B4F00</color>
+</resources>

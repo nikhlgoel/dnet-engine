@@ -12,6 +12,7 @@
       "nsis": {
         "installMode": "perMachine",
         "installerHooks": "../../../installer/hooks.nsh",
+        "template": "../../../installer/nsis/installer.nsi",
         "displayLanguageSelector": false,
         "compression": "lzma"
       },

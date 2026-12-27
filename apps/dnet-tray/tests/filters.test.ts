@@ -141,3 +141,15 @@ describe('Rules: what is said about a value that cannot be a rule', () => {
     expect(valueProblem('ip_cidr', 'example.com')).toBe('range');
   });
 });
+
+describe('Rules: a program is named by its whole path (T256)', () => {
+  it('takes a full path, with spaces and with the quotes Explorer adds', () => {
+    expect(valueProblem('application', 'C:\\Program Files\\Parsec\\parsecd.exe')).toBeNull();
+    expect(valueProblem('application', '"D:\\Games\\a b\\game.EXE"')).toBeNull();
+  });
+
+  it('refuses a bare file name or a folder, which would never match', () => {
+    expect(valueProblem('application', 'parsecd.exe')).toBe('programPath');
+    expect(valueProblem('application', 'C:\\Games')).toBe('programPath');
+  });
+});

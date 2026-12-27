@@ -335,7 +335,7 @@ mod tests {
                 || read("Cargo.toml").contains("GPL-3.0-or-later")
         );
         assert!(
-            text.contains("Checked 2026-11-10"),
+            text.contains("Checked 2026-12-25"),
             "the date the page was last checked"
         );
         // Every link into this repository points at something that is there.
@@ -343,12 +343,26 @@ mod tests {
         let mut linked = 0;
         for piece in page.split("href=\"").skip(1) {
             let href = piece.split('"').next().unwrap();
-            if let Some(path) = href.strip_prefix(prefix) {
+            if let Some(target) = href.strip_prefix(prefix) {
                 linked += 1;
+                let (path, fragment) = target.split_once('#').unwrap_or((target, ""));
                 assert!(
                     root().join(path).is_file(),
                     "the page links to {path}, which is not in the repository"
                 );
+                // T247: a link to a heading needs the heading (GitHub's anchor form of its words).
+                if !fragment.is_empty() {
+                    assert!(
+                        read(path).lines().filter(|l| l.starts_with('#')).any(|l| {
+                            l.trim_start_matches('#')
+                                .trim()
+                                .to_lowercase()
+                                .replace(' ', "-")
+                                == fragment
+                        }),
+                        "{path} has no heading #{fragment}"
+                    );
+                }
             }
         }
         assert!(linked >= 5, "{linked} documents linked");
@@ -394,5 +408,258 @@ mod tests {
         }
         let css = read("site/site.css");
         assert!(!css.contains("@import") && !css.contains("url(http"));
+    }
+
+    // ------------------------------------------------------------------ T247: getting started
+
+    /// The release version, from the workspace manifest.
+    fn version() -> String {
+        read("Cargo.toml")
+            .lines()
+            .find_map(|l| l.strip_prefix("version = \""))
+            .and_then(|v| v.split('"').next())
+            .expect("the workspace version")
+            .to_owned()
+    }
+
+    /// The same words with the page's curly apostrophe written as a plain character.
+    fn words(fragment: &str) -> String {
+        text_of(fragment).replace("&rsquo;", "\u{2019}")
+    }
+
+    /// A Markdown or YAML file as one line of single-spaced words, so a re-wrapped sentence still matches.
+    fn flat(relative: &str) -> String {
+        read(relative)
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+    }
+
+    fn get_started() -> String {
+        let page = page();
+        blocks(&page, "<section class=\"wrap start\"", "</section>")
+            .first()
+            .expect("a Get started section")
+            .to_string()
+    }
+
+    /// The download is the installer itself, at this version. `/releases/latest` skips pre-releases.
+    #[test]
+    fn get_started_links_the_installer_of_this_version() {
+        let v = version();
+        let asset = format!(
+            "href=\"https://github.com/nikhlgoel/dnet-engine/releases/download/v{v}/DNetEngine-{v}-x64-setup.exe\""
+        );
+        assert!(get_started().contains(&asset), "{asset}");
+        assert!(!page().contains("/releases/latest"));
+        assert!(
+            page().contains("href=\"#start\""),
+            "the top of the page leads there"
+        );
+    }
+
+    /// The window's words, as the page, the README and the window all have to say them.
+    const WINDOW_LABELS: [&str; 4] = [
+        "Join a friend\u{2019}s server",
+        "Add a friend\u{2019}s device",
+        "Set up a server for me",
+        "Take the guard out",
+    ];
+
+    #[test]
+    fn get_started_and_the_readme_use_the_windows_own_words() {
+        let window = read("apps/dnet-tray/src/lib/messages.ts");
+        let start = words(&get_started());
+        let readme = flat("README.md");
+        for label in WINDOW_LABELS {
+            assert!(window.contains(label), "the window no longer says {label}");
+            if label != "Take the guard out" {
+                assert!(start.contains(label), "the page does not say {label}");
+            }
+            assert!(readme.contains(label), "the README does not say {label}");
+        }
+    }
+
+    /// Someone who has only the page and the installer can get connected, update and remove.
+    #[test]
+    fn get_started_covers_the_whole_path() {
+        let start = words(&get_started());
+        for needed in [
+            "Run anyway",
+            "Smart App Control",
+            "WebView2",
+            "Get-FileHash",
+            "SHA256SUMS.txt",
+            "Make my request",
+            "Add the server",
+            "click the orb",
+            "Updating and removing",
+            "does not update itself",
+            "Delete the application data",
+        ] {
+            assert!(
+                start.contains(needed),
+                "Get started does not say \"{needed}\""
+            );
+        }
+    }
+
+    /// A friend's server is a way in too, and the program has been run outside tests.
+    #[test]
+    fn the_page_is_not_behind_the_changelog() {
+        let page = words(&page());
+        assert!(!page.contains("Without a server you run yourself, it does nothing"));
+        if flat("CHANGELOG.md").contains("run on the author's own computers and servers") {
+            assert!(!page.contains("has not been used on a real network"));
+            assert!(!page.contains("run only in tests"));
+            assert!(page.contains("author\u{2019}s own computers and servers"));
+        }
+    }
+
+    // ------------------------------------------------------------------ T247: the public documents
+
+    /// An installed computer has no PATH entry, and a blocked person has no internet to work that out.
+    #[test]
+    fn commands_for_an_installed_computer_are_written_with_their_full_path() {
+        const CLI: &str = "\"C:\\Program Files\\DNet Engine\\dnetctl.exe\"";
+        let readme = flat("README.md");
+        assert!(readme.contains(&format!("& {CLI} guard-release")), "{CLI}");
+        assert!(!readme.contains("`dnetctl guard-release`"));
+        let template = flat(".github/ISSUE_TEMPLATE/bug_report.yml");
+        assert!(template.contains(&format!("& {CLI} status")), "{CLI}");
+        assert!(!template.contains("`dnetctl "));
+    }
+
+    /// The window's one-click routes, offered "if your window has it": older installs do not.
+    #[test]
+    fn the_windows_one_click_help_is_named_as_the_window_names_it() {
+        let window = read("apps/dnet-tray/src/lib/messages.ts");
+        for (file, label) in [
+            ("README.md", "Unblock my internet"),
+            (
+                ".github/ISSUE_TEMPLATE/bug_report.yml",
+                "Copy a problem report",
+            ),
+        ] {
+            assert!(window.contains(label), "the window no longer says {label}");
+            assert!(flat(file).contains(label), "{file} does not say {label}");
+        }
+    }
+
+    #[test]
+    fn readme_says_how_to_update_remove_and_what_it_needs() {
+        let readme = flat("README.md");
+        for needed in [
+            "## Updating and removing",
+            "checks that it is signed with the project's key",
+            // Those versions have no updater, so their owners have to be told to download by hand.
+            "Version 0.2.2 and older cannot do this",
+            "Also delete my saved servers and keys",
+            "WebView2",
+            "https://developer.microsoft.com/microsoft-edge/webview2/",
+            "Smart App Control",
+        ] {
+            assert!(readme.contains(needed), "README does not say \"{needed}\"");
+        }
+        // T249: what the README says about updating is there in the program, under the same names.
+        let window = read("apps/dnet-tray/src/lib/messages.ts");
+        for label in ["Restart to update", "Check for updates automatically"] {
+            assert!(window.contains(label), "the window no longer says {label}");
+            assert!(readme.contains(label), "README does not say {label}");
+        }
+        let setup = read("apps/dnet-tray/src/setup/messages.ts");
+        assert!(
+            setup.contains("Also delete my saved servers and keys"),
+            "the setup window no longer says it"
+        );
+        assert!(root()
+            .join("crates/dnet-config/src/update_manifest.rs")
+            .is_file());
+    }
+
+    /// The installer downloads WebView2 where it is missing: that is a contact, so it is in the table.
+    #[test]
+    fn the_privacy_table_lists_the_installers_download() {
+        assert!(
+            !read("installer/tauri.installer.json").contains("webviewInstallMode"),
+            "the install mode is no longer the default download; update the documents"
+        );
+        let policy = read("docs/code-signing-policy.md");
+        assert!(
+            policy.lines().any(|l| l.starts_with('|')
+                && l.contains("go.microsoft.com")
+                && l.contains("WebView2")),
+            "no table row for the WebView2 download"
+        );
+    }
+
+    /// The check must work for someone who has two downloaded files and nothing else.
+    #[test]
+    fn the_download_check_needs_only_the_download() {
+        let doc = read("docs/release-signing.md");
+        let section = doc
+            .split("## Checking a download")
+            .nth(1)
+            .and_then(|s| s.split("\n## ").next())
+            .expect("the section");
+        let first = section.split("```").nth(1).expect("a command block");
+        // T249: the file people download is the setup program the release workflow names.
+        assert!(read(".github/workflows/release.yml").contains("DNetEngine-Setup-$env:VERSION.exe"));
+        assert!(
+            section.contains("DNetEngine-<version>-x64-setup.exe"),
+            "releases up to 0.2.2 have only the older name"
+        );
+        for needed in [
+            "DNetEngine-Setup-<version>.exe".to_owned(),
+            "Get-FileHash".to_owned(),
+            "SHA256SUMS.txt".to_owned(),
+        ] {
+            assert!(first.contains(&needed), "{needed}");
+        }
+        assert!(!first.contains("installer\\"), "needs a clone: {first}");
+        assert!(section.contains("Get-AuthenticodeSignature"));
+        let fingerprint = read("installer/signing-cert.sha256");
+        assert!(section.to_lowercase().contains(fingerprint.trim()));
+    }
+
+    #[test]
+    fn security_names_the_supported_release() {
+        let policy = flat("SECURITY.md");
+        assert!(!policy.contains("There is no release yet"));
+        assert!(
+            policy.contains(&version()),
+            "the supported release is named"
+        );
+    }
+
+    #[test]
+    fn contributing_names_the_rust_the_window_shell_needs() {
+        let shell = read("apps/dnet-tray/src-tauri/Cargo.toml");
+        let needs = shell
+            .lines()
+            .find_map(|l| l.strip_prefix("rust-version = \""))
+            .and_then(|v| v.split('"').next())
+            .expect("the shell's rust-version");
+        assert!(
+            flat("CONTRIBUTING.md").contains(&format!("Rust {needs}")),
+            "{needs}"
+        );
+    }
+
+    /// The decision records are not published, so a reader cannot open one.
+    #[test]
+    fn public_documents_do_not_cite_unpublished_ones() {
+        for file in [
+            "README.md",
+            "CONTRIBUTING.md",
+            "SECURITY.md",
+            "docs/release-signing.md",
+            "docs/code-signing-policy.md",
+        ] {
+            assert!(
+                !read(file).contains("ADR-"),
+                "{file} cites a decision record"
+            );
+        }
     }
 }

@@ -13,6 +13,7 @@ pub mod cleanup;
 pub mod client_keys;
 pub mod credential;
 pub mod devices;
+pub mod door;
 pub mod fairness;
 pub mod keepalive;
 pub mod ledger;

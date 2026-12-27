@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-setup-open-log"
+description = "Enables the setup_open_log command without any pre-configured scope."
+commands.allow = ["setup_open_log"]
+
+[[permission]]
+identifier = "deny-setup-open-log"
+description = "Denies the setup_open_log command without any pre-configured scope."
+commands.deny = ["setup_open_log"]

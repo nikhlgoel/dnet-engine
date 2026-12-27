@@ -24,6 +24,9 @@ sha2 = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time", "fs"] }
 windows = { workspace = true, features = ["Win32_Foundation", "Win32_Security_Cryptography"] }
 tracing = { workspace = true }
+chacha20poly1305 = { workspace = true }
+hkdf = { workspace = true }
+scrypt = { workspace = true }
 
 [dev-dependencies]
 proptest = { workspace = true }
