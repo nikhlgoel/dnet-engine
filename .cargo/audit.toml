@@ -6,4 +6,8 @@ ignore = [
     # `curve25519_dalek_backend = "simd"` (its `backend/mod.rs`); every build here uses a stable compiler, so the code is not in
     # the program. The fix is 5.x, which needs ed25519-dalek 3 (we stay on 2.x on purpose).
     "RUSTSEC-2026-0620",
+    # zbus 5.x: one odd D-Bus message from another local program can cut a program off from D-Bus. D-Bus is Linux only:
+    # this is not in the Windows program (`cargo tree --target x86_64-pc-windows-msvc -i zbus@5.19.0` finds nothing). Only
+    # `tauri-plugin-notification` 2.8.1, the newest stable, asks for 5.x, and the fix is in 6.9. Remove when it moves on.
+    "RUSTSEC-2026-0724",
 ]
