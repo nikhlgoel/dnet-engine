@@ -49,7 +49,7 @@ any Ubuntu or Debian server.
 2. You, on a computer: *Servers* → *Add a friend’s server*, paste the link, choose *Add server*, and approve.
    On a phone: *Scan their code*, or *Paste their link*.
 
-To approve on Windows, choose *Approve…*, answer Windows, then type `yes` in the second window. Whoever gets the code or
+On Windows two questions follow: Windows’ own, then DNet Engine’s, where you press *OK*. Whoever gets the code or
 link can use that server until its owner removes them, so give it only to the person it is for. Whoever runs a server
 can see what any server sees of your traffic, and everyone on it shares its speed.
 

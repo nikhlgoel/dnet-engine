@@ -37,7 +37,8 @@
 
 <style>
   svg {
-    width: min(440px, 100%);
+    /* The whole picture has to be on screen for a camera: never taller than what a short window has free. */
+    width: min(440px, 100%, 48vh);
     height: auto;
     border-radius: var(--r-card);
   }

@@ -122,7 +122,7 @@ pub enum Command {
     Approve {
         id: String,
         /// Keep the window open at the end. Set when this program opened the window itself.
-        pause: bool,
+        dialog: bool,
     },
     /// Withdraw a waiting change without applying it.
     Reject {
@@ -244,7 +244,7 @@ options:
   --feed-file <path>     import-feed: a signed profile feed
   -f, --follow           events: keep watching until interrupted
   -n, --lines <N>        logs: how many lines, from 1 to 2000 (default 200)
-  --pause                approve: keep the window open at the end (set when it opens its own)
+  --dialog               approve: ask in an OK/Cancel box (set when it opens its own window)
   --allow-unprivileged-service
                          DEVELOPMENT ONLY: also talk to a service that is not running as SYSTEM
                          or an administrator. Without it a process posing as the service is refused.
@@ -318,7 +318,7 @@ fn command_named(name: &str) -> Option<Command> {
         "pending" => Command::Pending,
         "approve" => Command::Approve {
             id: String::new(),
-            pause: false,
+            dialog: false,
         },
         "reject" => Command::Reject { id: String::new() },
         "help" | "--help" | "-h" => Command::Help,
@@ -522,7 +522,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         )
                     })?;
             }
-            ("--pause", Command::Approve { pause, .. }) => *pause = true,
+            ("--dialog", Command::Approve { dialog, .. }) => *dialog = true,
             ("--host", Command::AddEndpoint { .. }) => {
                 host = Some(
                     rest.next()
@@ -1356,14 +1356,14 @@ mod tests {
             command(&["approve", "a1b2"]),
             Command::Approve {
                 id: "a1b2".into(),
-                pause: false
+                dialog: false
             }
         );
         assert_eq!(
-            command(&["approve", "a1b2", "--pause"]),
+            command(&["approve", "a1b2", "--dialog"]),
             Command::Approve {
                 id: "a1b2".into(),
-                pause: true
+                dialog: true
             }
         );
         assert_eq!(
@@ -1382,7 +1382,7 @@ mod tests {
         }
     }
 
-    /// There is no way to skip the question in the elevated window: no `--yes`, and `--pause` belongs
+    /// There is no way to skip the question in the elevated window: no `--yes`, and `--dialog` belongs
     /// to `approve` alone.
     #[test]
     fn there_is_no_option_that_answers_for_the_person() {
@@ -1390,8 +1390,8 @@ mod tests {
             vec!["approve", "a", "--yes"],
             vec!["approve", "a", "-y"],
             vec!["approve", "a", "--assume-yes"],
-            vec!["reject", "a", "--pause"],
-            vec!["pending", "--pause"],
+            vec!["reject", "a", "--dialog"],
+            vec!["pending", "--dialog"],
         ] {
             let owned: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
             assert!(parse(&owned).is_err(), "{args:?} was accepted");

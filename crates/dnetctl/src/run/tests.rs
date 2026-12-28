@@ -2028,6 +2028,10 @@ struct Approver {
     relaunched: Mutex<Vec<Vec<String>>>,
     typed: Mutex<VecDeque<String>>,
     prompts: Mutex<Vec<String>>,
+    /// What the person presses in the Yes/No box. No box answered is a No.
+    pressed: Mutex<VecDeque<bool>>,
+    boxes: Mutex<Vec<String>>,
+    told: Mutex<Vec<String>>,
 }
 
 impl Approver {
@@ -2043,7 +2047,15 @@ impl Approver {
             relaunched: Mutex::new(Vec::new()),
             typed: Mutex::new(VecDeque::new()),
             prompts: Mutex::new(Vec::new()),
+            pressed: Mutex::new(VecDeque::new()),
+            boxes: Mutex::new(Vec::new()),
+            told: Mutex::new(Vec::new()),
         }
+    }
+
+    fn presses(self, yes: bool) -> Self {
+        self.pressed.lock().unwrap().push_back(yes);
+        self
     }
 
     fn types(self, line: &str) -> Self {
@@ -2070,6 +2082,13 @@ impl Connector for Approver {
     fn ask_line(&self, prompt: &str) -> String {
         self.prompts.lock().unwrap().push(prompt.to_string());
         self.typed.lock().unwrap().pop_front().unwrap_or_default()
+    }
+    fn confirm(&self, question: &str) -> bool {
+        self.boxes.lock().unwrap().push(question.to_string());
+        self.pressed.lock().unwrap().pop_front().unwrap_or(false)
+    }
+    fn tell(&self, message: &str) {
+        self.told.lock().unwrap().push(message.to_string());
     }
 }
 
@@ -2129,7 +2148,7 @@ async fn an_unelevated_approve_shows_the_change_and_opens_the_elevated_window() 
         [vec![
             "approve".to_string(),
             A_CHANGE.to_string(),
-            "--pause".to_string()
+            "--dialog".to_string()
         ]]
     );
     assert_eq!(stub.requests_named("ApproveChange"), 0, "{:?}", stub.log());
@@ -2196,9 +2215,9 @@ async fn the_elevated_half_applies_the_change_only_after_the_person_types_yes() 
     let stub = Stub::new(vec![]);
     *stub.pending.lock().unwrap() = one_change_waiting();
     *stub.client_elevated.lock().unwrap() = true;
-    let approver = Approver::new(&stub, true).types("yes").types("");
+    let approver = Approver::new(&stub, true).types("yes");
 
-    let (code, shown) = go_approving(&["approve", A_CHANGE, "--pause"], &approver).await;
+    let (code, shown) = go_approving(&["approve", A_CHANGE], &approver).await;
 
     assert_eq!(code, exit::OK, "{}", shown.err());
     assert!(
@@ -2210,8 +2229,10 @@ async fn the_elevated_half_applies_the_change_only_after_the_person_types_yes() 
     // The question names the change, because the Windows prompt did not.
     let prompts = approver.prompts.lock().unwrap().clone();
     assert!(prompts[0].contains(WHAT), "{prompts:?}");
-    // And with --pause the window is held open for the person to read the result.
-    assert!(prompts[1].contains("Press Enter"), "{prompts:?}");
+    assert!(
+        approver.boxes.lock().unwrap().is_empty(),
+        "no box in a terminal"
+    );
     // It never opened another window.
     assert!(approver.relaunched.lock().unwrap().is_empty());
 }
@@ -2235,6 +2256,55 @@ async fn anything_but_yes_leaves_the_change_waiting() {
         );
         assert_eq!(stub.requests_named("ApproveChange"), 0, "{answer:?}");
     }
+}
+
+/// The window this program opens for itself asks with an OK/Cancel box, not by typing (T269).
+#[tokio::test(start_paused = true)]
+async fn the_box_applies_the_change_on_yes_and_names_it() {
+    let stub = Stub::new(vec![]);
+    *stub.pending.lock().unwrap() = one_change_waiting();
+    *stub.client_elevated.lock().unwrap() = true;
+    let approver = Approver::new(&stub, true).presses(true);
+
+    let (code, shown) = go_approving(&["approve", A_CHANGE, "--dialog"], &approver).await;
+
+    assert_eq!(code, exit::OK, "{}", shown.err());
+    assert_eq!(stub.requests_named("ApproveChange"), 1);
+    assert!(approver.boxes.lock().unwrap()[0].contains(WHAT));
+    assert!(
+        approver.prompts.lock().unwrap().is_empty(),
+        "nothing to type"
+    );
+    assert!(approver.told.lock().unwrap().is_empty(), "no second box");
+}
+
+#[tokio::test(start_paused = true)]
+async fn cancel_in_the_box_changes_nothing_and_shows_nothing_more() {
+    let stub = Stub::new(vec![]);
+    *stub.pending.lock().unwrap() = one_change_waiting();
+    *stub.client_elevated.lock().unwrap() = true;
+    let approver = Approver::new(&stub, true).presses(false);
+
+    let (code, _) = go_approving(&["approve", A_CHANGE, "--dialog"], &approver).await;
+
+    assert_eq!(code, exit::REFUSED);
+    assert_eq!(stub.requests_named("ApproveChange"), 0);
+    assert!(approver.told.lock().unwrap().is_empty());
+}
+
+/// The window behind the box is hidden, so what went wrong has to be said in a box too.
+#[tokio::test(start_paused = true)]
+async fn a_failure_after_yes_is_shown_in_a_box() {
+    let stub = Stub::new(vec![]);
+    *stub.pending.lock().unwrap() = one_change_waiting();
+    *stub.client_elevated.lock().unwrap() = false;
+    let approver = Approver::new(&stub, true).presses(true);
+
+    let (code, _) = go_approving(&["approve", A_CHANGE, "--dialog"], &approver).await;
+
+    assert_eq!(code, exit::REFUSED);
+    let told = approver.told.lock().unwrap().clone();
+    assert!(told[0].contains("elevated"), "{told:?}");
 }
 
 /// The client's claim to be elevated counts for nothing: the service reads the token. Here the

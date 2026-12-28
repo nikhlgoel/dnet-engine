@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { AppState } from '../lib/app.svelte';
   import { en, fill } from '../lib/messages';
   import type { PendingView } from '../lib/model';
@@ -7,11 +7,14 @@
   let {
     app,
     asked = 0,
+    start = null,
     onsettled,
   }: {
     app: AppState;
     /** Raised by the view each time something it asked for was held, so the list is read again at once. */
     asked?: number;
+    /** The change the view has just asked for: its approval is started at once, without a second press (T269). */
+    start?: string | null;
     /** Told after a change is approved or dropped here, so the view can read what that changed. `applied` is true only when it was approved and applied; `dropped` when the person dropped it. */
     onsettled?: (applied: boolean, dropped: boolean) => void;
   } = $props();
@@ -42,6 +45,21 @@
   $effect(() => {
     void asked;
     void load();
+  });
+
+  /** The change already started by itself, so a declined prompt is not opened again. */
+  let started: string | null = null;
+  $effect(() => {
+    const id = start;
+    if (id === null || id === started) return;
+    started = id;
+    untrack(() => {
+      void (async () => {
+        await load();
+        const item = items.find((i) => i.id === id);
+        if (item && busy === null) await approve(item);
+      })();
+    });
   });
 
   onMount(() => {

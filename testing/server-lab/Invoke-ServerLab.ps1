@@ -26,7 +26,7 @@ $Repo = (Resolve-Path (Join-Path $Here '..\..')).Path
 $State = Join-Path $Here '.state'
 $Compose = Join-Path $Here 'docker-compose.yml'
 $Container = 'dnet-serverlab'
-$Ports = @{ awg = 52820; hy2 = 45443; reality = 9443 }
+$Ports = @{ awg = 51830; hy2 = 45443; reality = 9443 }
 
 function Step($text) { Write-Host "== $text" -ForegroundColor Cyan }
 # Not named `Docker`: PowerShell would resolve `docker` to this function and call itself forever.

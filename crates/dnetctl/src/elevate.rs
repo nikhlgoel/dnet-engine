@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! T160 — asking Windows for elevation, and knowing whether this program has it.
 //!
-//! The elevated half of `dnetctl approve` runs in a window of its own, opened with the `runas` verb,
+//! The elevated half of `dnetctl approve` is opened with the `runas` verb and asks in a box, its console closed first,
 //! which makes Windows show its elevation prompt on the secure desktop. That prompt is the whole
 //! point: a program running as the person can open it but cannot answer it.
 
@@ -13,11 +13,15 @@ use std::os::windows::ffi::OsStrExt;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{CloseHandle, ERROR_CANCELLED, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY};
+use windows::Win32::System::Console::FreeConsole;
 use windows::Win32::System::Threading::{
     GetCurrentProcess, GetExitCodeProcess, OpenProcessToken, WaitForSingleObject, INFINITE,
 };
 use windows::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW};
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    MessageBoxW, IDOK, MB_DEFBUTTON2, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK, MB_OKCANCEL,
+    MB_SETFOREGROUND, MB_SYSTEMMODAL, MESSAGEBOX_RESULT, MESSAGEBOX_STYLE, SW_SHOWNORMAL,
+};
 
 /// Whether this process's token is elevated.
 pub fn is_elevated() -> bool {
@@ -51,6 +55,34 @@ fn is_plain_argument(arg: &str) -> bool {
         && arg
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+}
+
+/// Ask `question` in an OK/Cancel box in front of everything, with Cancel preselected. OK and Cancel have no letter
+/// of their own, so neither Enter nor anything being typed as the box appears can agree.
+pub fn confirm(question: &str) -> bool {
+    message(question, MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK
+}
+
+/// Show `text` in a box with one button.
+pub fn tell(text: &str) {
+    let _ = message(text, MB_OK | MB_ICONINFORMATION);
+}
+
+fn message(text: &str, style: MESSAGEBOX_STYLE) -> MESSAGEBOX_RESULT {
+    // The console this program was opened with is in the way of the box, and is only closed here: a program started
+    // with its window hidden may not come to the front, and the box would open behind the window that asked.
+    // SAFETY: takes no argument; with no console attached it only fails.
+    let _ = unsafe { FreeConsole() };
+    let text = wide(std::ffi::OsStr::new(text));
+    // SAFETY: both strings are NUL-terminated and outlive the call; no owner window.
+    unsafe {
+        MessageBoxW(
+            None,
+            PCWSTR(text.as_ptr()),
+            w!("DNet Engine"),
+            style | MB_SETFOREGROUND | MB_SYSTEMMODAL,
+        )
+    }
 }
 
 /// Run this program again with `args`, elevated, and wait for it. `Err` says why not: usually that
@@ -114,7 +146,7 @@ mod tests {
         for ok in [
             "approve",
             "a1b2c3d4",
-            "--pause",
+            "--dialog",
             "--allow-unprivileged-service",
         ] {
             assert!(is_plain_argument(ok), "{ok}");

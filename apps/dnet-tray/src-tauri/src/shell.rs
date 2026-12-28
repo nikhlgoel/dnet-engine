@@ -1068,7 +1068,7 @@ async fn reject_change(shell: Shared<'_>, id: String) -> Result<Value, String> {
 
 /// Approve a waiting change (T160b). The window is not an elevated client, so the service would refuse it:
 /// this starts `dnetctl approve <id>` beside the window's own program, which asks Windows for elevation and
-/// applies the change only when the person types `yes` in its own window. Only the change's name is handed
+/// applies the change only when the person presses OK in its own box. Only the change's name is handed
 /// over, checked first (`dnet_view::approver`). Waits for it to end, which is when the person has answered.
 #[tauri::command]
 async fn approve_change(shell: Shared<'_>, id: String) -> Result<Value, String> {

@@ -51,6 +51,14 @@
             </intent-filter>
         </activity>
 
+        <!-- T270 - the notification's pause and power-off icons, behind the unlock Android asks for. -->
+        <activity
+            android:name=".QuickActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.NoDisplay" />
+
         <service
             android:name=".vpn.DnetVpnService"
             android:exported="false"

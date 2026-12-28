@@ -338,7 +338,7 @@ export const en = {
     },
     pending: {
       title: 'Waiting for your approval',
-      explainer: 'These changes decide where your traffic goes, or who can use your server. They wait until you approve them: Windows asks you first, then a second window opens. Type yes there and press Enter. A change that nobody approves is dropped after ten minutes.',
+      explainer: 'These changes decide where your traffic goes, or who can use your server. They wait until you approve them: Windows asks you first, then DNet Engine shows the change: press OK. A change that nobody approves is dropped after ten minutes.',
       approve: 'Approve…',
       approveLabel: 'Approve: {what}',
       drop: 'Drop',

@@ -5,6 +5,7 @@
    */
   import { onMount, untrack } from 'svelte';
   import PendingChanges from '../components/PendingChanges.svelte';
+  import { heldId } from '../lib/held';
   import Qr from '../components/Qr.svelte';
   import type { AppState } from '../lib/app.svelte';
   import type { Member, MemberList, Outcome } from '../lib/bridge';
@@ -30,6 +31,7 @@
   /** What waits for approval: asking it again is how its answer is collected. */
   let held = $state.raw<{ again: () => Promise<Outcome>; adding: boolean } | null>(null);
   let asked = $state(0);
+  let start = $state<string | null>(null);
   /** The new person's pass, on screen until "Done". Whoever holds it can use the server. */
   let made = $state.raw<string | null>(null);
   let theirName = $state('');
@@ -101,7 +103,7 @@
   }
 
   /** Ask for something that may wait for approval; `done` runs with its answer. */
-  async function run<T extends Outcome>(ask: () => Promise<T>, done: (outcome: T) => void, adding = false): Promise<void> {
+  async function run<T extends Outcome>(ask: () => Promise<T>, done: (outcome: T) => void, adding = false, byItself = true): Promise<void> {
     busy = true;
     error = null;
     dropped = false;
@@ -111,8 +113,10 @@
       held = null;
       done(outcome);
     } else if (outcome.code === 'ApprovalRequired') {
-      held = { adding, again: () => run(ask, done, adding).then(() => ({ ok: true as const })) };
+      // Asked again only to collect an answer: should that be held anew, the person presses Approve.
+      held = { adding, again: () => run(ask, done, adding, false).then(() => ({ ok: true as const })) };
       asked += 1;
+      start = byItself ? heldId(outcome.reason) : null;
     } else {
       held = null;
       error = outcome.reason;
@@ -146,6 +150,11 @@
       },
       true,
     );
+  }
+
+  /** The picture appears under the page's title: bring it up so that all of it can be seen. */
+  function intoView(node: HTMLElement): void {
+    node.scrollIntoView?.({ block: 'start' });
   }
 
   function finished(): void {
@@ -215,7 +224,7 @@
     {/if}
 
     {#if held}
-      <PendingChanges {app} {asked} onsettled={(applied, gone) => void settled(applied, gone)} />
+      <PendingChanges {app} {asked} {start} onsettled={(applied, gone) => void settled(applied, gone)} />
       <p class="notice" role="status">{held.adding ? t.held : t.heldChange}</p>
     {/if}
     {#if dropped}<p class="notice" role="status">{t.dropped}</p>{/if}
@@ -223,7 +232,7 @@
     {#if listing || busy}<p class="notice" role="status">{t.asking}</p>{/if}
 
     {#if made}
-      <div class="card">
+      <div class="card" use:intoView>
         <h2>{t.passHeading}</h2>
         <p>{t.passBody}</p>
         <Qr text={made} label={t.passLabel} />

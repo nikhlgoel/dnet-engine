@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- T271 - DNet's door, which is the switch: lit when the way is open. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="52dp"
+    android:height="64dp"
+    android:viewportWidth="52"
+    android:viewportHeight="64">
+    <path android:fillColor="@color/door_on_spill" android:pathData="M7,60 H45 L51,64 H1 Z" />
+    <path android:strokeColor="@color/door_on_frame" android:strokeWidth="2.4" android:strokeLineCap="round" android:pathData="M2,60 V26 A24,24 0 0 1 50,26 V60" />
+    <path android:pathData="M8,60 V26 A18,18 0 0 1 44,26 V60 Z">
+        <aapt:attr name="android:fillColor">
+            <gradient android:startX="26" android:startY="8" android:endX="26" android:endY="60" android:type="linear">
+                <item android:offset="0" android:color="@color/door_on_top" />
+                <item android:offset="1" android:color="@color/door_on_bottom" />
+            </gradient>
+        </aapt:attr>
+    </path>
+    <path android:strokeColor="@color/door_on_glyph" android:strokeWidth="2.6" android:strokeLineCap="round" android:pathData="M26,30 V39 M21,33.2 a8,8 0 1 0 10,0" />
+</vector>

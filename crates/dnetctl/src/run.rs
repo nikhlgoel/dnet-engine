@@ -85,6 +85,14 @@ pub trait Connector {
     fn ask_line(&self, _prompt: &str) -> String {
         String::new()
     }
+
+    /// Ask `question` in an OK/Cancel box with Cancel preselected. No when there is no one to ask.
+    fn confirm(&self, _question: &str) -> bool {
+        false
+    }
+
+    /// Show `message` in a box of its own, for when the window that would print it is hidden.
+    fn tell(&self, _message: &str) {}
 }
 
 /// What one request came to.
@@ -375,15 +383,29 @@ pub async fn run<C: Connector>(
         _ => None,
     };
 
+    // `approve` in the window this program opened for itself: that window is hidden.
+    let boxed = matches!(invocation.command, Command::Approve { dialog: true, .. });
     let mut connection = match connector.connect(invocation.trust_any_service).await {
         Ok(connection) => connection,
-        Err(e) => return problem(sink, &e),
+        Err(e) => {
+            if boxed {
+                connector.tell(&format!(
+                    "Nothing was changed. {}",
+                    render::plain(&e.to_string())
+                ));
+            }
+            return problem(sink, &e);
+        }
     };
 
     if invocation.command == Command::Version {
         return version(&mut connection, invocation.json, sink).await;
     }
     if let Err(code) = negotiate(&mut connection, sink).await {
+        if boxed {
+            connector
+                .tell("Nothing was changed. DNet Engine's service did not accept this program.");
+        }
         return code;
     }
 
@@ -414,8 +436,8 @@ pub async fn run<C: Connector>(
             })
             .await
         }
-        Command::Approve { ref id, pause } => {
-            approve(&mut connection, connector, id, pause, &invocation, sink).await
+        Command::Approve { ref id, dialog } => {
+            approve(&mut connection, connector, id, dialog, &invocation, sink).await
         }
         Command::Events { follow } => {
             events(&mut connection, follow, invocation.json, sink, interrupt).await
@@ -981,22 +1003,46 @@ async fn approve<S: AsyncRead + AsyncWrite + Unpin, C: Connector>(
     connection: &mut Connection<S>,
     connector: &C,
     id: &str,
-    pause: bool,
+    dialog: bool,
     invocation: &Invocation,
     sink: &mut dyn Sink,
 ) -> i32 {
-    let code = approve_once(connection, connector, id, invocation, sink).await;
-    if pause {
-        // The window this program opened closes when it ends; let the person read the result.
-        let _ = connector.ask_line("Press Enter to close this window.");
+    if !dialog {
+        return approve_once(connection, connector, id, false, invocation, sink).await;
+    }
+    // The window this program opened for itself is hidden: what goes wrong is said in a box.
+    let mut kept = Kept {
+        inner: sink,
+        problems: Vec::new(),
+    };
+    let code = approve_once(connection, connector, id, true, invocation, &mut kept).await;
+    if !kept.problems.is_empty() {
+        connector.tell(&kept.problems.join("\n"));
     }
     code
+}
+
+/// A sink that also remembers the problems it passed on.
+struct Kept<'a> {
+    inner: &'a mut dyn Sink,
+    problems: Vec<String>,
+}
+
+impl Sink for Kept<'_> {
+    fn out(&mut self, line: &str) {
+        self.inner.out(line);
+    }
+    fn err(&mut self, line: &str) {
+        self.problems.push(line.to_string());
+        self.inner.err(line);
+    }
 }
 
 async fn approve_once<S: AsyncRead + AsyncWrite + Unpin, C: Connector>(
     connection: &mut Connection<S>,
     connector: &C,
     id: &str,
+    dialog: bool,
     invocation: &Invocation,
     sink: &mut dyn Sink,
 ) -> i32 {
@@ -1028,7 +1074,11 @@ async fn approve_once<S: AsyncRead + AsyncWrite + Unpin, C: Connector>(
             "Windows will now ask whether to allow this. Only you can answer that prompt; a program \
              running as you cannot.",
         );
-        let mut args = vec!["approve".to_string(), id.to_string(), "--pause".to_string()];
+        let mut args = vec![
+            "approve".to_string(),
+            id.to_string(),
+            "--dialog".to_string(),
+        ];
         if invocation.trust_any_service {
             args.push("--allow-unprivileged-service".to_string());
         }
@@ -1045,11 +1095,24 @@ async fn approve_once<S: AsyncRead + AsyncWrite + Unpin, C: Connector>(
         };
     }
 
-    let answer = connector.ask_line(&format!(
-        "Type yes to apply it, or anything else to leave it waiting: {}\n> ",
-        render::plain(&what)
-    ));
-    if answer.trim() != "yes" {
+    if dialog {
+        let question = format!(
+            "{}\n\nPress OK only if you asked for this just now.",
+            render::plain(&what)
+        );
+        if !connector.confirm(&question) {
+            // Their own choice: said, not reported as a problem.
+            sink.out("Not approved. Nothing was changed.");
+            return exit::REFUSED;
+        }
+    } else if connector
+        .ask_line(&format!(
+            "Type yes to apply it, or anything else to leave it waiting: {}\n> ",
+            render::plain(&what)
+        ))
+        .trim()
+        != "yes"
+    {
         sink.err(
             "dnetctl: not approved. Nothing was changed. 'dnetctl reject <id>' drops the change; \
              otherwise it is dropped after ten minutes.",

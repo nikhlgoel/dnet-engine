@@ -569,6 +569,20 @@ pub enum IpcError {
     },
 }
 
+#[cfg(test)]
+mod held_wording {
+    /// T269 - the window starts the approval of the change named here (`apps/dnet-tray/src/lib/held.ts`).
+    #[test]
+    fn a_held_change_names_itself_the_way_the_window_reads_it() {
+        let said = super::IpcError::ApprovalRequired {
+            id: "c1".to_string(),
+            what: "Adding a server".to_string(),
+        }
+        .to_string();
+        assert!(said.contains("(change c1)"), "{said}");
+    }
+}
+
 fn invalid(detail: impl Into<String>) -> IpcError {
     IpcError::InvalidRequest {
         detail: detail.into(),

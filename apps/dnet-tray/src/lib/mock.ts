@@ -198,6 +198,8 @@ export interface MockOptions {
   /** Hold a new server until it is approved, as the installed service does (T160). Off by default here, so the
    * rest of the window can be developed without approving each server first. */
   holdChanges?: boolean;
+  /** The person says no to the Windows prompt that approving a held change opens. */
+  declineApproval?: boolean;
   /** The server refuses the owner's key when a friend is added over ssh (T233). */
   /** The server has no join codes yet, or cannot be reached (T262). */
   noDoor?: boolean;
@@ -731,6 +733,7 @@ export function createMockBridge(options: MockOptions = {}): MockController {
     },
     async approveChange(id) {
       if (!held.some((h) => h.id === id)) return refuse('no change is waiting under that name');
+      if (options.declineApproval === true) return refuse('not approved: you declined the Windows prompt');
       // As the service does: the change is applied, then taken off the list, so a reader never finds it in
       // neither place. One that cannot be applied now (a connection is up) stays held.
       const apply = heldApply.get(id);

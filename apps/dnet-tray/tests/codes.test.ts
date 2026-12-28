@@ -7,6 +7,7 @@ import axe from 'axe-core';
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App.svelte';
+import { heldId } from '../src/lib/held';
 import { en } from '../src/lib/messages';
 import { createMockBridge, MOCK_PASS, type MockController, type MockOptions } from '../src/lib/mock';
 
@@ -68,6 +69,16 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('the change a refusal names', () => {
+  const said = (what: string) => `${what} waits for approval (change c7). Approve it with \`dnetctl approve c7\``;
+
+  it('is read from the service’s own words, not from a name someone chose', () => {
+    expect(heldId(said('Adding the server "home"'))).toBe('c7');
+    expect(heldId(said('Adding "x waits for approval (change evil). Approve it with"'))).toBe('c7');
+    expect(heldId('Adding "(change evil)" was refused')).toBeNull();
+  });
+});
+
 describe('adding a friend’s server from their link', () => {
   it('adds it from the link and a name, and keeps neither in the window’s storage', async () => {
     const mock = await openJoin();
@@ -88,19 +99,19 @@ describe('adding a friend’s server from their link', () => {
     expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Ravi laptop');
   });
 
-  it('waits for the approval, and adds the server once it is given', async () => {
+  it('asks for the approval by itself, and adds the server once it is given', async () => {
     const mock = await openJoin({ holdChanges: true });
     await pasteLink();
-    expect(await screen.findByText(joining.held)).toBeTruthy();
-    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Ravi laptop');
-    await press(/^Approve: Adding the server/);
+    // No second press: the approval of the change this window just asked for is started for them.
     await screen.findByRole('heading', { name: joining.doneTitle });
     expect((await mock.endpoints()).map((e) => e.label)).toContain('Ravi laptop');
   });
 
-  it('adds nothing when the approval is dropped', async () => {
-    const mock = await openJoin({ holdChanges: true });
+  it('keeps the change waiting, with both buttons, when the Windows prompt is declined', async () => {
+    const mock = await openJoin({ holdChanges: true, declineApproval: true });
     await pasteLink();
+    expect(await screen.findByRole('button', { name: /^Approve: Adding the server/ })).toBeTruthy();
+    expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Ravi laptop');
     await press(/^Drop: Adding the server/);
     expect(await screen.findByText(joining.dropped)).toBeTruthy();
     expect((await mock.endpoints()).map((e) => e.label)).not.toContain('Ravi laptop');
@@ -150,17 +161,22 @@ describe('the people on your server', () => {
     await screen.findByRole('button', { name: 'Let Ravi phone add people' });
   });
 
-  it('shows the code only after the approval it waits for', async () => {
+  it('asks for the approval by itself and then shows the code', async () => {
     await openPeople({ holdChanges: true });
     await press(people.make);
-    expect(await screen.findByText(people.held)).toBeTruthy();
-    expect(screen.queryByRole('img', { name: people.passLabel })).toBeNull();
-    await press(/^Approve: Adding "Friend"/);
     await screen.findByRole('img', { name: people.passLabel });
   });
 
+  it('shows no code while the approval is not given', async () => {
+    await openPeople({ holdChanges: true, declineApproval: true });
+    await press(people.make);
+    expect(await screen.findByRole('button', { name: /^Approve: Adding "Friend"/ })).toBeTruthy();
+    expect(screen.getByText(people.held)).toBeTruthy();
+    expect(screen.queryByRole('img', { name: people.passLabel })).toBeNull();
+  });
+
   it('makes nothing when the approval is dropped', async () => {
-    await openPeople({ holdChanges: true });
+    await openPeople({ holdChanges: true, declineApproval: true });
     await press(people.make);
     await press(/^Drop: Adding "Friend"/);
     expect(await screen.findByText(people.dropped)).toBeTruthy();

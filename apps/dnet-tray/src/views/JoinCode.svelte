@@ -2,6 +2,7 @@
   /** T269 — add a friend's server from the link they send, or the text of their code (ADR-0019). */
   import PendingChanges from '../components/PendingChanges.svelte';
   import type { AppState } from '../lib/app.svelte';
+  import { heldId } from '../lib/held';
   import { en } from '../lib/messages';
 
   let { app }: { app: AppState } = $props();
@@ -18,6 +19,7 @@
   let dropped = $state(false);
   let done = $state(false);
   let asked = $state(0);
+  let start = $state<string | null>(null);
 
   const connected = $derived(app.tunnelUp);
 
@@ -45,6 +47,7 @@
       link = '';
       held = true;
       asked += 1;
+      start = heldId(outcome.reason);
     } else {
       error = outcome.reason;
     }
@@ -77,7 +80,7 @@
       </div>
     </div>
   {:else if held}
-    <PendingChanges {app} {asked} onsettled={() => void settled()} />
+    <PendingChanges {app} {asked} {start} onsettled={() => void settled()} />
     <p class="notice" role="status">{t.held}</p>
   {:else}
     <form class="form" onsubmit={add}>
