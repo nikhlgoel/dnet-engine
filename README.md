@@ -3,7 +3,7 @@
 A self-hosted tunnel client for Windows that keeps a computer connected on unreliable or restrictive networks.
 Your traffic goes through a server **you** run, using whichever of three connection methods works where you are.
 
-[Website](https://nikhlgoel.github.io/dnet-engine/) ·
+[Website](https://dnetengine.vercel.app) ·
 [Download](https://github.com/nikhlgoel/dnet-engine/releases) ·
 [Changelog](CHANGELOG.md)
 

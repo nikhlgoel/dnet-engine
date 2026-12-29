@@ -16,7 +16,6 @@ mod lint_branding;
 mod log_hygiene;
 mod pins;
 mod server_cores;
-mod site_facts;
 mod spdx;
 mod stage_installer;
 mod static_runtime;
