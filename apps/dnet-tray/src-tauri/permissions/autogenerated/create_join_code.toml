@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-create-join-code"
+description = "Enables the create_join_code command without any pre-configured scope."
+commands.allow = ["create_join_code"]
+
+[[permission]]
+identifier = "deny-create-join-code"
+description = "Denies the create_join_code command without any pre-configured scope."
+commands.deny = ["create_join_code"]

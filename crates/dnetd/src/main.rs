@@ -21,6 +21,9 @@
 
 // Reached only through the Windows service entry points today; the Linux entry point
 // will use them too. Their unit tests run on every platform.
+// The list of blocked names the transport program reads (T252).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod adblock;
 // What a person can safely hand over to explain a failure (T112); reached through the service.
 #[cfg_attr(not(windows), allow(dead_code))]
 mod app_watch;
@@ -30,15 +33,20 @@ mod approval;
 // yet (the next step wires it to GetComponents), so it is unused on every platform until then.
 #[allow(dead_code)]
 mod components;
+// The panic hook, and what ends the process when an essential task dies (T247).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod configure;
 mod devices;
 mod diagnostics;
 #[cfg_attr(not(windows), allow(dead_code))]
 mod domain;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod fatal;
 // `dnetd install`, `uninstall` and `stop` (T114); the words are read on every platform.
 mod install;
 mod intent;
+// T262: join codes and the people on a server.
+mod members;
 // The person's kill-switch choice, remembered (T161).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod killswitch;
@@ -102,6 +110,9 @@ mod stream_probe;
 // Brings one tunnel up and down; used by the real effects (T126).
 #[cfg_attr(not(windows), allow(dead_code))]
 mod tunnel;
+// The program's own update: check, download, verify, install (T248, ADR-0014).
+#[cfg_attr(not(windows), allow(dead_code))]
+mod update;
 
 #[cfg(windows)]
 mod console;
@@ -151,6 +162,7 @@ fn main() -> anyhow::Result<()> {
     if let Some(note) = log_note {
         tracing::warn!("{note}");
     }
+    fatal::log_panics();
 
     #[cfg(windows)]
     {
@@ -173,7 +185,11 @@ fn main() -> anyhow::Result<()> {
 /// Run the control listener in the foreground until Ctrl-C.
 #[cfg(windows)]
 fn run_console() -> anyhow::Result<()> {
-    tracing::info!("dnetd starting in console mode");
+    tracing::info!(
+        version = VERSION,
+        windows = %windows_version(),
+        "dnetd starting in console mode"
+    );
     let runtime = tokio::runtime::Runtime::new()?;
     // The orchestrator spawns its tasks when the service is built, so a runtime must be current.
     let _entered = runtime.enter();
@@ -199,6 +215,31 @@ fn run_console() -> anyhow::Result<()> {
         service.finish_quit();
     });
     Ok(())
+}
+
+/// The version of this program, for the line the log starts with (T247).
+#[cfg(windows)]
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+/// Which Windows this is, as `10.0.26300`: what a person reporting a problem is asked first, so the log says it
+/// (T247). `RtlGetVersion`, because the older call answers with what the program's manifest claims to support.
+#[cfg(windows)]
+pub(crate) fn windows_version() -> String {
+    use windows::Wdk::System::SystemServices::RtlGetVersion;
+    use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
+
+    let mut info = OSVERSIONINFOW {
+        dwOSVersionInfoSize: std::mem::size_of::<OSVERSIONINFOW>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: `info` is a valid, writable structure that says its own size.
+    if unsafe { RtlGetVersion(&mut info) }.is_err() {
+        return "unknown".to_owned();
+    }
+    format!(
+        "{}.{}.{}",
+        info.dwMajorVersion, info.dwMinorVersion, info.dwBuildNumber
+    )
 }
 
 /// How long stopping the service may wait for the tunnel to come down.
@@ -236,6 +277,8 @@ pub(crate) fn build_service() -> std::sync::Arc<service_impl::DnetService> {
     // Left on before this start (a reboot, an update, a crash): connect again (T147). Only after
     // recovery, and only through an orchestrator that recovery allowed to exist.
     service.resume_if_left_on();
+    // Started by an update: say how it went and open the window again (T248).
+    service.reopen_window_after_update();
     let service = std::sync::Arc::new(service);
     // Record what each part of the connection is doing, once a second, so the parts' ages are true (T170).
     service.keep_components_current();
@@ -271,4 +314,17 @@ pub(crate) fn listening(
     service: &std::sync::Arc<service_impl::DnetService>,
 ) -> std::sync::Arc<dyn dnet_ipc::service::Service> {
     std::sync::Arc::clone(service) as std::sync::Arc<dyn dnet_ipc::service::Service>
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_windows_version_is_read_with_its_build_number() {
+        let version = windows_version();
+        let parts: Vec<u32> = version.split('.').map(|p| p.parse().unwrap()).collect();
+        assert_eq!(parts.len(), 3, "{version}");
+        assert!(parts[0] >= 10 && parts[2] > 0, "{version}");
+    }
 }

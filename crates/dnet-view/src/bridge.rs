@@ -10,28 +10,41 @@
 //! request, then out of scope; it is never logged, never returned, and an error about it says what was
 //! wrong with it, not what it said.
 
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
+
 use dnet_config::credentials::EndpointCredentials;
-use dnet_ipc::client::Reply;
+use dnet_ipc::appupdate::{decode_app_update, AppUpdateState};
+use dnet_ipc::client::{ClientError, Reply};
 use dnet_ipc::netview::{decode_paths, decode_stats};
 use dnet_ipc::protocol::{decode_request, decode_state_snapshot, NewEndpoint, Request};
 use serde_json::{json, Value};
 
 use crate::link::Link;
 use crate::outcome::{from_reply, refused};
-use crate::{lists, snapshot};
+use crate::{app_update, lists, report, snapshot};
 
 /// What a UTF-8 byte-order mark looks like at the start of a file a PowerShell redirect wrote.
 const BOM: &str = "\u{feff}";
 
+/// How long one question of a problem report may take, so a stuck service does not hold the report back.
+const REPORT_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// The commands, over a link to the service.
 pub struct Bridge<L> {
     link: L,
+    /// T262: for each code asked for and not yet handed over, the random text that collects it. It stays on
+    /// this side of the page and is never listed by the service.
+    claims: Mutex<HashMap<(String, String, bool), String>>,
 }
 
 impl<L: Link> Bridge<L> {
     #[must_use]
     pub fn new(link: L) -> Self {
-        Self { link }
+        Self {
+            link,
+            claims: Mutex::default(),
+        }
     }
 
     /// What this build can do, so the window shows a feature it lacks as unavailable and never fakes it.
@@ -189,6 +202,76 @@ impl<L: Link> Bridge<L> {
                 Err("The service did not say that the change was dropped.".to_owned())
             }
         })
+    }
+
+    // ------------------------------------------------------------------ the problem report (T247)
+
+    /// The text a person can send to whoever is helping them. It is always made: a part the service cannot give says so
+    /// instead. `service_state` is what Windows says about the service, which the caller asks.
+    pub async fn problem_report(&self, window_version: &str, service_state: &str) -> Value {
+        let diagnostics = self.asked_within(Request::GetDiagnostics).await;
+        let log = self
+            .asked_within(Request::GetLog {
+                lines: report::LOG_LINES,
+            })
+            .await
+            .and_then(|value| {
+                value
+                    .get("lines")
+                    .and_then(Value::as_array)
+                    .map(|lines| {
+                        lines
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .ok_or_else(|| "the log was not in the expected form".to_owned())
+            });
+        let text = report::assemble(&report::Parts {
+            window_version,
+            service_state,
+            diagnostics,
+            log,
+            known: self.private_names().await,
+        });
+        crate::outcome::done(json!({ "report": text }))
+    }
+
+    /// One answer, or why there is none, within [`REPORT_WAIT`].
+    async fn asked_within(&self, request: Request) -> Result<Value, String> {
+        match tokio::time::timeout(REPORT_WAIT, self.link.call(request)).await {
+            Err(_) => Err("the service did not answer in time".to_owned()),
+            Ok(Err(error)) => Err(error.to_string()),
+            Ok(Ok(Reply::Refused(refusal))) => Err(refusal_text(&refusal.detail)),
+            Ok(Ok(Reply::Done(value))) => Ok(value),
+        }
+    }
+
+    /// The names of this person's servers, their addresses and their networks, so the report can take them out of the
+    /// log even where their shape would not give them away. A name under three characters would take out ordinary text.
+    async fn private_names(&self) -> Vec<String> {
+        let mut names = Vec::new();
+        if let Ok(reply) = self.asked_within(Request::ListEndpoints).await {
+            for item in reply["endpoints"].as_array().into_iter().flatten() {
+                if let Some(label) = item["label"].as_str() {
+                    names.push(label.to_owned());
+                }
+                if let Some(address) = item["address"].as_str() {
+                    names.push(address.to_owned());
+                    if let Some((host, _)) = address.rsplit_once(':') {
+                        names.push(host.to_owned());
+                    }
+                }
+            }
+        }
+        if let Ok(reply) = self.asked_within(Request::GetPaths).await {
+            if let Ok(paths) = decode_paths(&reply.to_string()) {
+                names.extend(paths.paths.into_iter().filter_map(|p| p.name));
+            }
+        }
+        names.retain(|name| name.chars().count() >= 3);
+        names
     }
 
     // ------------------------------------------------------------------ the one control
@@ -383,6 +466,102 @@ impl<L: Link> Bridge<L> {
         })
     }
 
+    // ------------------------------------------------------------------ join codes (T262, ADR-0018)
+
+    /// One request made of `wire`, checked by the service's own grammar before anything is sent, and its answer
+    /// read by `on_done`.
+    async fn checked(
+        &self,
+        wire: Value,
+        on_done: impl FnOnce(&Value) -> Result<Value, String>,
+    ) -> Value {
+        match decode_request(&wire.to_string()) {
+            Ok(request) => from_reply(self.link.call(request).await, on_done),
+            Err(why) => refused(&why.to_string(), "Refused"),
+        }
+    }
+
+    /// The script that turns join codes on, as the service holds it.
+    pub(crate) async fn door_script(&self) -> Result<String, String> {
+        let reply = self.asked_within(Request::DoorScript).await?;
+        reply["script"]
+            .as_str()
+            .filter(|s| {
+                s.starts_with("#!/bin/sh") && s.len() <= dnet_ipc::server_setup::MAX_SCRIPT_CHARS
+            })
+            .map(str::to_owned)
+            .ok_or_else(|| "The service gave no script.".to_owned())
+    }
+
+    /// Add a device called `name` to `endpoint`: what comes back is its pass, to show as a QR or send (ADR-0019).
+    /// The first time it waits for an approval; asked again after it, the pass is handed over.
+    pub async fn create_join_code(&self, endpoint: &str, name: &str, can_invite: bool) -> Value {
+        let asked = (endpoint.to_owned(), name.to_owned(), can_invite);
+        let Some(claim) = self.claim_for(&asked) else {
+            return refused("This computer could not make a random number.", "Refused");
+        };
+        let wire = json!({
+            "request": "CreateJoinCode", "endpoint": endpoint, "name": name, "can_invite": can_invite, "claim": claim,
+        });
+        self.checked(wire, |reply| {
+            // Collected: the next one is a new request.
+            self.claims
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(&asked);
+            let made = dnet_ipc::members::decode_pass_made(&reply.to_string())
+                .map_err(|_| "The service's answer was not what was expected.".to_owned())?;
+            Ok(json!({ "pass": made.pass, "canInvite": made.can_invite }))
+        })
+        .await
+    }
+
+    /// The claim of the code being waited for, or a new one.
+    fn claim_for(&self, asked: &(String, String, bool)) -> Option<String> {
+        let mut claims = self.claims.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(claim) = claims.get(asked) {
+            return Some(claim.clone());
+        }
+        let mut random = [0u8; 16];
+        getrandom::fill(&mut random).ok()?;
+        let claim: String = random.iter().map(|b| format!("{b:02x}")).collect();
+        claims.insert(asked.clone(), claim.clone());
+        Some(claim)
+    }
+
+    /// Who is on `endpoint`, as far as this computer may see.
+    pub async fn list_members(&self, endpoint: &str) -> Value {
+        let wire = json!({ "request": "ListMembers", "endpoint": endpoint });
+        self.checked(wire, |reply| {
+            let list = dnet_ipc::members::decode_member_list(&reply.to_string())
+                .map_err(|_| "The service's answer was not what was expected.".to_owned())?;
+            let view = |m: &dnet_ipc::members::Member| {
+                json!({
+                    "key": m.key, "name": m.name, "owner": m.owner, "canInvite": m.can_invite,
+                    "invitedBy": m.invited_by, "me": m.me,
+                })
+            };
+            Ok(json!({ "me": view(&list.me), "members": list.members.iter().map(view).collect::<Vec<_>>() }))
+        })
+        .await
+    }
+
+    pub async fn remove_member(&self, endpoint: &str, key: &str) -> Value {
+        let wire = json!({ "request": "RemoveMember", "endpoint": endpoint, "key": key });
+        self.checked(wire, applied).await
+    }
+
+    pub async fn set_member_invite(&self, endpoint: &str, key: &str, allowed: bool) -> Value {
+        let wire = json!({ "request": "SetMemberInvite", "endpoint": endpoint, "key": key, "allowed": allowed });
+        self.checked(wire, applied).await
+    }
+
+    /// Take this computer off the server, and the server off this computer.
+    pub async fn leave_server(&self, endpoint: &str) -> Value {
+        let wire = json!({ "request": "LeaveServer", "endpoint": endpoint });
+        self.checked(wire, applied).await
+    }
+
     // ------------------------------------------------------------------ rules (T108)
 
     /// Add a rule: `kind` is `domain`, `domain_suffix`, `ip_cidr` or `application`; `action` is `tunnel` or
@@ -472,6 +651,22 @@ impl<L: Link> Bridge<L> {
                 _ => Err("The service changed the setting but did not say what it costs. Open Settings to see where it stands."
                     .to_owned()),
             }
+            },
+        )
+    }
+
+    // ------------------------------------------------------------------ ad blocking (T252)
+
+    /// Turn the blocking of ads and trackers on or off. It takes effect on a connection that is up.
+    pub async fn set_ad_blocking(&self, block: bool) -> Value {
+        from_reply(
+            self.link.call(Request::SetAdBlocking { block }).await,
+            |reply| {
+                if reply.get("block").and_then(Value::as_bool) == Some(block) {
+                    Ok(json!({}))
+                } else {
+                    Err("The service did not say that the change was made.".to_owned())
+                }
             },
         )
     }
@@ -584,7 +779,55 @@ impl<L: Link> Bridge<L> {
         })
     }
 
-    // ------------------------------------------------------------------ updates
+    // ------------------------------------------------------------------ the program's own update (T248)
+    //
+    // A refusal here names the service's words `detail`, not `reason` (the agreed shape of these four).
+
+    /// The update state for a program's own use (the tray), or `None` when the service cannot say.
+    pub async fn app_update_state(&self) -> Option<AppUpdateState> {
+        self.optional(Request::AppUpdateStatus, |v| {
+            decode_app_update(&v.to_string())
+        })
+        .await
+    }
+
+    /// Where the program's own update stands.
+    pub async fn app_update(&self) -> Value {
+        update_reply(self.link.call(Request::AppUpdateStatus).await)
+    }
+
+    /// Look for a newer release. `install` is the person's button that downloads and installs at once; without
+    /// it this is the window's or tray's own check, which the service keeps quiet and makes at most hourly.
+    pub async fn check_app_update(&self, install: bool) -> Value {
+        update_reply(
+            self.link
+                .call(Request::AppUpdateCheck {
+                    install,
+                    automatic: !install,
+                })
+                .await,
+        )
+    }
+
+    /// "Restart to update".
+    pub async fn install_app_update(&self) -> Value {
+        named_detail(from_reply(
+            self.link.call(Request::AppUpdateInstall).await,
+            |_| Ok(json!({})),
+        ))
+    }
+
+    /// The setting "Check for updates automatically".
+    pub async fn set_automatic_updates(&self, enabled: bool) -> Value {
+        named_detail(from_reply(
+            self.link
+                .call(Request::AppUpdateSetAutomatic { enabled })
+                .await,
+            |_| Ok(json!({})),
+        ))
+    }
+
+    // ------------------------------------------------------------------ connection-method definitions
 
     /// Check for updated connection-method definitions now, because the person asked. The reply says which
     /// network the check goes over (through the tunnel, or directly while disconnected); the result arrives
@@ -621,6 +864,27 @@ impl<L: Link> Bridge<L> {
     }
 }
 
+/// The reply to a question about the update: the state, cleaned, or the refusal.
+fn update_reply(result: Result<Reply, ClientError>) -> Value {
+    named_detail(from_reply(result, |reply| {
+        decode_app_update(&reply.to_string())
+            .map(|state| json!({ "update": app_update::view(&state) }))
+            .map_err(|_| {
+                "The service's account of its updates was not what was expected.".to_owned()
+            })
+    }))
+}
+
+/// An outcome with its words under `detail`.
+fn named_detail(mut outcome: Value) -> Value {
+    if let Some(object) = outcome.as_object_mut() {
+        if let Some(reason) = object.remove("reason") {
+            object.insert("detail".to_owned(), reason);
+        }
+    }
+    outcome
+}
+
 fn refusal_text(detail: &str) -> String {
     if detail.is_empty() {
         "The service declined, and gave no reason.".to_owned()
@@ -642,4 +906,13 @@ fn add_endpoint_request(label: &str, host: &str, credentials: &str) -> Result<Re
     NewEndpoint::new(label, host, credentials)
         .map(|new| Request::AddEndpoint(Box::new(new)))
         .map_err(|e| e.to_string())
+}
+
+/// A change the service says it made, or that it did not say so.
+fn applied(reply: &Value) -> Result<Value, String> {
+    if reply.get("applied").and_then(Value::as_bool) == Some(true) {
+        Ok(json!({}))
+    } else {
+        Err("The service did not say that the change was made.".to_owned())
+    }
 }

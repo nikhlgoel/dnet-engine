@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">DNet</string>
+    <string name="channel_connection">Connection</string>
+    <string name="channel_alerts">Alerts</string>
+    <string name="channel_updates">Updates</string>
+    <string name="notify_connecting">Connecting</string>
+    <string name="notify_connected">Connected</string>
+    <string name="notify_failed">Not connected</string>
+    <string name="notify_failed_say">Traffic is held back</string>
+    <string name="notify_paused">Paused</string>
+    <string name="notify_paused_say">Not protected until it resumes</string>
+    <string name="notify_pause">Pause 5 min</string>
+    <string name="notify_resume">Resume</string>
+    <string name="notify_disconnect">Disconnect</string>
+    <string name="widget_description">DNet’s switch and today’s data</string>
+    <string name="widget_connected">Connected</string>
+    <string name="widget_off">Off</string>
+    <string name="widget_finding">Connecting…</string>
+    <string name="widget_failed">No connection</string>
+    <string name="widget_no_server">No server yet</string>
+    <string name="widget_used">%1$s today</string>
+    <string name="widget_turn_on">Turn DNet on</string>
+    <string name="widget_turn_off">Turn DNet off</string>
+    <string name="notify_revoked_title">DNet was turned off</string>
+    <string name="notify_revoked_text">Another VPN app took over, or it was switched off in Android settings.</string>
+    <string name="notify_lost_title">DNet lost its server</string>
+    <string name="notify_lost_text">Your traffic is held back until it answers again, or until you turn DNet off.</string>
+    <string name="notify_update">A new version of DNet is ready</string>
+</resources>

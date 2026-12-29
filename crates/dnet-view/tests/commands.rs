@@ -348,6 +348,27 @@ async fn opting_out_returns_what_it_costs_in_the_services_words() {
 }
 
 #[tokio::test]
+async fn the_ad_blocking_switch_sends_the_choice_and_believes_only_an_echo_of_it() {
+    let link = echo_ok(json!({ "block": false }));
+    let seen = link.seen.clone();
+    assert_eq!(
+        Bridge::new(link).set_ad_blocking(false).await,
+        json!({ "ok": true })
+    );
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![Request::SetAdBlocking { block: false }]
+    );
+
+    for reply in [json!({}), json!({ "block": true }), json!("yes")] {
+        let out = Bridge::new(echo_ok(reply.clone()))
+            .set_ad_blocking(false)
+            .await;
+        assert_eq!(out["ok"], json!(false), "{reply}");
+    }
+}
+
+#[tokio::test]
 async fn an_opt_out_with_no_consequence_is_malformed_and_is_not_dressed_as_explained() {
     for reply in [
         json!({ "block": false }),
@@ -805,7 +826,7 @@ async fn a_friend_asks_to_join_and_gets_the_text_to_send() {
 async fn an_invite_is_sent_as_pasted_and_names_the_new_server() {
     let link = FakeLink::new(|request| match request {
         Request::AcceptInvite { invite, label } => {
-            assert_eq!(invite, "DNET-INVITE-1:abc");
+            assert_eq!(&**invite, "DNET-INVITE-1:abc");
             assert_eq!(label.as_deref(), Some("Ravi server"));
             done(json!({ "endpoint": SERVER_ID }))
         }
@@ -1361,4 +1382,42 @@ async fn the_toast_reader_reports_why_it_could_not_read() {
     assert!(!err.contains("SENTINEL"), "{err}");
     let link = FakeLink::new(|_| refusal("InvalidRequest", "unknown request"));
     assert!(Bridge::new(link).signals_list().await.is_err());
+}
+
+// ---------------------------------------------------------------------- T262: join codes
+
+#[tokio::test]
+async fn a_code_is_collected_with_the_secret_it_was_asked_for_with() {
+    let calls = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = calls.clone();
+    let link = FakeLink::new(move |_| {
+        if counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            refusal("ApprovalRequired", "waiting for approval")
+        } else {
+            done(json!({ "pass": "DNET-PASS-1:a2V5.aW52aXRl", "can_invite": false }))
+        }
+    });
+    let seen = link.seen.clone();
+    let bridge = Bridge::new(link);
+    bridge.create_join_code(ENDPOINT, "Ravi phone", false).await;
+    let made = bridge.create_join_code(ENDPOINT, "Ravi phone", false).await;
+    assert_eq!(made["ok"], json!(true), "{made}");
+    bridge.create_join_code(ENDPOINT, "Ravi phone", false).await;
+
+    let claims: Vec<String> = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|request| match request {
+            Request::CreateJoinCode { claim, .. } => claim.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(claims[0].len(), 32);
+    assert_eq!(claims[0], claims[1], "asked again after the approval");
+    assert_ne!(claims[1], claims[2], "a new code has a new secret");
+    assert!(
+        !made.to_string().contains(&claims[0]),
+        "it stays off the page"
+    );
 }

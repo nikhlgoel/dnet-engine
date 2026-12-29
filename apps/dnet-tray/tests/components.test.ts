@@ -56,7 +56,7 @@ describe('Status', () => {
   it('shows a failure in words, offers the one action, and announces it assertively', async () => {
     mount({ initial: { state: 'fail', cause: 'NoEndpointReachable' } });
     await screen.findByRole('heading', { level: 1 });
-    const action = await screen.findByRole('button', { name: /check endpoints/i });
+    const action = await screen.findByRole('button', { name: /check your servers/i });
     expect(action).toBeTruthy();
     await waitFor(() => expect(document.querySelector('[role="alert"][aria-live="assertive"]')?.textContent).not.toBe(''));
     expect(await violations()).toEqual([]);
@@ -123,16 +123,31 @@ describe('every view', () => {
     });
   }
 
-  /** In a narrow window the top bar shows only the icons of Servers and Rules (a container query jsdom does not run).
-   * The words are hidden then, so each link must keep its name without them. */
-  it('the links keep their names when their words are hidden in a narrow window', async () => {
+  /** Nothing in the window relies on a picture alone: every place is named in words, and the icons are hidden from a
+   * screen reader. */
+  it('every link of the navigation and the top bar is named in words', async () => {
     mount();
     await screen.findByRole('switch');
-    for (const words of document.querySelectorAll<HTMLElement>('.manage a span')) words.style.display = 'none';
-    for (const name of ['Status', 'Servers', 'Rules', 'Notices', 'Activity', 'Settings']) {
-      expect(screen.getByRole('link', { name })).toBeTruthy();
+    for (const name of ['Home', 'Servers', 'Rules', 'Notices', 'Activity', 'Settings']) {
+      const link = screen.getByRole('link', { name });
+      expect(link.textContent?.trim()).toBe(name);
+      expect(link.querySelector('svg')?.closest('[aria-hidden="true"]')).not.toBeNull();
     }
     expect(await violations()).toEqual([]);
+  });
+
+  it('the bar is icons: only the open page shows its name, the others say theirs on hover (T257)', async () => {
+    mount();
+    await screen.findByRole('switch');
+    await go('Activity');
+    const nav = screen.getByRole('navigation');
+    for (const link of within(nav).getAllByRole('link')) {
+      const open = link.getAttribute('aria-current') === 'page';
+      const name = link.textContent!.trim();
+      expect(link.querySelector('.word')!.classList.contains('shown'), name).toBe(open);
+      expect(link.getAttribute('title'), name).toBe(open ? null : name);
+    }
+    expect(within(nav).getAllByRole('link')).toHaveLength(5);
   });
 
   /** FR-033, Principle VI: what the obfuscation hides, and what it does not, said where a person looks for it. */
@@ -192,10 +207,10 @@ describe('every view', () => {
     const text = items.map((i) => i.textContent ?? '').join('\n');
     expect(text).toMatch(/Working/);
     expect(text).toMatch(/for \d+ (s|min|h)/);
-    // The kind and the name of a part are two words, not one: "Network Wi-Fi", never "NetworkWi-Fi" (a screen reader reads
-    // the text, and the space inside a span is dropped by the compiler).
-    expect(text).toMatch(/Network [A-Za-z]/);
-    expect(text).not.toMatch(/Network[A-Za-z]/);
+    // A network is named the way a person knows it, never by the system's interface number.
+    const names = items.map((i) => i.querySelector('.title')?.textContent);
+    expect(names).toEqual(['Wi-Fi, Hostel-5G', 'Ethernet', 'Connection']);
+    expect(text).not.toMatch(/interface-\d|\bsession\b/);
     expect(await violations()).toEqual([]);
   });
 
@@ -289,6 +304,19 @@ describe('Rules: a person adds and removes their own (T108)', () => {
     expect((await mock.rules()).rules.filter((r) => !r.builtin)).toHaveLength(0);
   });
 
+  it('adds a rule for one program, taking the path as Explorer copies it (T256)', async () => {
+    const mock = mount();
+    await screen.findByRole('switch');
+    await go('Rules');
+    await screen.findByRole('table');
+    await fireEvent.change(screen.getByLabelText(/^match$/i), { target: { value: 'application' } });
+    await fireEvent.input(screen.getByLabelText(/program file/i), { target: { value: '"C:\\Program Files\\Parsec\\parsecd.exe"' } });
+    await fireEvent.change(screen.getByLabelText(/^send it$/i), { target: { value: 'bypass' } });
+    await fireEvent.click(screen.getByRole('button', { name: /add rule/i }));
+    await screen.findByText('Program C:\\Program Files\\Parsec\\parsecd.exe');
+    expect(await violations()).toEqual([]);
+  });
+
   it('built-in rules have no remove button', async () => {
     mount();
     await screen.findByRole('switch');
@@ -379,6 +407,49 @@ describe('Settings: the kill switch (T161)', () => {
     await fireEvent.click(toggle);
     expect(await screen.findByText('the service is busy')).toBeTruthy();
     expect(toggle.checked).toBe(false);
+  });
+});
+
+describe('Settings: ad blocking (T252)', () => {
+  const adSwitch = () => screen.findByRole('switch', { name: /block ads and trackers/i }) as Promise<HTMLInputElement>;
+
+  it('is on, says how much is blocked, and can be turned off and on while connected', async () => {
+    const mock = mount({ initial: { state: 'ok' } });
+    const set = vi.spyOn(mock, 'setAdBlocking');
+    await screen.findByRole('switch');
+    await go('Settings');
+    const toggle = await adSwitch();
+    expect(toggle.checked).toBe(true);
+    expect(toggle.disabled).toBe(false);
+    expect(screen.getByText(/431,207 addresses/)).toBeTruthy();
+    await fireEvent.click(toggle);
+    await waitFor(() => expect(set).toHaveBeenCalledWith(false));
+    await waitFor(() => expect(toggle.checked).toBe(false));
+    expect(screen.queryByText(/431,207/)).toBeNull();
+    await fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.checked).toBe(true));
+    expect(await violations()).toEqual([]);
+  });
+
+  it('stays as it was, with the reason, when the service refuses', async () => {
+    const mock = mount();
+    vi.spyOn(mock, 'setAdBlocking').mockResolvedValue({ ok: false, reason: 'the choice could not be saved' });
+    await screen.findByRole('switch');
+    await go('Settings');
+    const toggle = await adSwitch();
+    await fireEvent.click(toggle);
+    await waitFor(() => expect(screen.getByText('the choice could not be saved')).toBeTruthy());
+    expect(toggle.checked).toBe(true);
+  });
+
+  it('is not shown for a service that has none', async () => {
+    const mock = mount();
+    const rules = await mock.rules();
+    vi.spyOn(mock, 'rules').mockResolvedValue({ ...rules, adBlocking: null });
+    await screen.findByRole('switch');
+    await go('Settings');
+    await waitFor(() => expect(screen.getByRole('switch', { name: /encrypted name lookups/i })).toBeTruthy());
+    expect(screen.queryByRole('switch', { name: /block ads/i })).toBeNull();
   });
 });
 
@@ -543,7 +614,7 @@ describe('A page that needs the connection off says so and lets it be turned off
   it('Servers: the note has a Disconnect button, and pressing it unlocks the page', async () => {
     const bridge = mount({ initial: { state: 'ok', networks: 'two' } });
     await go('Servers');
-    expect(await screen.findByText(/Disconnect before changing endpoints/)).toBeTruthy();
+    expect(await screen.findByText(/Disconnect before changing servers/)).toBeTruthy();
     const add = screen.getByRole('button', { name: 'Add a server you already have' }) as HTMLButtonElement;
     expect(add.disabled).toBe(true);
     const stabilize = vi.spyOn(bridge, 'stabilize');
@@ -551,7 +622,7 @@ describe('A page that needs the connection off says so and lets it be turned off
     await fireEvent.click(screen.getByRole('button', { name: 'Disconnect now' }));
     expect(stabilize.mock.calls[0]?.[0]).toBe(false);
     await waitFor(() => expect((screen.getByRole('button', { name: 'Add a server you already have' }) as HTMLButtonElement).disabled).toBe(false));
-    expect(screen.queryByText(/Disconnect before changing endpoints/)).toBeNull();
+    expect(screen.queryByText(/Disconnect before changing servers/)).toBeNull();
     expect(screen.queryByRole('button', { name: 'Disconnect now' })).toBeNull();
   });
 

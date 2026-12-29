@@ -230,6 +230,49 @@ describe('subscribe', () => {
     stop();
   });
 
+  it('reads the list again from the start when the program says it was rebuilt', async () => {
+    let backlog = [{ seq: 1, event: 'ProbeStarted', because: 'before the restart' }];
+    const { b } = await bridge((c) => (c === 'activity_backlog' ? backlog : answers[c]));
+    let seen: ActivityItem[] = [];
+    const stop = b.subscribe(
+      () => undefined,
+      (a) => seen.push(a),
+      undefined,
+      () => {
+        seen = [];
+      },
+    );
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    backlog = [{ seq: 1, event: 'ProbeStarted', because: 'after the restart' }];
+    await emit('dnet:backlog');
+    await vi.waitFor(() => expect(seen.map((a) => a.because)).toEqual(['after the restart']));
+    stop();
+  });
+
+  it('keeps an event that arrives while the rebuilt list is on its way', async () => {
+    let answer: Promise<unknown> = Promise.resolve([]);
+    const { b } = await bridge((c) => (c === 'activity_backlog' ? answer : answers[c]));
+    let seen: ActivityItem[] = [];
+    const stop = b.subscribe(
+      () => undefined,
+      (a) => seen.push(a),
+      undefined,
+      () => {
+        seen = [];
+      },
+    );
+    await tick();
+    let release: (value: unknown) => void = () => undefined;
+    answer = new Promise((resolve) => {
+      release = resolve;
+    });
+    await emit('dnet:backlog');
+    await emit('dnet:activity', { seq: 2, event: 'Degraded', because: 'just now' });
+    release([{ seq: 1, event: 'ProbeStarted', because: 'rebuilt' }]);
+    await vi.waitFor(() => expect(seen.map((a) => a.because)).toEqual(['rebuilt', 'just now']));
+    stop();
+  });
+
   it('does not show an event twice when it arrives while the backlog is on its way', async () => {
     let release: (value: unknown) => void = () => undefined;
     const backlog = new Promise((resolve) => {
@@ -366,67 +409,45 @@ describe('changes waiting for approval (T160)', () => {
   });
 });
 
-describe('a friend’s device (T188)', () => {
-  const KEY = 'BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=';
-  const REQUEST = `DNET-DEVICE-REQUEST {"version":1,"name":"Ravi","public_key":"${KEY}"}`;
+describe('adding a person (T269)', () => {
+  const PASS = 'DNET-PASS-1:a2V5.aW52aXRl';
 
   it('asks each command with exactly its own arguments and reads each answer', async () => {
     const { b, calls } = await bridge((c) => {
-      if (c === 'request_join') return { ok: true, name: 'Ravi', text: REQUEST, validForMinutes: 360 };
+      if (c === 'create_join_code') return { ok: true, pass: PASS, canInvite: false };
       if (c === 'accept_invite') return { ok: true, id: 'e2' };
-      if (c === 'prepare_device') return { ok: true, name: 'Ravi', script: '#!/bin/sh\n', validForMinutes: 360 };
-      if (c === 'finish_device') return { ok: true, name: 'Ravi', address: '10.9.0.3', invite: 'DNET-INVITE-1:abc-_1' };
       return answers[c];
     });
-    expect(await b.requestJoin('Ravi')).toEqual({ ok: true, request: { name: 'Ravi', text: REQUEST, validForMinutes: 360 } });
-    expect(await b.acceptInvite('DNET-INVITE-1:abc', 'Mine')).toEqual({ ok: true, id: 'e2' });
-    expect(await b.acceptInvite('DNET-INVITE-1:abc')).toEqual({ ok: true, id: 'e2' });
-    expect(await b.prepareDevice('e1', REQUEST)).toEqual({
-      ok: true,
-      prepared: { name: 'Ravi', script: '#!/bin/sh\n', validForMinutes: 360 },
-    });
-    expect(await b.finishDevice('e1', REQUEST, 'DNET-DEVICE-REPORT {}')).toEqual({
-      ok: true,
-      invited: { name: 'Ravi', address: '10.9.0.3', invite: 'DNET-INVITE-1:abc-_1' },
-    });
-    expect(calls.list.filter(([c]) => /join|invite|device/.test(c))).toEqual([
-      ['request_join', { name: 'Ravi' }],
-      ['accept_invite', { invite: 'DNET-INVITE-1:abc', label: 'Mine' }],
-      ['accept_invite', { invite: 'DNET-INVITE-1:abc', label: null }],
-      ['prepare_device', { endpoint: 'e1', text: REQUEST }],
-      ['finish_device', { endpoint: 'e1', text: REQUEST, report: 'DNET-DEVICE-REPORT {}' }],
+    expect(await b.createJoinCode('e1', 'Ravi', false)).toEqual({ ok: true, made: { pass: PASS, canInvite: false } });
+    expect(await b.acceptInvite(PASS, 'Mine')).toEqual({ ok: true, id: 'e2' });
+    expect(await b.acceptInvite(PASS)).toEqual({ ok: true, id: 'e2' });
+    expect(calls.list.filter(([c]) => /join|invite/.test(c))).toEqual([
+      ['create_join_code', { endpoint: 'e1', name: 'Ravi', canInvite: false }],
+      ['accept_invite', { invite: PASS, label: 'Mine' }],
+      ['accept_invite', { invite: PASS, label: null }],
     ]);
   });
 
-  it('refuses an answer that is not what the contract says, and shows none of it', async () => {
-    const wrong: Array<[string, Record<string, unknown>]> = [
-      ['request_join', { ok: true, name: 'Ravi', text: 'nope', validForMinutes: 1 }],
-      ['request_join', { ok: true, name: "Rav'i", text: REQUEST, validForMinutes: 1 }],
-      ['request_join', { ok: true, name: 'Ravi', text: REQUEST }],
-      ['prepare_device', { ok: true, name: 'Ravi', script: '', validForMinutes: 1 }],
-      ['prepare_device', { ok: true, name: 'Ravi', script: 'x'.repeat(70000), validForMinutes: 1 }],
-      ['finish_device', { ok: true, name: 'Ravi', address: 'x', invite: 'DNET-INVITE-1:abc' }],
-      ['finish_device', { ok: true, name: 'Ravi', address: '10.9.0.3', invite: 'DNET-INVITE-1:a b' }],
-      ['finish_device', { ok: true, name: 'Ravi', address: '10.9.0.3', invite: 'hello' }],
+  it('refuses an answer that is not a pass, and shows none of it', async () => {
+    const wrong: Record<string, unknown>[] = [
+      { ok: true, pass: 'hello', canInvite: false },
+      { ok: true, pass: 'DNET-PASS-1:a b', canInvite: false },
+      { ok: true, pass: `DNET-PASS-1:${'x'.repeat(70000)}`, canInvite: false },
+      { ok: true, pass: PASS },
     ];
-    for (const [command, reply] of wrong) {
-      const { b } = await bridge((c) => (c === command ? reply : answers[c]));
-      const out =
-        command === 'request_join'
-          ? await b.requestJoin('Ravi')
-          : command === 'prepare_device'
-            ? await b.prepareDevice('e1', REQUEST)
-            : await b.finishDevice('e1', REQUEST, 'r');
-      expect(out.ok, `${command} ${JSON.stringify(reply)}`).toBe(false);
-      expect(JSON.stringify(out)).not.toMatch(/DNET-INVITE|DNET-DEVICE-REQUEST|#!\/bin\/sh/);
+    for (const reply of wrong) {
+      const { b } = await bridge((c) => (c === 'create_join_code' ? reply : answers[c]));
+      const out = await b.createJoinCode('e1', 'Ravi', false);
+      expect(out.ok, JSON.stringify(reply).slice(0, 80)).toBe(false);
+      expect(JSON.stringify(out)).not.toContain('DNET-PASS');
       clearMocks();
     }
   });
 
   it('passes a refusal through with the service’s reason and code', async () => {
     const refusal = { ok: false, reason: 'Not now.', code: 'ApprovalRequired' };
-    const { b } = await bridge((c) => (c === 'accept_invite' || c === 'finish_device' ? refusal : answers[c]));
-    expect(await b.acceptInvite('DNET-INVITE-1:abc')).toEqual(refusal);
-    expect(await b.finishDevice('e1', REQUEST, 'r')).toEqual(refusal);
+    const { b } = await bridge((c) => (c === 'accept_invite' || c === 'create_join_code' ? refusal : answers[c]));
+    expect(await b.acceptInvite(PASS)).toEqual(refusal);
+    expect(await b.createJoinCode('e1', 'Ravi', false)).toEqual(refusal);
   });
 });

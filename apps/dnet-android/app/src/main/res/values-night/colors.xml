@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The page draws everything; these show only before it does, and match docs/design/tokens.css. -->
+<resources>
+    <color name="surface">#18211E</color>
+    <color name="mark_arch">#EFE8D4</color>
+    <color name="mark_inner">#A8B4A7</color>
+    <color name="mark_door">#55E0B3</color>
+    <color name="mark_bar">#7F9388</color>
+    <color name="widget_text">#EDEFE6</color>
+    <color name="widget_text_2">#C6CFC2</color>
+    <color name="widget_glass_top">#A62B3A34</color>
+    <color name="widget_glass_bottom">#99101815</color>
+    <color name="widget_glass_rim">#4DFFFFFF</color>
+    <color name="door_off">#2E7F9388</color>
+    <color name="door_frame">#737F9388</color>
+    <color name="door_on_top">#7CEFC8</color>
+    <color name="door_on_bottom">#1F8A68</color>
+    <color name="door_on_frame">#55E0B3</color>
+    <color name="door_on_glyph">#FFFFFF</color>
+    <color name="door_on_spill">#5955E0B3</color>
+    <color name="door_busy_top">#CBB56A</color>
+    <color name="door_busy_bottom">#6B5E2E</color>
+</resources>

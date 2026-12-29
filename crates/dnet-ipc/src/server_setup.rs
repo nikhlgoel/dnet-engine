@@ -40,7 +40,7 @@ impl ServerKind {
 /// The longest text a person may paste back: what a server prints, with a prompt or two around it.
 pub const MAX_REPORT_CHARS: usize = 32 * 1024;
 /// The longest script a reply may carry.
-pub const MAX_SCRIPT_CHARS: usize = 64 * 1024;
+pub const MAX_SCRIPT_CHARS: usize = 256 * 1024;
 /// The most ports a reply may list.
 pub const MAX_PORTS: usize = 8;
 /// The longest a prepared setup may wait for its report, in seconds (a day).

@@ -1,0 +1,15 @@
+.gradle/
+build/
+app/build/
+local.properties
+keystore.properties
+*.jks
+*.keystore
+# Built by build-android.ps1, never committed.
+app/libs/
+app/src/main/jniLibs/
+app/src/main/assets/web/
+
+# T261 — built by build-android.ps1 from pinned sources.
+app/src/main/assets/page-scripts.json
+app/src/main/assets/THIRD-PARTY-LICENSES.txt

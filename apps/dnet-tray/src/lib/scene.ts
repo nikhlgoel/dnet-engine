@@ -100,9 +100,9 @@ export function slotsFor(width: number, height: number): Slot[] {
   ];
 }
 
-/** The core's radius for a scene of this height. */
+/** The core's radius for a scene of this height: it grows with a large window and stays whole in a small one. */
 export function radiusFor(height: number): number {
-  return Math.max(56, Math.min(height * 0.4, 120));
+  return Math.max(24, Math.min(height * 0.4, 150), Math.min(56, height * 0.48));
 }
 
 /**
@@ -295,7 +295,8 @@ export class Scene {
     const base = radiusFor(H);
     this.lift = easeHover(this.lift, this.hover, dt, still);
     // The hover: a little larger and brighter, drawn by the figure itself, with nothing laid over it.
-    const R = base * (1 + 0.035 * this.lift);
+    // A cube's corners reach further than a sphere's edge, so it is drawn a little smaller to stay inside the canvas.
+    const R = base * (1 + 0.035 * this.lift) * (this.shape === 'cube' ? 0.84 : 1);
 
     // Drifting dust, for depth. Still under reduced motion.
     ctx.fillStyle = c.text3;

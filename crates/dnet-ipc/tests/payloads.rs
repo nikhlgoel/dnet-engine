@@ -1082,6 +1082,7 @@ async fn ipc14_a_slow_reader_is_told_it_missed_events_and_numbering_exposes_the_
     let _ack = read_frame(&mut client).await;
     let first = read_frame(&mut client).await;
     assert_eq!(first["event"], "EventsLost");
+    assert!(first["at_unix_ms"].as_u64().is_some(), "and when: {first}");
     assert!(first["missed"].as_u64().unwrap() > 0);
     assert!(
         !first["because"].as_str().unwrap().trim().is_empty(),

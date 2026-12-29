@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import type { AppState } from '../lib/app.svelte';
   import { en, fill } from '../lib/messages';
   import type { PendingView } from '../lib/model';
@@ -7,13 +7,16 @@
   let {
     app,
     asked = 0,
+    start = null,
     onsettled,
   }: {
     app: AppState;
     /** Raised by the view each time something it asked for was held, so the list is read again at once. */
     asked?: number;
-    /** Told after a change is approved or dropped here, so the view can read what that changed. `applied` is true only when it was approved and applied. */
-    onsettled?: (applied: boolean) => void;
+    /** The change the view has just asked for: its approval is started at once, without a second press (T269). */
+    start?: string | null;
+    /** Told after a change is approved or dropped here, so the view can read what that changed. `applied` is true only when it was approved and applied; `dropped` when the person dropped it. */
+    onsettled?: (applied: boolean, dropped: boolean) => void;
   } = $props();
 
   const t = en.views.pending;
@@ -44,6 +47,21 @@
     void load();
   });
 
+  /** The change already started by itself, so a declined prompt is not opened again. */
+  let started: string | null = null;
+  $effect(() => {
+    const id = start;
+    if (id === null || id === started) return;
+    started = id;
+    untrack(() => {
+      void (async () => {
+        await load();
+        const item = items.find((i) => i.id === id);
+        if (item && busy === null) await approve(item);
+      })();
+    });
+  });
+
   onMount(() => {
     const timer = setInterval(() => void load(), REFRESH_MS);
     return () => clearInterval(timer);
@@ -62,7 +80,7 @@
     busy = null;
     message = outcome.ok ? t.approved : outcome.reason;
     await load();
-    onsettled?.(outcome.ok);
+    onsettled?.(outcome.ok, false);
   }
 
   async function drop(item: PendingView): Promise<void> {
@@ -71,7 +89,7 @@
     busy = null;
     message = outcome.ok ? t.dropped : outcome.reason;
     await load();
-    onsettled?.(false);
+    onsettled?.(false, true);
   }
 </script>
 

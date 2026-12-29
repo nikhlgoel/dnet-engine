@@ -27,6 +27,7 @@ pub mod hysteria2;
 #[cfg(windows)]
 pub mod install_trust;
 pub mod invite;
+mod pack;
 pub mod persist;
 pub mod primary;
 pub mod probe;
@@ -35,10 +36,12 @@ pub mod secret;
 pub mod secret_store;
 pub mod session;
 pub mod tls;
+pub mod transport;
 pub mod trusted_file;
 pub mod tun_routes;
 pub mod uapi;
 pub mod uapi_pipe;
+pub mod update_manifest;
 pub mod write;
 
 pub use endpoint_bypass::ActiveEndpointBypass;

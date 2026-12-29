@@ -1,11 +1,15 @@
-# T114 — build the Windows installer from a version tag and leave it as a DRAFT release for the owner to
-# test and publish. Nothing here publishes anything, signs anything or submits to winget: the rendered
-# winget manifests are attached for the owner to submit once the installer has passed the T114 checks
-#.
+# T114, T247 — build the Windows installer from a version tag and leave it as a DRAFT release for the owner to
+# test and publish. Nothing here publishes anything or submits to winget: the rendered winget manifests are
+# attached for the owner to submit once the installer has passed the T114 checks.
 #
-# Every artifact is attested (build provenance, Sigstore): with no code-signing certificate in v1, the
-# attestation and the published SHA-256 are how a person can check that an installer came from this
-# repository at this commit (`gh attestation verify <file> --repo nikhlgoel/dnet-engine`).
+# The order matters. Every check in CI runs first. The job that compiles other people's code (build) holds no
+# secret; the job that holds the signing key (sign) compiles and runs none of it; the jobs that install and run
+# what was built hold neither the key nor the right to write a release; the job that writes the release runs
+# nothing that was built (`cargo test -p xtask release_facts` holds this file to that).
+#
+# Every artifact is attested (build provenance, Sigstore): with no commercial code-signing certificate, the
+# attestation and the published SHA-256 are how a person can check that an installer came from this repository at
+# this commit (`gh attestation verify <file> --repo nikhlgoel/dnet-engine`).
 
 name: Release (draft)
 
@@ -25,23 +29,38 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   RUSTFLAGS: -D warnings
+  # Exact versions, so that it is known what built a release and no release changes without a commit. Move them
+  # on purpose, and read the notes. GOTOOLCHAIN stops Go from fetching another one by itself.
+  RUST_VERSION: "1.98.1"
+  GO_VERSION: "1.27.5"
+  GOTOOLCHAIN: local
 
 jobs:
+  # Formatting, lint, tests (also the elevated ones), the window's types, tests and build, the window shell.
+  ci:
+    name: Every CI check
+    uses: ./.github/workflows/ci.yml
+
+  advisories:
+    name: Known vulnerabilities and licences
+    uses: ./.github/workflows/advisories.yml
+
   # The Linux programs a person's own server downloads while it is being set up, built from the same
   # pinned commits as the client's cores, with the checksums the setup script demands. They are release
   # assets (static files); the installer ships server-pins.json, which names them.
   server-cores:
     name: Server cores (Linux, amd64 and arm64)
     runs-on: ubuntu-latest
-    outputs:
-      version: ${{ steps.version.outputs.version }}
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: actions/checkout@v7
+      - name: Rust, the pinned version
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      - uses: actions/setup-go@v6
+      - uses: actions/setup-go@v7
         with:
-          go-version: stable
+          go-version: ${{ env.GO_VERSION }}
       - name: The version
         id: version
         run: |
@@ -65,35 +84,34 @@ jobs:
       id-token: write
       attestations: write
 
-  installer:
-    name: Windows installer
-    needs: server-cores
+  # Everything is compiled here, unsigned, with no secret in reach.
+  build:
+    name: Build (unsigned)
+    needs: [ci, advisories, server-cores]
     runs-on: windows-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     env:
       # The workflow-level RUSTFLAGS replaces `.cargo/config.toml`, so the C runtime is linked in here too (T197): the
       # service and the command-line tool get it from `stage-installer`, the tray program from this. A program that
       # still needs the Visual C++ runtime fails the checks below.
       RUSTFLAGS: -D warnings -C target-feature=+crt-static
-    # A release tag runs in the environment `release`, which holds the signing key and is restricted to release tags
-    # and to the owner's approval; any other run (a branch, a manual dispatch) runs in `release-test`, which has no
-    # secrets and no restriction (docs/release-signing.md).
-    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-test' }}
-    permissions:
-      contents: write # the draft release
-      id-token: write # the attestation
-      attestations: write
     steps:
-      - uses: actions/checkout@v6
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable
+      - uses: actions/checkout@v7
+      - name: Rust, the pinned version
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup default $env:RUST_VERSION
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
-      # The cores are built from their pinned commits; the Go toolchain they declare is fetched as needed.
-      - uses: actions/setup-go@v6
+      # The cores are built from their pinned commits with this Go.
+      - uses: actions/setup-go@v7
         with:
-          go-version: stable
-      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5
+          go-version: ${{ env.GO_VERSION }}
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           version: 12.4.2
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
           cache: pnpm
@@ -106,6 +124,10 @@ jobs:
           $cargo = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
           $tauri = (Get-Content apps/dnet-tray/src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version
           if ($cargo -ne $tauri) { throw "Cargo.toml says $cargo, tauri.conf.json says $tauri" }
+          # The setup window decides between "install" and "update" by its own version.
+          $setup = (Get-Content apps/dnet-setup/tauri.conf.json -Raw | ConvertFrom-Json).version
+          $program = (Select-String -Path apps/dnet-setup/Cargo.toml -Pattern '^version = "(.+)"$').Matches[0].Groups[1].Value
+          if ($cargo -ne $setup -or $cargo -ne $program) { throw "Cargo.toml says $cargo, apps/dnet-setup says $program and $setup" }
           if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$cargo") {
             throw "tag $env:GITHUB_REF_NAME does not match version $cargo"
           }
@@ -121,15 +143,111 @@ jobs:
         run: |
           cargo xtask verify-vendor
           cargo xtask lint-branding
-      - name: Tests
+      - name: Tests, with the fetched programs present
         run: cargo test --workspace
+
+      # The window's packages and crates, before the payload is staged: their licence texts are read from them.
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/dnet-tray
+      - name: The installer template is Tauri's own plus our one change
+        run: cargo xtask nsis-template --check
+      - run: cargo fetch --locked --manifest-path apps/dnet-tray/src-tauri/Cargo.toml
+      - run: cargo fetch --locked --manifest-path apps/dnet-setup/Cargo.toml
+      - name: Stage the payload
+        run: cargo xtask stage-installer
+      - name: Build the page and the tray program
+        working-directory: apps/dnet-tray
+        run: |
+          pnpm build
+          pnpm exec tauri build --no-bundle --config ../../installer/tauri.installer.json
+      # T197: nothing that ships may need a runtime library a clean Windows does not have. `stage-installer` checks the
+      # service and the command-line tool as it builds them; this is the tray program.
+      - name: The tray program needs no runtime Windows lacks
+        run: cargo xtask check-static-runtime apps/dnet-tray/src-tauri/target/release/dnet-tray.exe
+      # T249: the setup window. Built without a payload it is the uninstaller the installer puts beside the program;
+      # the `sign` job makes the downloadable setup program from the same file.
+      - name: Build the setup window
+        shell: pwsh
+        run: |
+          pnpm --dir apps/dnet-tray build:setup
+          if ($LASTEXITCODE -ne 0) { throw 'the setup page was not built' }
+          cargo build --release --locked --manifest-path apps/dnet-setup/Cargo.toml
+          if ($LASTEXITCODE -ne 0) { throw 'the setup window was not built' }
+          cargo xtask check-static-runtime apps/dnet-setup/target/release/dnet-setup.exe
+          if ($LASTEXITCODE -ne 0) { throw 'the setup window needs a runtime Windows lacks' }
+          Copy-Item apps/dnet-setup/target/release/dnet-setup.exe target/payload/app/dnet-uninstall.exe
+
+      - name: Record what built this
+        shell: pwsh
+        run: |
+          @(
+            "commit $env:GITHUB_SHA"
+            (rustc --version)
+            (cargo --version)
+            (go version)
+            "node $(node --version)"
+            "pnpm $(pnpm --version)"
+            (pnpm --dir apps/dnet-tray exec tauri --version)
+            "The Linux server programs were built with go$env:GO_VERSION."
+          ) | Set-Content -Encoding utf8 target/BUILD-TOOLCHAINS.txt
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: unsigned
+          if-no-files-found: error
+          path: |
+            target/payload/
+            target/BUILD-TOOLCHAINS.txt
+            apps/dnet-tray/src-tauri/target/release/dnet-tray.exe
+
+  # Signs what `build` made and packs the installer. No project or dependency code is compiled or run here: the only
+  # programs from outside are the pinned Tauri CLI (from the frozen lock file, with install scripts off) and the NSIS
+  # it uses.
+  sign:
+    name: Sign and pack
+    needs: build
+    runs-on: windows-latest
+    # A release tag runs in the environment `release`, which holds the signing key and is restricted to release tags
+    # and to the owner's approval; any other run (a branch, a manual dispatch) runs in `release-test`, which has no
+    # secrets and no restriction (docs/release-signing.md).
+    environment: ${{ github.ref_type == 'tag' && 'release' || 'release-test' }}
+    outputs:
+      asset: ${{ steps.pack.outputs.asset }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Rust, the pinned version (the bundler asks cargo about the project; nothing is compiled)
+        shell: pwsh
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup default $env:RUST_VERSION
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 12.4.2
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          package-manager-cache: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: unsigned
+          path: unsigned
+      # Only these are taken from the download, to these places: it cannot replace a script or a setting.
+      - name: Put the built files where the bundler looks
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force target, apps/dnet-tray/src-tauri/target/release | Out-Null
+          Copy-Item unsigned/target/payload target/payload -Recurse
+          Copy-Item unsigned/apps/dnet-tray/src-tauri/target/release/dnet-tray.exe apps/dnet-tray/src-tauri/target/release/
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/dnet-tray
+
       # Signing with the project's own key (docs/release-signing.md). Only on a release tag, and only when the
       # repository has the key as secrets: a branch build and a build without the key are unsigned (and still
       # attested below). The key is imported into this runner's certificate store once, as a key that cannot be
       # exported, and the key file is deleted at once; the password is used by this one step and by nothing after
       # it. Later steps sign by the certificate's thumbprint, which is not a secret.
       - name: Prepare the signing key (release tags only, if the repository has one)
-        id: key
         shell: pwsh
         env:
           SIGN_PFX_BASE64: ${{ secrets.SIGN_PFX_BASE64 }}
@@ -137,12 +255,10 @@ jobs:
         run: |
           if ($env:GITHUB_REF_TYPE -ne 'tag') {
             'Not a release tag: this build is never signed with the project key.'
-            'signed=false' >> $env:GITHUB_OUTPUT
             exit 0
           }
           if (-not $env:SIGN_PFX_BASE64 -or -not $env:SIGN_PFX_PASSWORD) {
             '::warning title=Unsigned release::The signing key is not set in this repository''s secrets, so this installer is NOT signed with the project key. It is still attested.'
-            'signed=false' >> $env:GITHUB_OUTPUT
             exit 0
           }
           if (-not (Test-Path installer/signing-cert.sha256)) {
@@ -168,7 +284,6 @@ jobs:
           "DNET_SIGN_THUMBPRINT=$($imported.Thumbprint)" >> $env:GITHUB_ENV
           "DNET_EXPECT_SHA256=$((Get-Content installer/signing-cert.sha256 -Raw).Trim())" >> $env:GITHUB_ENV
           'DNET_SIGNING=on' >> $env:GITHUB_ENV
-          'signed=true' >> $env:GITHUB_OUTPUT
 
       # A rehearsal of the above with a key made here and thrown away (only when asked for, never on a tag): it runs
       # the whole signing path (signing by thumbprint, Tauri's sign command, the check, the install test's comparison
@@ -187,24 +302,15 @@ jobs:
           'DNET_SIGNING=on' >> $env:GITHUB_ENV
           'DNET_REHEARSAL=yes' >> $env:GITHUB_ENV
 
-      - name: Stage the payload
-        run: cargo xtask stage-installer
-
-      - name: Sign the service and the command-line tool
+      - name: Sign the service, the command-line tool and the uninstall window
         if: env.DNET_SIGNING == 'on'
         shell: pwsh
-        run: installer/Sign-Files.ps1 target/payload/app/dnetd.exe target/payload/app/dnetctl.exe
+        run: installer/Sign-Files.ps1 target/payload/app/dnetd.exe target/payload/app/dnetctl.exe target/payload/app/dnet-uninstall.exe
 
-      - run: pnpm install --frozen-lockfile
+      # Tauri signs the tray program and the installer itself through bundle.windows.signCommand, by thumbprint.
+      - name: Pack the installer
+        run: pnpm exec tauri bundle --config ../../installer/tauri.installer.json --bundles nsis
         working-directory: apps/dnet-tray
-      - name: Build the installer
-        run: pnpm installer
-        working-directory: apps/dnet-tray
-        # Tauri signs the tray program and the installer itself through bundle.windows.signCommand, by thumbprint.
-      # T197: nothing that ships may need a runtime library a clean Windows does not have. `stage-installer` checks the
-      # service and the command-line tool as it builds them; this is the tray program.
-      - name: The tray program needs no runtime Windows lacks
-        run: cargo xtask check-static-runtime apps/dnet-tray/src-tauri/target/release/dnet-tray.exe
 
       # Not checked here: the tray program inside the installer. Tauri signs it, packs it, and then restores the loose
       # copy in the build folder, which therefore carries no signature. It is checked on the installed files
@@ -215,43 +321,197 @@ jobs:
         run: |
           $setup = (Get-ChildItem apps/dnet-tray/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1).FullName
           installer/Test-Signature.ps1 -CertSha256 $env:DNET_EXPECT_SHA256 `
-            target/payload/app/dnetd.exe target/payload/app/dnetctl.exe $setup
+            target/payload/app/dnetd.exe target/payload/app/dnetctl.exe target/payload/app/dnet-uninstall.exe $setup
 
-      # The installer is installed on this runner, checked (the service, its recovery, the folders and who may change
-      # them, the signatures of what was installed, that the command-line tool reaches the service), uninstalled, and the
-      # network compared before and after (testing/Invoke-InstallTest.ps1). A runner is an ephemeral machine, so this is
-      # the install test that needs nobody at a keyboard; it never connects to anything.
-      - name: Install it on this runner, check it, uninstall it
+      - name: Name the installer
+        id: pack
         shell: pwsh
-        run: testing/Invoke-InstallTest.ps1
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          $built = Get-ChildItem apps/dnet-tray/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
+          if (-not $built) { throw 'no installer was built' }
+          # SC-012
+          if ($built.Length -gt 60MB) { throw ("installer is {0:N1} MB; the limit is 60 MB" -f ($built.Length / 1MB)) }
+          $name = "DNetEngine-$env:VERSION-x64-setup.exe"
+          if ($env:DNET_REHEARSAL -eq 'yes') { $name = "DNetEngine-$env:VERSION-x64-setup-SIGNING-REHEARSAL-not-the-project-key.exe" }
+          New-Item -ItemType Directory -Force packed | Out-Null
+          Copy-Item $built.FullName "packed/$name"
+          Copy-Item unsigned/target/BUILD-TOOLCHAINS.txt packed/
+          "asset=$name" >> $env:GITHUB_OUTPUT
+
+      # T249 (ADR-0015, ADR-0014): the program people download (the setup window with the installer inside it), and
+      # what the service's updater reads: update.json and its signature, made with the same key and checked against
+      # the certificate the installed service trusts. The window was built, unsigned, by `build`.
+      - name: Make the setup program and the update manifest
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          ASSET: ${{ steps.pack.outputs.asset }}
+        run: |
+          New-Item -ItemType Directory -Force download | Out-Null
+          $name = "DNetEngine-Setup-$env:VERSION.exe"
+          if ($env:DNET_REHEARSAL -eq 'yes') { $name = "DNetEngine-Setup-$env:VERSION-SIGNING-REHEARSAL-not-the-project-key.exe" }
+          installer/Add-SetupPayload.ps1 -Stub unsigned/target/payload/app/dnet-uninstall.exe -Payload "packed/$env:ASSET" -Out "download/$name"
+          # SC-012
+          if ((Get-Item "download/$name").Length -gt 60MB) { throw 'the setup program is over the 60 MB limit' }
+          if ($env:DNET_SIGNING -eq 'on') {
+            installer/Sign-Files.ps1 "download/$name"
+            installer/Test-Signature.ps1 -CertSha256 $env:DNET_EXPECT_SHA256 "download/$name"
+          }
+          if ($env:DNET_REHEARSAL -eq 'yes') {
+            # The script is exercised; what a throwaway key signs is not kept.
+            $copy = Join-Path $env:RUNNER_TEMP "rehearsal/DNetEngine-$env:VERSION-x64-setup.exe"
+            New-Item -ItemType Directory -Force (Split-Path $copy) | Out-Null
+            Copy-Item "packed/$env:ASSET" $copy
+            installer/New-UpdateManifest.ps1 -Installer $copy -OutDir (Split-Path $copy)
+          }
+          elseif ($env:DNET_SIGNING -eq 'on') {
+            installer/New-UpdateManifest.ps1 -Installer "packed/$env:ASSET" -OutDir download -Certificate installer/dnet-engine-signing.cer
+          }
+          else {
+            '::warning title=No update manifest::Without the signing key there is no update.json, so installed copies cannot update to this release.'
+          }
 
       - name: Remove the signing key from this runner
         if: always() && env.DNET_SIGNING == 'on'
         shell: pwsh
         run: Remove-Item -LiteralPath "Cert:\CurrentUser\My\$env:DNET_SIGN_THUMBPRINT" -ErrorAction SilentlyContinue
 
-      - name: Size, checksum and winget manifests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: packed
+          if-no-files-found: error
+          path: packed/
+      # Kept apart from `packed`, which the install and upgrade tests take the NSIS installer from.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: download
+          if-no-files-found: error
+          path: download/
+
+  # The installer is installed on a fresh runner, checked (the service, its recovery, the folders and who may change
+  # them, the signatures of what was installed, that the command-line tool reaches the service), uninstalled, and the
+  # network compared before and after (testing/Invoke-InstallTest.ps1). A runner is an ephemeral machine, so this is
+  # the install test that needs nobody at a keyboard; it never connects to anything.
+  install-test:
+    name: Install, check, uninstall
+    needs: sign
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packed
+          path: packed
+      - name: Install it on this runner, check it, uninstall it
+        shell: pwsh
+        run: testing/Invoke-InstallTest.ps1 -Installer (Get-ChildItem packed/*.exe | Select-Object -First 1).FullName
+
+  # Friends already have a release installed: the new one must keep their saved server.
+  upgrade-test:
+    name: Upgrade from the published release
+    needs: [build, sign]
+    runs-on: windows-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packed
+          path: packed
+      - name: Get the newest published release, and check that this repository built it
+        id: previous
         shell: pwsh
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.build.outputs.version }}
         run: |
-          $built = Get-ChildItem apps/dnet-tray/src-tauri/target/release/bundle/nsis/*-setup.exe | Select-Object -First 1
-          if (-not $built) { throw 'no installer was built' }
-          # SC-012
-          if ($built.Length -gt 60MB) { throw ("installer is {0:N1} MB; the limit is 60 MB" -f ($built.Length / 1MB)) }
+          $releases = gh release list --repo $env:GITHUB_REPOSITORY --exclude-drafts --limit 100 --json tagName | ConvertFrom-Json
+          $tag = $releases.tagName |
+            Where-Object { $_ -match '^v\d+\.\d+\.\d+$' -and $_ -ne $env:GITHUB_REF_NAME -and [version]$_.Substring(1) -le [version]$env:VERSION } |
+            Sort-Object { [version]$_.Substring(1) } -Descending | Select-Object -First 1
+          if (-not $tag) { throw 'no published release to upgrade from was found' }
+          "Upgrading from $tag"
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'DNetEngine-*-x64-setup.exe' --dir previous
+          if ($LASTEXITCODE -ne 0) { throw "the installer of $tag could not be downloaded" }
+          $file = (Get-ChildItem previous/*.exe | Select-Object -First 1).FullName
+          gh attestation verify $file --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw "the installer of $tag has no attestation from this repository" }
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ steps.previous.outputs.tag }}
+          path: previous-source
+          persist-credentials: false
+      # The old service holds "add a server" for a person's approval, so the test writes one with the old version's own
+      # developer tool. Its warnings are not this release's business.
+      - name: Build the tool that saves a test server as the old version does
+        shell: pwsh
+        working-directory: previous-source
+        env:
+          RUSTFLAGS: ''
+        run: |
+          rustup toolchain install $env:RUST_VERSION --profile minimal
+          rustup default $env:RUST_VERSION
+          cargo build --locked -p xtask
+          if ($LASTEXITCODE -ne 0) { throw 'the tool could not be built' }
+      - name: Install the old one, save a server, install the new one over it
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          installer/Test-Upgrade.ps1 -Version $env:VERSION `
+            -Previous (Get-ChildItem previous/*.exe | Select-Object -First 1).FullName `
+            -New (Get-ChildItem packed/*.exe | Select-Object -First 1).FullName `
+            -Seeder previous-source/target/debug/xtask.exe
+
+  # Writes checksums, manifests, the attestation and, for a tag, the draft. It runs nothing that was built.
+  draft:
+    name: Checksums and draft release
+    needs: [build, server-cores, sign, install-test, upgrade-test]
+    runs-on: windows-latest
+    permissions:
+      contents: write # the draft release
+      id-token: write # the attestation
+      attestations: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: packed
+          path: packed
+      - uses: actions/download-artifact@v8
+        with:
+          name: download
+          path: download
+      - uses: actions/download-artifact@v8
+        with:
+          name: server-cores
+          path: server-cores
+      - name: Checksum and winget manifests
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          ASSET: ${{ needs.sign.outputs.asset }}
+        run: |
           New-Item -ItemType Directory -Force dist-release/winget | Out-Null
-          $name = "DNetEngine-$env:VERSION-x64-setup.exe"
-          if ($env:DNET_REHEARSAL -eq 'yes') { $name = "DNetEngine-$env:VERSION-x64-setup-SIGNING-REHEARSAL-not-the-project-key.exe" }
-          Copy-Item $built.FullName "dist-release/$name"
-          $sha = (Get-FileHash "dist-release/$name" -Algorithm SHA256).Hash
-          [IO.File]::WriteAllText("$PWD/dist-release/SHA256SUMS.txt", "$sha  $name`n")
-          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:VERSION/$name"
+          Copy-Item "packed/$env:ASSET", packed/BUILD-TOOLCHAINS.txt dist-release/
+          Copy-Item download/* dist-release/
+          $sha = (Get-FileHash "dist-release/$env:ASSET" -Algorithm SHA256).Hash
+          $sums = Get-ChildItem dist-release/*.exe | Sort-Object Name | ForEach-Object { "{0}  {1}`n" -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash, $_.Name }
+          [IO.File]::WriteAllText("$PWD/dist-release/SHA256SUMS.txt", ($sums -join ''))
+          $url = "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v$env:VERSION/$env:ASSET"
           foreach ($template in Get-ChildItem installer/winget/*.yaml) {
             $text = (Get-Content $template.FullName -Raw).Replace('${VERSION}', $env:VERSION).Replace('${INSTALLER_URL}', $url).Replace('${INSTALLER_SHA256}', $sha)
             if ($text.Contains('${')) { throw "$($template.Name) still has a placeholder" }
             [IO.File]::WriteAllText("$PWD/dist-release/winget/$($template.Name)", $text)
           }
-          ("{0}: {1:N1} MB, SHA-256 {2}" -f $name, ($built.Length / 1MB), $sha) | Write-Output
+          ("{0}: SHA-256 {1}" -f $env:ASSET, $sha) | Write-Output
 
       - uses: actions/attest-build-provenance@v4
         with:
@@ -259,7 +519,7 @@ jobs:
 
       - uses: actions/upload-artifact@v7
         with:
-          name: installer-${{ steps.version.outputs.version }}
+          name: installer-${{ needs.build.outputs.version }}
           path: dist-release/
 
       - name: Draft release
@@ -267,11 +527,18 @@ jobs:
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.build.outputs.version }}
+          ASSET: ${{ needs.sign.outputs.asset }}
         run: |
           Compress-Archive -Path dist-release/winget/* -DestinationPath dist-release/winget-manifests.zip
           # A release holds one file per name: the server programs' checksums get their own, or the upload fails.
-          Copy-Item target/server-cores/SHA256SUMS.txt dist-release/SHA256SUMS-server-cores.txt
-          gh release create "v$env:VERSION" --draft --title "DNet Engine $env:VERSION" --generate-notes `
-            "dist-release/DNetEngine-$env:VERSION-x64-setup.exe" dist-release/SHA256SUMS.txt dist-release/winget-manifests.zip `
-            (Get-ChildItem target/server-cores/*-linux-*).FullName target/server-cores/server-pins.json dist-release/SHA256SUMS-server-cores.txt
+          Copy-Item server-cores/SHA256SUMS.txt dist-release/SHA256SUMS-server-cores.txt
+          # The licences and where the source is, for this version; GitHub adds the list of changes after it.
+          $notes = (Get-Content .github/release-notes.md -Raw).Replace('${VERSION}', $env:VERSION)
+          [IO.File]::WriteAllText("$PWD/dist-release/notes.md", $notes)
+          # The setup program, and update.json with its signature when the release is signed.
+          $download = @(Get-ChildItem download -File | ForEach-Object { "dist-release/$($_.Name)" })
+          gh release create "v$env:VERSION" --draft --title "DNet Engine $env:VERSION" --notes-file dist-release/notes.md --generate-notes `
+            "dist-release/$env:ASSET" @download dist-release/SHA256SUMS.txt dist-release/winget-manifests.zip dist-release/BUILD-TOOLCHAINS.txt `
+            (Get-ChildItem server-cores/*-linux-*).FullName server-cores/server-pins.json dist-release/SHA256SUMS-server-cores.txt `
+            server-cores/THIRD-PARTY-LICENSES-server-cores.txt

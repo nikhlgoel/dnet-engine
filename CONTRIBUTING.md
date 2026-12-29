@@ -23,7 +23,7 @@ Windows-only at run time, but most crates build and test on Linux and macOS too,
 break that.
 
 The window (`apps/dnet-tray`) also needs Node 22 or newer and pnpm. Its shell is a Tauri application: it needs
-Rust 1.90 (Tauri's own minimum) and, to run, Microsoft's WebView2, which Windows 11 includes.
+Rust 1.92 (Tauri needs it) and, to run, Microsoft's WebView2, which Windows 11 includes.
 
 The two transport programs are not committed. `cargo run -p xtask -- fetch-vendor` builds them from pinned source
 and needs **Go**; without them `verify-vendor` and anything that starts a real tunnel cannot run, and everything

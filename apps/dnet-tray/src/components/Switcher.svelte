@@ -88,7 +88,9 @@
     color: var(--c-text);
     width: min(420px, calc(100% - 32px));
     margin-top: 12vh;
-    box-shadow: var(--shadow-dialog);
+    box-shadow:
+      var(--plate-mark),
+      var(--shadow-dialog);
   }
 
   dialog::backdrop {

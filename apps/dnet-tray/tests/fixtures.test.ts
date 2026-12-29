@@ -7,6 +7,7 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { ACTION_FOR_CAUSE, ACTION_LABEL, chips, look, strip } from '../src/lib/describe';
+import { parseMembers, parsePass } from '../src/lib/tauri';
 import {
   FAILURE_CAUSES,
   parseComponents,
@@ -112,6 +113,7 @@ describe('what the Rust side sends', () => {
     ]);
     expect(view.rules[1]?.id).toBe('21111111-2222-4333-8444-555555555555');
     expect(view.encryptedDns).toEqual({ block: true, needsDisclosure: false });
+    expect(view.adBlocking).toEqual({ block: true, names: 431207, updatedUnix: 1798200000 });
   });
 });
 
@@ -232,5 +234,25 @@ describe('the waiting changes', () => {
     expect(view.supported).toBe(false);
     expect(view.overall).toBe('Unknown');
     expect(view.parts).toEqual([]);
+  });
+});
+
+describe('join codes (T262)', () => {
+  const sent = (name: string): Record<string, unknown> => read(name) as Record<string, unknown>;
+
+  it('reads who is on a server, the owner and the friend', () => {
+    const list = parseMembers(sent('members'));
+    expect(list?.me.owner).toBe(true);
+    expect(list?.members.map((m) => [m.name, m.owner, m.canInvite, m.invitedBy, m.me])).toEqual([
+      ['first device', true, true, null, true],
+      ['Ravi phone', false, false, 'first device', false],
+    ]);
+  });
+
+  it('reads a pass, and refuses anything that is not one', () => {
+    expect(parsePass(sent('join-code'))).toEqual({ pass: 'DNET-PASS-1:a2V5.aW52aXRl', canInvite: false });
+    expect(parsePass({ ...sent('join-code'), pass: '<b>' })).toBeNull();
+    expect(parsePass({ ...sent('join-code'), pass: 'DNET-PASS-1:a b' })).toBeNull();
+    expect(parseMembers({ ...sent('members'), me: { name: 'x' } })).toBeNull();
   });
 });

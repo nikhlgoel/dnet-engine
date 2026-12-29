@@ -217,7 +217,7 @@ mod tests {
         hub.set_own_servers([server]);
         let mut s = ProbeSignals::new(hub.clone());
         let t0 = Instant::now();
-        for p in 52000..52030u16 {
+        for p in 42000..42030u16 {
             let mut a = attempt(p);
             a.remote = server;
             a.transport = Transport::Udp;
@@ -226,14 +226,14 @@ mod tests {
         assert!(hub.list().is_empty());
         // The same ports from anyone else are still noticed.
         let mut raised = 0;
-        for p in 52000..52030u16 {
+        for p in 42000..42030u16 {
             raised += usize::from(s.handle(attempt(p), t0, 2_000));
         }
         assert_eq!(raised, 1);
         // And once the server is no longer one of the person's, it is an ordinary address again.
         hub.set_own_servers([]);
         let mut raised = 0;
-        for p in 53000..53030u16 {
+        for p in 43000..43030u16 {
             let mut a = attempt(p);
             a.remote = server;
             raised += usize::from(s.handle(a, t0, 3_000));

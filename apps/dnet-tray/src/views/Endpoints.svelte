@@ -21,6 +21,9 @@
   let credentials = $state('');
   let busy = $state(false);
   let failedToLoad = $state(false);
+  let loaded = $state(false);
+  /** With no server yet, joining a friend's is offered first: it is the shortest way in (T247). */
+  const empty = $derived(loaded && !failedToLoad && list.length === 0);
   /** What this view asked for waits for the person's approval (T160), in words: which, if any. How many times it has asked. */
   let held = $state<string | null>(null);
   let asked = $state(0);
@@ -40,6 +43,7 @@
       error = app.reason(e);
       failedToLoad = true;
     }
+    loaded = true;
   }
 
   onMount(() => {
@@ -106,22 +110,31 @@
   }
 </script>
 
+<!-- The ways to get a server. With none yet, joining a friend's is the main button and these are the quieter two. -->
+{#snippet ways()}
+  <button
+    type="button"
+    class="btn"
+    class:primary={!empty}
+    class:quiet={empty}
+    disabled={locked}
+    onclick={() => {
+      adding = true;
+      held = null;
+    }}>{t.add}</button
+  >
+  <button type="button" class="btn" class:quiet={empty} disabled={locked} onclick={() => app.go('wizard')}>{t.setup}</button>
+  {#if !empty}
+    <button type="button" class="btn" disabled={locked} onclick={() => app.go('joincode')}>{t.join}</button>
+  {/if}
+{/snippet}
+
 <section class="view" aria-labelledby="endpoints-title">
   <div class="head-row">
     <h1 id="endpoints-title">{t.title}</h1>
-    {#if !adding}
+    {#if !adding && !empty}
       <div class="actions">
-        <button
-          type="button"
-          class="btn primary"
-          disabled={locked}
-          onclick={() => {
-            adding = true;
-            held = null;
-          }}>{t.add}</button
-        >
-        <button type="button" class="btn" disabled={locked} onclick={() => app.go('wizard')}>{t.setup}</button>
-        <button type="button" class="btn" disabled={locked} onclick={() => app.go('join')}>{t.join}</button>
+        {@render ways()}
       </div>
     {/if}
   </div>
@@ -140,8 +153,17 @@
     <p class="notice" role="alert">{error}</p>
   {/if}
 
-  {#if list.length === 0 && !failedToLoad}
-    <div class="panel"><p class="empty row">{t.empty}</p></div>
+  {#if empty}
+    <!-- One thing to press; the other two ways are there, and quieter (T250). -->
+    <div class="card nothing">
+      <p class="empty">{t.empty}</p>
+      {#if !adding}
+        <div class="actions">
+          <button type="button" class="btn primary main" disabled={locked} onclick={() => app.go('joincode')}>{t.join}</button>
+          {@render ways()}
+        </div>
+      {/if}
+    </div>
   {:else if failedToLoad}
     <!-- The reason is above; there is no list to show. -->
   {:else}
@@ -151,7 +173,7 @@
           <span class={`dot ${lamp[e.health]}`} aria-hidden="true"></span>
           <div class="text">
             <strong class="disp title">{e.label}</strong>
-            <span class="desc"><span class="num">{e.address}</span> · {t.health[e.health]}</span>
+            <span class="desc facts"><span class="num">{e.address}</span><span>{t.health[e.health]}</span></span>
           </div>
           <span class="chip" class:ok={e.enabled}>{e.enabled ? t.enabled : t.disabled}</span>
           <div class="actions">
@@ -161,7 +183,7 @@
               aria-label={fill(t.addDeviceLabel, { server: e.label })}
               onclick={() => {
                 app.inviteFor = e.id;
-                app.go('invite');
+                app.go('people');
               }}>{t.addDevice}</button
             >
             <button type="button" class="btn" disabled={locked} onclick={() => toggle(e)}>
@@ -217,9 +239,26 @@
     flex-wrap: wrap;
   }
 
+  /* A server: its name and state on the first line, what can be done with it on the second. */
+  .row {
+    flex-wrap: wrap;
+    row-gap: var(--s-2);
+  }
+
   .row .actions {
-    flex: none;
-    flex-wrap: nowrap;
+    flex-basis: 100%;
+    padding-left: calc(var(--dot) + var(--s-5));
+  }
+
+  .facts {
+    display: flex;
+    flex-wrap: wrap;
+    column-gap: var(--s-4);
+  }
+
+  .nothing {
+    gap: var(--s-4);
+    padding: var(--s-5);
   }
 
   .row .chip {
@@ -230,11 +269,4 @@
     gap: var(--s-4);
   }
 
-  /* A narrow window: the state and the actions go under the name instead of squeezing it. */
-  @media (max-width: 640px) {
-    .row {
-      flex-wrap: wrap;
-      gap: var(--s-3);
-    }
-  }
 </style>

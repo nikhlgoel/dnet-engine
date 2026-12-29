@@ -844,10 +844,12 @@ mod tests {
                 let _ = self.0.wait();
             }
         }
-        let _guard = Kill(core.try_wait().ok().flatten().map_or_else(
-            || core,
-            |status| panic!("the core exited at once: {status}"),
-        ));
+        let _guard = Kill(
+            core.try_wait()
+                .ok()
+                .flatten()
+                .map_or(core, |status| panic!("the core exited at once: {status}")),
+        );
 
         // Wait for the API to listen.
         let mut up = false;

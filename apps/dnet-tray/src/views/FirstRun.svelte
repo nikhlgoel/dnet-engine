@@ -36,7 +36,7 @@
       <p>{disclosure.howToOptOut}</p>
     </div>
     <div>
-      <button type="button" class="btn" onclick={() => (step = 2)}>{t.next}</button>
+      <button type="button" class="btn primary main" onclick={() => (step = 2)}>{t.next}</button>
     </div>
   {:else if step === 2}
     <div class="card">
@@ -44,8 +44,11 @@
       <p>{t.endpointNote}</p>
     </div>
     <div class="actions">
+      <!-- Most people starting have no server: that is the one main button (T250). -->
+      <button type="button" class="btn primary main" onclick={() => haveServer(false)}>{t.no}</button>
       <button type="button" class="btn" onclick={() => haveServer(true)}>{t.yes}</button>
-      <button type="button" class="btn" onclick={() => haveServer(false)}>{t.no}</button>
+      <!-- Someone who was sent here by a friend needs no server of their own (T247). -->
+      <button type="button" class="btn quiet" onclick={() => app.go('joincode')}>{t.friend}</button>
     </div>
   {/if}
 </section>
@@ -82,6 +85,7 @@
 
   .actions {
     display: flex;
+    align-items: center;
     gap: var(--s-3);
     flex-wrap: wrap;
   }

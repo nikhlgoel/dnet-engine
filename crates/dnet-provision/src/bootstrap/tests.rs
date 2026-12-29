@@ -297,6 +297,21 @@ fn t218_the_script_asks_for_bbr_only_where_the_kernel_has_it_and_never_fails_the
     assert!(net.contains("set -eu"));
 }
 
+/// T253: the core asks for 8 MB of socket buffer and takes what it is given; a stock kernel gives an ordinary account a
+/// fraction of that, and a burst of a shared screen then overflows it. The limit is raised, never lowered.
+#[test]
+fn t253_the_script_raises_the_socket_buffer_limit_and_never_lowers_it() {
+    let text = script(&plan()).unwrap();
+    let net = net_up(&text);
+    assert!(net.contains("net.core.rmem_max net.core.wmem_max"), "{net}");
+    assert!(net.contains("-lt 8388608"), "only when it is lower: {net}");
+    let line = net
+        .lines()
+        .find(|l| l.contains("sysctl -qw \"$limit=8388608\""))
+        .unwrap();
+    assert!(line.contains("|| true"), "{line}");
+}
+
 fn denied_ranges() -> Vec<dnet_core::rule::IpCidr> {
     EXIT_DENIED_V4
         .iter()
@@ -753,6 +768,31 @@ fn the_account_the_services_run_as_can_reach_the_programs_it_runs() {
     );
 }
 
+/// T251 - the second tunnel program is root on a public port: two capabilities, a read-only system and one device.
+#[test]
+fn the_second_tunnel_program_is_confined_to_what_making_its_device_needs() {
+    let text = script(&plan()).unwrap();
+    let awg = unit(&text, "dnet-awg.service");
+    for want in [
+        "CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE\n",
+        "ProtectSystem=strict\n",
+        "DevicePolicy=closed\n",
+        "DeviceAllow=/dev/net/tun rw\n",
+        "RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK\n",
+        "RestrictNamespaces=yes\n",
+        "ProtectKernelTunables=yes\n",
+        "ProtectKernelModules=yes\n",
+        "ProtectControlGroups=yes\n",
+        "SystemCallArchitectures=native\n",
+        "MemoryDenyWriteExecute=yes\n",
+        "UMask=0077\n",
+    ] {
+        assert!(awg.contains(want), "{want:?} is missing from the unit");
+    }
+    // Hiding every device would hide the one it is there to open.
+    assert!(!awg.contains("PrivateDevices=yes"));
+}
+
 /// The text of one systemd unit the script writes.
 fn unit<'a>(text: &'a str, name: &str) -> &'a str {
     let start = text
@@ -957,7 +997,11 @@ fn obfuscation_headers_that_overlap_are_refused() {
 #[test]
 fn the_firewall_rules_follow_the_ports() {
     let rules = Ports::default().rules();
-    assert_eq!(rules.len(), 4, "the three ports and the exit's range");
+    assert_eq!(
+        rules.len(),
+        5,
+        "the three ports, join codes and the exit's range"
+    );
     let single = |protocol, port| PortRule {
         protocol,
         port,
@@ -966,8 +1010,9 @@ fn the_firewall_rules_follow_the_ports() {
     assert_eq!(rules[0], single(Protocol::Udp, 51820));
     assert_eq!(rules[1], single(Protocol::Udp, 443));
     assert_eq!(rules[2], single(Protocol::Tcp, 443));
+    assert_eq!(rules[3], single(Protocol::Tcp, 80), "join codes (ADR-0018)");
     assert_eq!(
-        rules[3],
+        rules[4],
         PortRule {
             protocol: Protocol::Udp,
             port: 32768,
@@ -979,7 +1024,7 @@ fn the_firewall_rules_follow_the_ports() {
         open_exit: false,
         ..Ports::default()
     };
-    assert_eq!(closed.rules().len(), 3);
+    assert_eq!(closed.rules().len(), 4);
 }
 
 /// A network that lets out only 80 and 443 (a college, an office) blocks 8443 and 44443: the carriers a server is made with are
@@ -1995,6 +2040,11 @@ fn the_carriers_may_reach_only_the_session_unless_the_login_is_a_devices_own_and
         shared_refuse < origin && origin < resolve && resolve < private,
         "rules out of order"
     );
+    // The door's rule (ADR-0018) leads to one port on this machine's loopback and nowhere else.
+    assert!(config.contains(
+        "\"ip_cidr\": [ \"192.0.2.1/32\" ], \"port\": [ 80 ], \"action\": \"route\", \"outbound\": \"direct\", \
+         \"override_address\": \"127.0.0.1\", \"override_port\": 80 }"
+    ));
     for rule in [origin, resolve, private] {
         let line_start = config[..rule].rfind('\n').unwrap();
         let line_end = rule + config[rule..].find('\n').unwrap();
@@ -2007,7 +2057,7 @@ fn the_carriers_may_reach_only_the_session_unless_the_login_is_a_devices_own_and
     // No other rule names a carrier: nothing opens a way the three above do not.
     assert_eq!(
         config.matches("\"reality-in\"").count(),
-        6, // the inbound's tag and the five rules that name it // five rules, and the inbound's own tag
+        7, // six rules, and the inbound's own tag
         "{config}"
     );
     // The route's last word stays "direct" for the users that get past the rules above, so the rules above
@@ -2642,4 +2692,137 @@ fn a_misspelled_rule_in_the_configuration_would_be_caught_by_the_core() {
         String::from_utf8_lossy(&out.stderr)
     );
     assert!(said.contains("rejekt"), "the core's complaint was: {said}");
+}
+
+// ------------------------------------------------------------------ a replaced program (T247)
+
+/// The part of the script that restarts what is still running an old program.
+fn stale_block(text: &str) -> &str {
+    let start = text
+        .find("# ---- a replaced program")
+        .expect("the script looks at what is running");
+    let end = text[start..]
+        .find("# No report is printed")
+        .expect("and then waits for the services");
+    &text[start..start + end]
+}
+
+#[test]
+fn a_replaced_program_is_looked_for_after_the_services_are_started_and_before_they_are_waited_for()
+{
+    let text = script(&plan()).unwrap();
+    let start = text
+        .find("systemctl enable --now dnet-net.service")
+        .unwrap();
+    let firewall = text.find("systemctl restart dnet-net.service").unwrap();
+    let looked = text.find("# ---- a replaced program").unwrap();
+    assert!(start < firewall && firewall < looked);
+    let block = stale_block(&text);
+    let p = plan();
+    assert!(block.contains(&format!(
+        "if stale dnet-primary '{}'; then systemctl restart dnet-primary.service; fi",
+        p.cores.primary_core.sha256
+    )));
+    // Restarting the tunnel program restarts what requires it (the tunnel's measurement origin).
+    assert!(block.contains(&format!(
+        "if stale dnet-awg '{}'; then systemctl restart dnet-awg.service; fi",
+        p.cores.amneziawg.sha256
+    )));
+}
+
+/// Replacing the file does not replace the process: `systemctl enable --now` leaves a running unit alone, so a server
+/// set up again after a security fix kept executing the old program. What runs is read, so a setup that stopped
+/// half-way is repaired by the next one.
+#[test]
+fn only_a_service_still_running_another_program_is_restarted() {
+    let Some(shell) = ["sh", "bash"].into_iter().find(|s| {
+        std::process::Command::new(s)
+            .arg("-c")
+            .arg("exit 0")
+            .output()
+            .is_ok_and(|o| o.status.success())
+    }) else {
+        eprintln!("SKIPPED: no shell on this machine to run the restart check");
+        return;
+    };
+    let text = script(&plan()).unwrap();
+    let p = plan();
+    let (primary, awg) = (p.cores.primary_core.sha256, p.cores.amneziawg.sha256);
+    let old = "0".repeat(64);
+    let cases = [
+        (
+            "both current",
+            "11",
+            primary.as_str(),
+            "22",
+            awg.as_str(),
+            "",
+        ),
+        (
+            "an old primary program",
+            "11",
+            old.as_str(),
+            "22",
+            awg.as_str(),
+            "restart dnet-primary.service\n",
+        ),
+        (
+            "an old tunnel program",
+            "11",
+            primary.as_str(),
+            "22",
+            old.as_str(),
+            "restart dnet-awg.service\n",
+        ),
+        ("neither running", "0", old.as_str(), "0", old.as_str(), ""),
+    ];
+    for (name, primary_pid, primary_runs, awg_pid, awg_runs, expected) in cases {
+        // Stand-ins for the two commands the block asks: which process a unit is, and what that process runs.
+        let fakes = format!(
+            "set -eu\n\
+             systemctl() {{\n\
+               if [ \"$1\" = restart ]; then echo \"restart $2\"; return 0; fi\n\
+               case \"$*\" in *dnet-primary.service) echo {primary_pid} ;; *) echo {awg_pid} ;; esac\n\
+             }}\n\
+             sha256sum() {{\n\
+               case \"$1\" in /proc/11/exe) echo \"{primary_runs}  $1\" ;; /proc/22/exe) echo \"{awg_runs}  $1\" ;; *) return 1 ;; esac\n\
+             }}\n"
+        );
+        let output = run_on_stdin(shell, &["-s"], &format!("{fakes}{}", stale_block(&text)));
+        assert!(
+            output.status.success(),
+            "{name}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert_eq!(String::from_utf8_lossy(&output.stdout), expected, "{name}");
+    }
+}
+
+/// T255: a server whose tunnel service gave up after a few quick crashes stayed down until someone logged in.
+#[test]
+fn t255_the_servers_tunnel_services_are_always_started_again() {
+    let text = script(&plan()).unwrap();
+    for unit in ["dnet-primary.service", "dnet-awg.service"] {
+        let start = text
+            .find(&format!("cat > /etc/systemd/system/{unit}"))
+            .unwrap_or_else(|| panic!("{unit} is written"));
+        let body = &text[start..start + text[start..].find("\nUNIT_EOF\n").unwrap()];
+        for line in ["StartLimitIntervalSec=0", "Restart=always", "RestartSec=2"] {
+            assert!(body.lines().any(|l| l == line), "{unit} has {line}");
+        }
+    }
+}
+
+/// T255: a connection through the tunnel must not agree on segments bigger than the tunnel carries.
+#[test]
+fn t255_tcp_through_the_tunnel_is_fitted_to_its_packet_size() {
+    let text = script(&plan()).unwrap();
+    for direction in ["-i awg0", "-o awg0"] {
+        assert!(
+            text.lines().any(|l| l.contains(direction)
+                && l.contains("--clamp-mss-to-pmtu")
+                && l.contains("FORWARD")),
+            "segments are clamped {direction}"
+        );
+    }
 }

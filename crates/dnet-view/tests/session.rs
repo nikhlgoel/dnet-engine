@@ -77,7 +77,8 @@ fn the_web_view_is_destroyed_after_the_grace_unless_the_window_came_back() {
 #[test]
 fn the_grace_is_two_minutes_and_a_hidden_window_is_asked_about_rarely() {
     assert_eq!(GRACE, Duration::from_secs(120));
-    assert_eq!(poll_interval(true), Duration::from_secs(2));
+    // T254: the service probes once a second, so an open window asks once a second.
+    assert_eq!(poll_interval(true), Duration::from_secs(1));
     assert!(poll_interval(false) >= Duration::from_secs(10));
     assert!(poll_interval(false) > poll_interval(true));
 }

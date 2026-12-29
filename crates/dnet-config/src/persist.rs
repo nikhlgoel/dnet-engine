@@ -144,19 +144,65 @@ pub trait StateFile: Send + Sync {
 /// The saved configuration.
 pub struct ConfigStore {
     file: Box<dyn StateFile>,
+    copy: Option<Box<dyn StateFile>>,
 }
 
 impl ConfigStore {
     pub fn new(file: Box<dyn StateFile>) -> Self {
-        Self { file }
+        Self { file, copy: None }
+    }
+
+    /// Keep a second copy of everything saved in `copy` (T259).
+    pub fn with_copy(mut self, copy: Box<dyn StateFile>) -> Self {
+        self.copy = Some(copy);
+        self
     }
 
     /// The saved configuration, or `None` if nothing was ever saved (a first run).
     pub fn load(&self) -> Result<Option<LoadedConfig>, PersistError> {
-        match self.file.read().map_err(PersistError::Storage)? {
-            None => Ok(None),
-            Some(bytes) => decode(&bytes).map(Some),
+        let Some(bytes) = self.file.read().map_err(PersistError::Storage)? else {
+            return Ok(None); // A file that is gone was removed by a person: the copy does not bring it back.
+        };
+        match decode(&bytes) {
+            Ok(loaded) => {
+                self.keep_copy(&bytes);
+                Ok(Some(loaded))
+            }
+            // Only damage (cut short, zeroed, not the format at all). A file that reads and is refused says
+            // something a person has to see.
+            Err(e @ PersistError::Malformed(_)) => match self.load_copy() {
+                Some(mut loaded) => {
+                    loaded.notes.push(
+                        "the settings file was damaged; the last good copy of it is in use".into(),
+                    );
+                    Ok(Some(loaded))
+                }
+                None => Err(e),
+            },
+            Err(e) => Err(e),
         }
+    }
+
+    fn load_copy(&self) -> Option<LoadedConfig> {
+        decode(&self.copy.as_ref()?.read().ok()??).ok()
+    }
+
+    /// Best effort: the copy must never fail a save. One that cannot be brought up to date is removed, so
+    /// it can never restore something the person has since taken out.
+    fn keep_copy(&self, bytes: &[u8]) {
+        let Some(copy) = &self.copy else { return };
+        if copy.read().ok().flatten().as_deref() == Some(bytes) {
+            return;
+        }
+        if copy.write(bytes).is_err() {
+            let _ = copy.remove();
+        }
+    }
+
+    fn write_both(&self, bytes: &[u8]) -> Result<(), PersistError> {
+        self.file.write(bytes).map_err(PersistError::Storage)?;
+        self.keep_copy(bytes);
+        Ok(())
     }
 
     /// Save `endpoints` and the settings of `profiles`, replacing what was there.
@@ -166,20 +212,20 @@ impl ConfigStore {
         profiles: &[ConnectionProfile],
     ) -> Result<(), PersistError> {
         let bytes = encode(endpoints, profiles)?;
-        self.file.write(&bytes).map_err(PersistError::Storage)
+        self.write_both(&bytes)
     }
 
     /// Write bytes that [`encode_full`] (or [`encode_config`]) produced, replacing what was there.
     /// Those functions read their own output back, so a caller that encodes first and writes second
     /// can fail before anything is touched.
     pub fn save_bytes(&self, bytes: &[u8]) -> Result<(), PersistError> {
-        self.file.write(bytes).map_err(PersistError::Storage)
+        self.write_both(bytes)
     }
 
     /// Save a configuration as it was loaded, replacing what was there.
     pub fn save_config(&self, config: &LoadedConfig) -> Result<(), PersistError> {
         let bytes = encode_config(config)?;
-        self.file.write(&bytes).map_err(PersistError::Storage)
+        self.write_both(&bytes)
     }
 }
 
@@ -975,6 +1021,71 @@ mod tests {
             .iter()
             .filter(|p| p.id.as_str() != "hy2-default")
             .all(|p| p.brutal.is_none()));
+    }
+
+    // ---------------------------------------------------------------- the second copy (T259)
+
+    type Held = Arc<MemoryStateFile>;
+
+    fn with_copy(main: Option<&[u8]>, copy: Option<&[u8]>) -> (ConfigStore, Held, Held) {
+        let main = Arc::new(MemoryStateFile::with_bytes(main.map(<[u8]>::to_vec)));
+        let copy = Arc::new(MemoryStateFile::with_bytes(copy.map(<[u8]>::to_vec)));
+        let store =
+            ConfigStore::new(Box::new(Arc::clone(&main))).with_copy(Box::new(Arc::clone(&copy)));
+        (store, main, copy)
+    }
+
+    #[test]
+    fn t259_a_damaged_settings_file_is_read_from_the_second_copy_and_says_so() {
+        let good = good_text();
+        for damaged in [&b""[..], &[0u8; 64][..], &good.as_bytes()[..good.len() / 2]] {
+            let (store, _, _) = with_copy(Some(damaged), Some(good.as_bytes()));
+            let loaded = store.load().unwrap().unwrap();
+            assert_eq!(loaded.endpoints, endpoints());
+            assert!(
+                loaded.notes.iter().any(|n| n.contains("damaged")),
+                "{:?}",
+                loaded.notes
+            );
+        }
+    }
+
+    #[test]
+    fn t259_every_save_and_every_good_load_keeps_the_second_copy_current() {
+        let (store, main, copy) = with_copy(None, None);
+        store.save(&endpoints(), &profiles()).unwrap();
+        assert_eq!(copy.bytes(), main.bytes());
+
+        let (store, main, copy) = with_copy(Some(good_text().as_bytes()), None);
+        store.load().unwrap().unwrap();
+        assert_eq!(copy.bytes(), main.bytes());
+    }
+
+    /// A file from a newer version is not damage, a missing file is a person's reset, and a copy that is no
+    /// better than the file changes nothing.
+    #[test]
+    fn t259_the_second_copy_is_used_for_damage_only() {
+        let good = good_text();
+        let newer = good.replacen("\"version\": 1", "\"version\": 99", 1);
+        let newer = if newer == good {
+            good.replacen("\"version\":1", "\"version\":99", 1)
+        } else {
+            newer
+        };
+        assert_ne!(newer, good);
+        let (store, _, copy) = with_copy(Some(newer.as_bytes()), Some(good.as_bytes()));
+        assert_eq!(store.load(), Err(PersistError::UnsupportedVersion(99)));
+        assert_eq!(
+            copy.bytes().unwrap(),
+            good.as_bytes(),
+            "the copy is left alone"
+        );
+
+        let (store, _, _) = with_copy(None, Some(good.as_bytes()));
+        assert_eq!(store.load(), Ok(None));
+
+        let (store, _, _) = with_copy(Some(b"nonsense"), Some(b"also nonsense"));
+        assert!(matches!(store.load(), Err(PersistError::Malformed(_))));
     }
 
     // ---------------------------------------------------------------- the encrypted-DNS choice (T071)

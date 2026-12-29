@@ -80,7 +80,9 @@ describe('look: every state says what it is and why (principle 3)', () => {
   });
 
   it('names the method, the tier, the server and the carrying network', () => {
-    expect(look(snap('ok')).facts).toBe('Hysteria 2 · Tier 2 · endpoint-1 · via Hostel-5G');
+    expect(look(snap('ok')).facts).toEqual({ method: 'Hysteria 2', tier: 'Tier 2', server: 'endpoint-1', network: 'Hostel-5G' });
+    // Home's one sentence names the server and the network; method and tier are in the details.
+    expect(look(snap('ok')).sentence).toBe('Your traffic goes through endpoint-1 over Hostel-5G.');
   });
 });
 
@@ -154,10 +156,10 @@ describe('strip', () => {
   it('loss and poor spells are the stream sent through the tunnel when there is one (T239), and say so', () => {
     const [, , loss, stability] = strip(snap('warn'));
     expect(loss).toMatchObject({ value: '5.2', unit: '%', label: 'Loss', none: false });
-    expect(loss?.context).toBe('through the tunnel · last 60 probes');
+    expect(loss?.context).toBe('through the tunnel, last 60 probes');
     expect(loss?.name).toContain('through the tunnel');
     expect(stability?.value).toBe('1 poor spell');
-    expect(stability?.context).toMatch(/^poor right now · /);
+    expect(stability?.context).toMatch(/^poor right now, /);
     expect(stability?.name).toContain('poor right now');
   });
 

@@ -22,8 +22,11 @@ use windows::Win32::Security::{
     OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES, TOKEN_ELEVATION,
     TOKEN_QUERY, TOKEN_USER,
 };
-use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
-use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+use windows::Win32::System::Pipes::{GetNamedPipeClientProcessId, ImpersonateNamedPipeClient};
+use windows::Win32::System::Threading::{
+    GetCurrentThread, OpenProcess, OpenProcessToken, OpenThreadToken,
+    PROCESS_QUERY_LIMITED_INFORMATION,
+};
 
 use crate::authz::ClientIdentity;
 
@@ -131,7 +134,38 @@ unsafe fn read_impersonated_identity() -> Option<ClientIdentity> {
     // OpenAsSelf = true: use the process's own context to open the thread token, so
     // this succeeds even when the impersonated client could not open it.
     OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token).ok()?;
+    identity_of(token)
+}
 
+/// The account of the process that opened the pipe, readable as soon as it has connected (T247).
+///
+/// **For counting connections only.** What a request may do is decided by [`capture_client_identity`], which asks
+/// the pipe itself. A process that cannot be read is reported unauthenticated, and is counted as another account.
+pub fn client_process_identity(handle: RawHandle) -> ClientIdentity {
+    // SAFETY: `handle` is a live named-pipe server handle owned by the caller; `process` and `token` are closed
+    // before returning.
+    unsafe {
+        let mut pid = 0u32;
+        if GetNamedPipeClientProcessId(HANDLE(handle), &mut pid).is_err() {
+            return unauthenticated();
+        }
+        let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
+            return unauthenticated();
+        };
+        let mut token = HANDLE::default();
+        let identity = match OpenProcessToken(process, TOKEN_QUERY, &mut token) {
+            Ok(()) => identity_of(token),
+            Err(_) => None,
+        };
+        let _ = CloseHandle(process);
+        identity.unwrap_or_else(unauthenticated)
+    }
+}
+
+/// Who a token says it is. Closes the token.
+///
+/// SAFETY: `token` is an open access token handle with `TOKEN_QUERY`, owned by the caller and not used again.
+unsafe fn identity_of(token: HANDLE) -> Option<ClientIdentity> {
     let identity = (|| {
         let sid = token_user_sid(token)?;
         let session_id = token_session_id(token).unwrap_or(0);

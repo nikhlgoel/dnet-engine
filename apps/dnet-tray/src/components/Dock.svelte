@@ -1,38 +1,40 @@
 <script lang="ts">
+  /**
+   * T254, T257 — the one navigation: a bar floating above the window's foot, five places as icons, Home in the middle.
+   * Only the place you are on opens into a pill with its name; the others give theirs on hover and to a screen reader.
+   * The page leaves room for the bar, so it covers nothing.
+   */
   import { en } from '../lib/messages';
   import type { ViewId } from '../lib/app.svelte';
   import Icon, { type IconName } from './Icon.svelte';
 
   let { current, onnavigate }: { current: ViewId; onnavigate: (view: ViewId) => void } = $props();
 
-  /**
-   * The bar has three stations and nothing else: Activity on the left, Status in the middle (an icon, larger, the home),
-   * Settings on the right. The grid is `1fr auto 1fr`, so Status is exactly in the middle of the bar whatever the
-   * sides hold, and the bar is exactly in the middle of the window. Servers and Rules are not here: they are
-   * destinations you go to now and then, and live in the top bar (App.svelte).
-   */
-  const stations: { view: ViewId; label: string; icon: IconName; slot: 'l' | 'c' | 'r' }[] = [
-    { view: 'activity', label: en.nav.activity, icon: 'history', slot: 'l' },
-    { view: 'status', label: en.nav.status, icon: 'shield', slot: 'c' },
-    { view: 'settings', label: en.nav.settings, icon: 'gear', slot: 'r' },
+  const stations: { view: ViewId; label: string; icon: IconName; home?: boolean }[] = [
+    { view: 'endpoints', label: en.nav.endpoints, icon: 'servers' },
+    { view: 'rules', label: en.nav.rules, icon: 'route' },
+    { view: 'status', label: en.nav.status, icon: 'home', home: true },
+    { view: 'activity', label: en.nav.activity, icon: 'pulse' },
+    { view: 'settings', label: en.nav.settings, icon: 'sliders' },
   ];
 </script>
 
 <div class="dock">
   <nav aria-label={en.nav.sections}>
     {#each stations as s (s.view)}
+      {@const open = current === s.view}
       <a
         href={`#${s.view}`}
-        class="slot-{s.slot}"
-        aria-label={s.label}
-        title={s.label}
-        aria-current={current === s.view ? 'page' : undefined}
+        class:home={s.home}
+        aria-current={open ? 'page' : undefined}
+        title={open ? undefined : s.label}
         onclick={(event) => {
           event.preventDefault();
           onnavigate(s.view);
         }}
       >
-        <Icon name={s.icon} size={s.slot === 'c' ? 30 : 22} />
+        <span class="glyph" aria-hidden="true"><Icon name={s.icon} size={22} filled={open} /></span>
+        <span class="word" class:shown={open}>{s.label}</span>
       </a>
     {/each}
   </nav>
@@ -40,89 +42,147 @@
 
 <style>
   .dock {
+    position: absolute;
+    right: 0;
+    bottom: var(--s-3);
+    left: 0;
+    z-index: 5;
     display: flex;
     justify-content: center;
-    padding: var(--s-5) var(--s-5) var(--s-4);
+    padding: 0 var(--s-4);
+    pointer-events: none;
   }
 
-  /* A short, rounded bar. Status is lifted out of the middle of its top edge, ringed in the colour of the state;
-     the ring in the ground colour is what makes it look cut out of the bar rather than laid on it. */
   nav {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
-    align-items: center;
-    justify-items: center;
-    width: min(280px, 100%);
-    height: 52px;
-    padding: 0 var(--s-3);
+    display: flex;
+    gap: var(--s-1);
+    max-width: 100%;
+    padding: var(--s-1);
     border: 1px solid var(--c-line);
     border-radius: var(--r-pill);
-    background: var(--c-raised);
-    box-shadow: var(--shadow-dock);
+    background: color-mix(in srgb, var(--c-card) 74%, transparent);
+    -webkit-backdrop-filter: blur(var(--blur-float)) saturate(1.4);
+    backdrop-filter: blur(var(--blur-float)) saturate(1.4);
+    box-shadow:
+      var(--edge-light),
+      var(--shadow-dialog);
+    pointer-events: auto;
+    user-select: none;
   }
 
   a {
-    position: relative;
-    display: inline-flex;
+    display: flex;
     align-items: center;
     justify-content: center;
-    width: 48px;
-    height: 40px;
+    height: var(--nav-h);
+    min-width: var(--nav-w);
+    padding: 0 var(--s-3);
     border-radius: var(--r-pill);
     color: var(--c-text-2);
+    text-decoration: none;
     transition:
-      background var(--dur-1) var(--ease),
-      color var(--dur-1) var(--ease);
+      background var(--dur-3) var(--ease),
+      color var(--dur-1) var(--ease),
+      padding var(--dur-3) var(--ease);
   }
 
   a:hover {
-    background: var(--c-card);
+    background: color-mix(in srgb, var(--c-text) 7%, transparent);
     color: var(--c-text);
   }
 
   a[aria-current='page'] {
+    padding: 0 var(--s-4);
+    background: color-mix(in srgb, var(--c-accent) 18%, transparent);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-accent) 45%, transparent);
     color: var(--c-text);
   }
 
-  /* The current side station has a dot under it: shape, not only colour. */
-  a[aria-current='page']::after {
+  a:active .glyph {
+    transform: scale(0.92);
+  }
+
+  .glyph {
+    position: relative;
+    display: grid;
+    place-items: center;
+    transition: transform var(--dur-1) var(--ease);
+  }
+
+  a[aria-current='page'] .glyph {
+    color: var(--c-accent);
+  }
+
+  /* From another page, a dot on the house says how the connection is, in the colour Home would show. */
+  .home:not([aria-current]) .glyph::after {
     content: '';
     position: absolute;
-    bottom: 3px;
-    left: 50%;
-    width: 4px;
-    height: 4px;
-    margin-left: -2px;
+    top: -2px;
+    right: -3px;
+    width: var(--s-2);
+    height: var(--s-2);
     border-radius: 50%;
-    background: var(--c-accent);
+    background: var(--ambient, transparent);
   }
 
-  .slot-c {
-    width: 68px;
-    height: 68px;
-    margin-top: -22px;
-    border-radius: 50%;
-    color: var(--c-text);
-    background: var(--c-card);
-    box-shadow:
-      0 0 0 5px var(--c-base),
-      0 0 0 6.5px var(--ambient, var(--c-line-strong));
+  /* The name opens out beside the icon of the open page. Closed, it is still there for a screen reader. */
+  .word {
+    max-width: 0;
+    overflow: hidden;
+    opacity: 0;
+    white-space: nowrap;
+    font-family: var(--font-display);
+    font-size: var(--fs-md);
+    font-weight: 600;
+    font-stretch: semi-condensed;
+    letter-spacing: 0.04em;
+    transition:
+      max-width var(--dur-3) var(--ease),
+      margin var(--dur-3) var(--ease),
+      opacity var(--dur-3) var(--ease);
   }
 
-  .slot-c:hover {
-    background: var(--c-raised);
-  }
-
-  .slot-c[aria-current='page']::after {
-    bottom: 11px;
+  .word.shown {
+    max-width: 10em;
+    margin-left: var(--s-2);
+    opacity: 1;
   }
 
   a:focus-visible {
     outline: 2px solid var(--c-focus);
-    outline-offset: 3px;
+    outline-offset: -2px;
   }
 
-  :global([data-motion='reduce']) a {
+  /* A short window: the bar sits lower. */
+  @media (max-height: 520px) {
+    .dock {
+      bottom: var(--s-2);
+    }
+
+    a {
+      height: var(--hit);
+    }
+  }
+
+  /* The narrowest the window goes: less air between the icons, so the name of the open one still fits. */
+  @media (max-width: 420px) {
+    .dock {
+      padding: 0 var(--s-2);
+    }
+
+    a {
+      min-width: var(--hit);
+      padding: 0 var(--s-2);
+    }
+  }
+
+  @media (forced-colors: active) {
+    a[aria-current='page'] {
+      border: 2px solid Highlight;
+    }
+  }
+
+  :global([data-motion='reduce']) :is(a, .glyph, .word) {
     transition: none;
   }
 </style>

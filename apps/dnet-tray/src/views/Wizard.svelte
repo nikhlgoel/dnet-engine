@@ -1,9 +1,11 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import DisconnectNote from '../components/DisconnectNote.svelte';
   import type { AppState } from '../lib/app.svelte';
   import type { PreparedServer, ServerKind } from '../lib/bridge';
   import PendingChanges from '../components/PendingChanges.svelte';
   import { copyText } from '../lib/clipboard';
+  import { WizardFlow } from '../lib/flows.svelte';
   import {
     GUIDES,
     OPTIONS,
@@ -23,45 +25,48 @@
 
   const t = en.wizard;
 
-  type Phase = 'choose' | 'provider' | 'steps';
-  let phase = $state<Phase>('choose');
-  let guideId = $state<GuideId | null>(null);
-  let index = $state(0);
+  /** How often a held server is looked for while the guide waits: it can be approved elsewhere too (`dnetctl`). */
+  const HELD_CHECK_MS = 2000;
 
-  // What the service made for this setup, and the choices the person made for it.
-  let kind = $state<ServerKind | null>(null);
-  let prepared = $state<PreparedServer | null>(null);
-  let preparing = $state(false);
-  let prepareError = $state<string | null>(null);
-
-  let address = $state('');
-  let user = $state(t.defaultUser);
-  let keyFile = $state('');
-  let label = $state(t.defaultName);
-  let report = $state('');
-  let busy = $state(false);
-  let error = $state<string | null>(null);
+  /** The place in the guide is the app's, so looking at another page does not start it again (T247). */
+  const flow = $derived(app.wizard);
   let copied = $state<string | null>(null);
   let copyFailed = $state(false);
 
-  /** How often a held server is looked for while the guide waits: it can be approved elsewhere too (`dnetctl`). */
-  const HELD_CHECK_MS = 2000;
-  /** The name of the server that waits for the person's approval (T160), while it does. */
-  let held = $state<string | null>(null);
-  /** The held server was dropped, or expired, without being added. */
-  let heldDropped = $state(false);
-
-  const guide = $derived(guideId ? GUIDES[guideId] : null);
-  const step = $derived<Step | null>(guide ? (guide.steps[index] ?? null) : null);
+  const guide = $derived(flow.guideId ? GUIDES[flow.guideId] : null);
+  const step = $derived<Step | null>(guide ? (guide.steps[flow.index] ?? null) : null);
   const connected = $derived(app.tunnelUp);
-  const block = $derived(prepared ? wrapForPaste(prepared.script) : '');
-  const connectCommand = $derived(sshCommand(address.trim(), user.trim(), keyFile.trim()));
-  const permissionFix = $derived(keyPermissionFix(keyFile.trim()));
-  const addressOk = $derived(isIpv4AddressText(address.trim()));
+  const block = $derived(flow.prepared ? wrapForPaste(flow.prepared.script) : '');
+  const connectCommand = $derived(sshCommand(flow.address.trim(), flow.user.trim(), flow.keyFile.trim()));
+  const permissionFix = $derived(keyPermissionFix(flow.keyFile.trim()));
+  const addressOk = $derived(isIpv4AddressText(flow.address.trim()));
+
+  $effect(() => flow.save());
+
+  onMount(() => {
+    const f = app.wizard;
+    // The window was closed part way through: the service gives the same setup back for the same kind of server.
+    const ranOut = f.preparedUntil > 0 && Date.now() > f.preparedUntil;
+    if (ranOut) f.prepared = null;
+    if (f.phase === 'steps' && f.kind !== null && f.prepared === null && !f.preparing) {
+      f.expired = ranOut;
+      void prepare(f.kind);
+    }
+    return () => {
+      // Finished: the next visit starts at the beginning.
+      const last = app.wizard.guideId ? GUIDES[app.wizard.guideId].steps[app.wizard.index] : undefined;
+      if (app.wizard.phase === 'steps' && last?.action === 'done') startOver();
+    };
+  });
+
+  function startOver(): void {
+    app.wizard = new WizardFlow();
+    app.wizard.save();
+  }
 
   /** The two kinds of processor, worded for the provider the person chose. */
   const kindChoices = $derived<{ value: ServerKind; name: string }[]>(
-    guideId === 'oracle'
+    flow.guideId === 'oracle'
       ? [
           { value: 'arm64', name: t.kindArm },
           { value: 'amd64', name: t.kindAmd },
@@ -73,35 +78,46 @@
   );
 
   /** Next is allowed once the thing the step needs exists. */
-  const canGoOn = $derived(step?.action === 'kind' ? prepared !== null : true);
+  const canGoOn = $derived(step?.action === 'kind' ? flow.prepared !== null : true);
 
   function choose(id: GuideId): void {
-    guideId = id;
+    flow.guideId = id;
   }
 
   function start(): void {
-    index = 0;
-    phase = 'steps';
+    flow.index = 0;
+    flow.phase = 'steps';
   }
 
   function back(): void {
-    if (index === 0) phase = 'provider';
-    else index -= 1;
+    if (flow.index === 0) flow.phase = 'provider';
+    else flow.index -= 1;
   }
 
   function forward(): void {
-    if (guide && index < guide.steps.length - 1) index += 1;
+    if (guide && flow.index < guide.steps.length - 1) flow.index += 1;
+  }
+
+  async function prepare(chosen: ServerKind): Promise<void> {
+    const f = flow;
+    f.prepareError = null;
+    f.preparing = true;
+    const outcome = await app.bridge.prepareServer(chosen);
+    f.preparing = false;
+    if (outcome.ok && outcome.prepared) {
+      f.prepared = outcome.prepared;
+      f.preparedUntil = Date.now() + outcome.prepared.validForMinutes * 60_000;
+    } else {
+      f.prepareError = outcome.ok ? t.preparing : outcome.reason;
+    }
+    f.save();
   }
 
   async function pickKind(chosen: ServerKind): Promise<void> {
-    kind = chosen;
-    prepared = null;
-    prepareError = null;
-    preparing = true;
-    const outcome = await app.bridge.prepareServer(chosen);
-    preparing = false;
-    if (outcome.ok && outcome.prepared) prepared = outcome.prepared;
-    else prepareError = outcome.ok ? t.preparing : outcome.reason;
+    flow.kind = chosen;
+    flow.prepared = null;
+    flow.expired = false;
+    await prepare(chosen);
   }
 
   async function copy(what: string, text: string): Promise<void> {
@@ -112,24 +128,26 @@
 
   async function submit(event: Event): Promise<void> {
     event.preventDefault();
-    busy = true;
-    error = null;
-    heldDropped = false;
-    const name = label.trim();
-    const outcome = await app.bridge.finishServer({ label: name, host: address.trim(), report });
-    busy = false;
+    const f = flow;
+    f.busy = true;
+    f.error = null;
+    f.heldDropped = false;
+    const name = f.label.trim();
+    const outcome = await app.bridge.finishServer({ label: name, host: f.address.trim(), report: f.report });
+    f.busy = false;
     if (outcome.ok) {
       // The pasted text holds keys: it is dropped as soon as the service has it.
-      report = '';
-      forward();
+      f.report = '';
+      afterAdding(f);
     } else if (outcome.code === 'ApprovalRequired') {
       // Not refused: the service holds the server, and the text with it, until the person approves it. The
       // window's copy is dropped all the same. The service's own words name a command; the guide says it plainly.
-      report = '';
-      held = name;
+      f.report = '';
+      f.held = name;
     } else {
-      error = outcome.reason;
+      f.error = outcome.reason;
     }
+    f.save();
   }
 
   /** How a held change names this server: in quotes, as the service writes it (`shown` in `dnetd`). */
@@ -138,11 +156,12 @@
   }
 
   /** To the step after the one that adds the server, wherever the person is in the guide now. */
-  function afterAdding(): void {
-    const at = guide ? guide.steps.findIndex((s) => s.action === 'paste') : -1;
-    if (guide && at >= 0 && at < guide.steps.length - 1) {
-      phase = 'steps';
-      index = at + 1;
+  function afterAdding(f: WizardFlow): void {
+    const steps = f.guideId ? GUIDES[f.guideId].steps : [];
+    const at = steps.findIndex((s) => s.action === 'paste');
+    if (at >= 0 && at < steps.length - 1) {
+      f.phase = 'steps';
+      f.index = at + 1;
     }
   }
 
@@ -151,16 +170,18 @@
    * takes the change off the list, so a server found in neither place was not added.
    */
   async function settle(): Promise<void> {
-    const name = held;
+    const f = flow;
+    const name = f.held;
     if (name === null) return;
     try {
       const waiting = await app.bridge.pending();
-      if (held !== name || waiting.some((c) => c.what.includes(named(name)))) return;
+      if (f.held !== name || waiting.some((c) => c.what.includes(named(name)))) return;
       const servers = await app.bridge.endpoints();
-      if (held !== name) return;
-      held = null;
-      if (servers.some((e) => e.label === name)) afterAdding();
-      else heldDropped = true;
+      if (f.held !== name) return;
+      f.held = null;
+      if (servers.some((e) => e.label === name)) afterAdding(f);
+      else f.heldDropped = true;
+      f.save();
     } catch {
       // No answer now: asked again at the next check.
     }
@@ -168,7 +189,7 @@
 
   // While a server waits, look for it now and then; nothing is sent while the window is hidden (ADR-0007 R2).
   $effect(() => {
-    if (held === null) return;
+    if (flow.held === null) return;
     const timer = setInterval(() => {
       if (app.visible) void settle();
     }, HELD_CHECK_MS);
@@ -179,7 +200,7 @@
 <section class="view" aria-labelledby="wizard-title">
   <h1 id="wizard-title">{t.title}</h1>
 
-  {#if phase === 'choose'}
+  {#if flow.phase === 'choose'}
     <p class="lede">{t.lede}</p>
     <h2>{t.chooseTitle}</h2>
     <div class="options">
@@ -192,7 +213,7 @@
           <p>{option.summary}</p>
           <!-- The way to start comes before the long comparison, so nobody has to scroll to find it. -->
           {#if option.available}
-            <button type="button" class="btn primary" onclick={() => (phase = 'provider')}>{t.useServer}</button>
+            <button type="button" class="btn primary" onclick={() => (flow.phase = 'provider')}>{t.useServer}</button>
           {:else}
             <button type="button" class="btn" disabled>{t.useWithout}</button>
             <p class="help">{t.notYet}</p>
@@ -214,7 +235,7 @@
         </section>
       {/each}
     </div>
-  {:else if phase === 'provider'}
+  {:else if flow.phase === 'provider'}
     <h2>{t.providerTitle}</h2>
     <p class="lede">{t.providerLede}</p>
     <div class="options">
@@ -222,12 +243,12 @@
         <button
           type="button"
           class="card pick"
-          aria-pressed={guideId === g.id}
+          aria-pressed={flow.guideId === g.id}
           onclick={() => choose(g.id)}
         >
           <span class="head">
             <strong class="disp">{g.name}</strong>
-            {#if guideId === g.id}<span class="badge">{t.chosen}</span>{/if}
+            {#if flow.guideId === g.id}<span class="badge">{t.chosen}</span>{/if}
           </span>
           <span>{g.summary}</span>
         </button>
@@ -240,12 +261,15 @@
       </div>
     {/if}
     <div class="actions">
-      <button type="button" class="btn" onclick={() => (phase = 'choose')}>{t.back}</button>
+      <button type="button" class="btn" onclick={() => (flow.phase = 'choose')}>{t.back}</button>
       <button type="button" class="btn primary" disabled={guide === null} onclick={start}>{t.continue}</button>
     </div>
   {:else if guide && step}
-    <p class="steps-of num">{fill(t.stepOf, { n: index + 1, total: guide.steps.length })}</p>
+    <p class="steps-of num">{fill(t.stepOf, { n: flow.index + 1, total: guide.steps.length })}</p>
     <h2>{step.title}</h2>
+
+    {#if flow.expired}<p class="notice" role="status">{t.expired}</p>{/if}
+    {#if flow.prepareError && step.action !== 'kind'}<p class="notice" role="alert">{flow.prepareError}</p>{/if}
 
     {#if step.action !== 'done'}
       <h3>{t.whatToDo}</h3>
@@ -259,20 +283,20 @@
         <legend>{t.kindLabel}</legend>
         {#each kindChoices as choice (choice.value)}
           <label class="radio">
-            <input type="radio" name="kind" value={choice.value} checked={kind === choice.value} onchange={() => pickKind(choice.value)} />
+            <input type="radio" name="kind" value={choice.value} checked={flow.kind === choice.value} onchange={() => pickKind(choice.value)} />
             {choice.name}
           </label>
         {/each}
       </fieldset>
-      {#if preparing}<p class="help" role="status">{t.preparing}</p>{/if}
-      {#if prepareError}<p class="notice" role="alert">{prepareError}</p>{/if}
-      {#if prepared}<p class="help" role="status">{fill(t.ready, { minutes: prepared.validForMinutes })}</p>{/if}
-    {:else if step.action === 'ports' && prepared}
+      {#if flow.preparing}<p class="help" role="status">{t.preparing}</p>{/if}
+      {#if flow.prepareError}<p class="notice" role="alert">{flow.prepareError}</p>{/if}
+      {#if flow.prepared}<p class="help" role="status">{fill(t.ready, { minutes: flow.prepared.validForMinutes })}</p>{/if}
+    {:else if step.action === 'ports' && flow.prepared}
       <p>{t.portsLede}</p>
       <table class="ports">
         <thead><tr>{#each t.portsHead as head (head)}<th scope="col">{head}</th>{/each}</tr></thead>
         <tbody>
-          {#each portRows(prepared.ports) as row (row.protocol + row.port)}
+          {#each portRows(flow.prepared.ports) as row (row.protocol + row.port)}
             <tr><td>{row.protocol}</td><td class="num">{row.port}</td><td class="num">{row.source}</td></tr>
           {/each}
         </tbody>
@@ -280,17 +304,17 @@
     {:else if step.action === 'run'}
       <div class="field">
         <label for="w-address">{t.addressLabel}</label>
-        <input id="w-address" bind:value={address} autocomplete="off" spellcheck="false" />
+        <input id="w-address" bind:value={flow.address} autocomplete="off" spellcheck="false" />
         <span class="help">{t.addressHelp}</span>
       </div>
       <div class="field">
         <label for="w-user">{t.userLabel}</label>
-        <input id="w-user" bind:value={user} autocomplete="off" spellcheck="false" />
+        <input id="w-user" bind:value={flow.user} autocomplete="off" spellcheck="false" />
         <span class="help">{t.userHelp}</span>
       </div>
       <div class="field">
         <label for="w-key">{t.keyLabel}</label>
-        <input id="w-key" bind:value={keyFile} autocomplete="off" spellcheck="false" />
+        <input id="w-key" bind:value={flow.keyFile} autocomplete="off" spellcheck="false" />
         <span class="help">{t.keyHelp}</span>
       </div>
       <p class="label">{t.connectLabel}</p>
@@ -308,31 +332,31 @@
       <button type="button" class="btn primary" aria-label={`${t.copy}: ${t.pasteBlock}`} onclick={() => copy('block', block)}>{t.copy}</button>
       {#if copied}<span class="help" role="status">{t.copied}</span>{/if}
       {#if copyFailed}<p class="notice" role="status">{t.copyFailed}</p>{/if}
-    {:else if step.action === 'paste' && held !== null}
+    {:else if step.action === 'paste' && flow.held !== null}
       <p class="notice" role="status">{t.held}</p>
       <PendingChanges {app} onsettled={() => void settle()} />
     {:else if step.action === 'paste'}
       {#if connected}<DisconnectNote {app} text={t.disconnectFirst} />{/if}
-      {#if heldDropped}<p class="notice" role="status">{t.heldDropped}</p>{/if}
+      {#if flow.heldDropped}<p class="notice" role="status">{t.heldDropped}</p>{/if}
       <form class="form" onsubmit={submit}>
         <div class="field">
           <label for="w-label">{t.nameLabel}</label>
-          <input id="w-label" bind:value={label} required maxlength="64" autocomplete="off" />
+          <input id="w-label" bind:value={flow.label} required maxlength="64" autocomplete="off" />
           <span class="help">{t.nameHelp}</span>
         </div>
         <div class="field">
           <label for="w-host">{t.addressLabel}</label>
-          <input id="w-host" bind:value={address} required autocomplete="off" spellcheck="false" />
+          <input id="w-host" bind:value={flow.address} required autocomplete="off" spellcheck="false" />
           <span class="help">{t.addressHelp}</span>
         </div>
         <div class="field">
           <label for="w-report">{t.reportLabel}</label>
-          <textarea id="w-report" bind:value={report} rows="6" spellcheck="false" required></textarea>
+          <textarea id="w-report" bind:value={flow.report} rows="6" spellcheck="false" required></textarea>
           <span class="help">{t.reportHelp}</span>
         </div>
-        {#if error}<p class="notice" role="alert">{error}</p>{/if}
-        <button type="submit" class="btn primary" disabled={busy || connected || report.trim() === '' || !addressOk}>
-          {busy ? t.adding : t.submit}
+        {#if flow.error}<p class="notice" role="alert">{flow.error}</p>{/if}
+        <button type="submit" class="btn primary" disabled={flow.busy || connected || flow.report.trim() === '' || !addressOk}>
+          {flow.busy ? t.adding : t.submit}
         </button>
       </form>
     {:else if step.action === 'done'}
@@ -366,6 +390,9 @@
   <!-- Leaving the guide is set apart from moving through it. -->
   <div class="actions leave">
     <button type="button" class="btn" onclick={() => app.go('endpoints')}>{t.close}</button>
+    {#if flow.phase !== 'choose'}
+      <button type="button" class="btn" onclick={startOver}>{t.startOver}</button>
+    {/if}
   </div>
 </section>
 

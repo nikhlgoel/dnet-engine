@@ -69,6 +69,10 @@ pub enum Command {
     EncryptedDns {
         block: bool,
     },
+    /// Block (`true`, the default) or stop blocking ads and trackers (T252).
+    AdBlocking {
+        block: bool,
+    },
     /// Turn the kill switch on or off (`Some`), or show whether it is on and whether a guard is in (`None`).
     KillSwitch {
         on: Option<bool>,
@@ -118,7 +122,7 @@ pub enum Command {
     Approve {
         id: String,
         /// Keep the window open at the end. Set when this program opened the window itself.
-        pause: bool,
+        dialog: bool,
     },
     /// Withdraw a waiting change without applying it.
     Reject {
@@ -136,6 +140,7 @@ impl Command {
                 | Command::RemoveEndpoint { .. }
                 | Command::SetEndpointEnabled { .. }
                 | Command::EncryptedDns { .. }
+                | Command::AdBlocking { .. }
                 | Command::KillSwitch { .. }
                 | Command::BrutalOn { .. }
                 | Command::BrutalOff { .. }
@@ -181,6 +186,7 @@ commands:
   disable-endpoint <id>  keep an endpoint but do not use it
   encrypted-dns <block|allow>
                          block (the default) or allow programs' own encrypted name lookups
+  ad-blocking <on|off>   block ads, trackers and known scam sites while connected (on by default)
   kill-switch <on|off|status>
                          keep a firewall guard in while connected, so a crash or a stopped service
                          cannot send traffic around the tunnel (off by default; 'status' shows it)
@@ -238,7 +244,7 @@ options:
   --feed-file <path>     import-feed: a signed profile feed
   -f, --follow           events: keep watching until interrupted
   -n, --lines <N>        logs: how many lines, from 1 to 2000 (default 200)
-  --pause                approve: keep the window open at the end (set when it opens its own)
+  --dialog               approve: ask in an OK/Cancel box (set when it opens its own window)
   --allow-unprivileged-service
                          DEVELOPMENT ONLY: also talk to a service that is not running as SYSTEM
                          or an administrator. Without it a process posing as the service is refused.
@@ -281,6 +287,7 @@ fn command_named(name: &str) -> Option<Command> {
             enabled: false,
         },
         "encrypted-dns" => Command::EncryptedDns { block: true },
+        "ad-blocking" => Command::AdBlocking { block: true },
         "kill-switch" => Command::KillSwitch { on: None },
         "guard-release" => Command::GuardRelease,
         "quit" => Command::Quit,
@@ -311,7 +318,7 @@ fn command_named(name: &str) -> Option<Command> {
         "pending" => Command::Pending,
         "approve" => Command::Approve {
             id: String::new(),
-            pause: false,
+            dialog: false,
         },
         "reject" => Command::Reject { id: String::new() },
         "help" | "--help" | "-h" => Command::Help,
@@ -347,7 +354,7 @@ fn move_global_options_after_the_command(args: &[String]) -> Vec<String> {
 
 /// Every command the program knows, spelled as it is typed. A test keeps this and `command_named` in step, so a
 /// suggestion can only ever name a command that works.
-const COMMAND_NAMES: [&str; 30] = [
+const COMMAND_NAMES: [&str; 31] = [
     "status",
     "connect",
     "disconnect",
@@ -364,6 +371,7 @@ const COMMAND_NAMES: [&str; 30] = [
     "enable-endpoint",
     "disable-endpoint",
     "encrypted-dns",
+    "ad-blocking",
     "kill-switch",
     "guard-release",
     "quit",
@@ -514,7 +522,7 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                         )
                     })?;
             }
-            ("--pause", Command::Approve { pause, .. }) => *pause = true,
+            ("--dialog", Command::Approve { dialog, .. }) => *dialog = true,
             ("--host", Command::AddEndpoint { .. }) => {
                 host = Some(
                     rest.next()
@@ -669,6 +677,13 @@ pub fn parse(args: &[String]) -> Result<Invocation, String> {
                 Some("block") => true,
                 Some("allow") => false,
                 _ => return Err("encrypted-dns needs 'block' or 'allow'".to_string()),
+            };
+        }
+        Command::AdBlocking { block } => {
+            *block = match word.as_deref() {
+                Some("on") => true,
+                Some("off") => false,
+                _ => return Err("ad-blocking needs 'on' or 'off'".to_string()),
             };
         }
         Command::KillSwitch { on } => {
@@ -1341,14 +1356,14 @@ mod tests {
             command(&["approve", "a1b2"]),
             Command::Approve {
                 id: "a1b2".into(),
-                pause: false
+                dialog: false
             }
         );
         assert_eq!(
-            command(&["approve", "a1b2", "--pause"]),
+            command(&["approve", "a1b2", "--dialog"]),
             Command::Approve {
                 id: "a1b2".into(),
-                pause: true
+                dialog: true
             }
         );
         assert_eq!(
@@ -1367,7 +1382,7 @@ mod tests {
         }
     }
 
-    /// There is no way to skip the question in the elevated window: no `--yes`, and `--pause` belongs
+    /// There is no way to skip the question in the elevated window: no `--yes`, and `--dialog` belongs
     /// to `approve` alone.
     #[test]
     fn there_is_no_option_that_answers_for_the_person() {
@@ -1375,8 +1390,8 @@ mod tests {
             vec!["approve", "a", "--yes"],
             vec!["approve", "a", "-y"],
             vec!["approve", "a", "--assume-yes"],
-            vec!["reject", "a", "--pause"],
-            vec!["pending", "--pause"],
+            vec!["reject", "a", "--dialog"],
+            vec!["pending", "--dialog"],
         ] {
             let owned: Vec<String> = args.iter().map(|a| (*a).to_string()).collect();
             assert!(parse(&owned).is_err(), "{args:?} was accepted");

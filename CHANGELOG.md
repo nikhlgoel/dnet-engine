@@ -6,6 +6,99 @@ What changed, for someone who uses the program. The format follows
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-27
+
+### Add someone to your server in one step
+
+- Connected to your server, press "Add someone". A QR code and a link appear: scan the code with the phone app, or send the link and paste it on the other computer. Nothing has to be asked for first, and it works from a phone to a phone, a computer to a computer, and between the two.
+- Whoever holds that code or link can use the server until you remove them, so give it only to that person.
+- A server now knows who its owner is: the device that set it up. The owner sees everyone on it, can remove them, and can let someone else add people too.
+- A server set up before this needs adding people turned on once (from the People page, using your server login). No new port has to be opened.
+- The longer request-and-invite screens are gone.
+
+### DNet for Android
+
+- A new phone app, called DNet, for Android 10 and later: add your server by QR code or by pasting its link.
+- Ads and trackers are blocked by name in every app, at three levels. Browsers can also have adverts inside pages removed, if you install the phone's own certificate. Adverts inside apps, the YouTube app included, cannot be removed that way.
+- Choose which apps go through the server, directly or through a second connection. A quick-settings tile turns DNet on and off.
+- While DNet is on and the server cannot be reached, traffic waits instead of going around it. DNet starts again after an update or a restart if it was on.
+- Home has a short on and off switch, and fits the screen without a scroll bar down to very small phones.
+- The notification shows the speed now, what the session has used, and its peak and average speed, with Disconnect and a five-minute Pause. During a pause traffic goes directly, the time left counts down, and DNet turns itself back on.
+- A home-screen widget: how DNet is, what has gone through it today, and the same switch.
+- The response time is now the time to fetch a tiny page through the server, asked for plainly. It was timed with a secure request before and read two to four times higher than the real delay. It is measured again a few seconds after connecting and every twenty seconds while the screen is on.
+- Turning DNet off or pausing it from the lock screen asks you to unlock first. A problem report has addresses and site names blanked. DNet now comes back after a restart even if the phone is unlocked much later. Many more bank, sign-in and government sites are never opened by the in-page advert remover, and a page with very many frames can no longer use up the phone's memory.
+
+### Smoother calls, screen sharing and remote control
+
+- Video and screen-share packets are sent through the connection whole instead of in two halves. In tests on a network losing some packets, shared-screen video lost half as much as before, the same as without DNet.
+- Calls and shared screens no longer hitch every ten seconds. In the same tests the slowest video packets took as long as without DNet, instead of more than twice as long.
+- DNet now prefers the connection method that copes with lost packets without freezing sound, and uses the other only when it is far faster or nothing else works.
+- Both ends of the connection need the fix. Run the server setup again once to bring an existing server up to date.
+
+### Connecting and staying connected
+
+- When the connection stops working, DNet Engine now tries another method or server, as it was meant to. It used to stop and report that there was no network.
+- DNet Engine no longer says **Connected** while nothing is getting through. One of its connection methods cannot be tried in advance and was shown as connected for up to a minute against a server that was not answering.
+- Apps that were already open when you connect are moved into the tunnel again. DNet Engine could report "connected" a moment too early and miss them.
+- Moving to another Wi-Fi network no longer records a false notice that a different device is handing out addresses.
+
+### Ads and trackers
+
+- DNet Engine now blocks ads, pop-ups, trackers and known malware sites while you are connected. It works by name, so it cannot remove an advert that comes from the same place as the page or video itself.
+- **Settings → Block ads and trackers** turns it off and on without reconnecting. It is on to begin with.
+- The lists (about 11 MB) are downloaded every three days from HaGeZi's DNS Blocklists. A site you have told DNet to send through the tunnel is never blocked.
+
+### Updates from inside the program
+
+- DNet Engine now updates itself. It looks for a newer release on GitHub, downloads it and checks that it is signed with the project's key. If you are not connected, it is installed as the app opens and the app comes back by itself; otherwise it installs when you choose **Restart to update** (the connection drops while it does). **Settings → Check for updates automatically** turns the looking off. Version 0.2.2 cannot do this, so update from it by hand once.
+
+### Setup
+
+- On a network that happens to use the same address range as DNet's own tunnel, DNet now picks another instead of failing to get through.
+- If the file holding your saved servers is damaged (a power cut, a disk fault), DNet now uses its last good copy and keeps working.
+- A server set up by DNet now always starts its tunnel again if it stops, and fits downloads to the tunnel so they do not stall. Run the server setup again to bring an existing server up to date.
+- Installing, updating and removing have their own window, which looks like the rest of the program. The download is now `DNetEngine-Setup-<version>.exe`; the plain installer is still published for winget and scripts.
+- You choose at install time whether it starts when you sign in, gets a desktop shortcut and opens when it is done.
+- Uninstalling from Windows' settings asks, with the box unticked, whether to delete your saved servers and keys too.
+
+### The window
+
+- The bar at the bottom shows new icons only; the page you are on opens into its name.
+- A routing rule can now be for one program, not only for a site or an address. Program rules are best effort.
+- The first screen fits the window at any size instead of scrolling like a web page, and the bar for moving between screens now floats at the bottom.
+- A new look behind everything: a tunnel mouth engraved in stone, after the logo.
+- Lists, tick boxes, the progress bar, scroll bars and tooltips are the app's own instead of the system's, and a browser's right-click menu and shortcuts (reload, print, save) are gone. Right-click still works in text boxes and on selected text.
+- In Windows high-contrast mode, switches show whether they are on and the service dot shows again.
+- Ping, jitter and loss update every second and show what the connection is doing now. The ping used to be the middle of the last minute, so a change took about half a minute to appear.
+- The network card and the line under the button now show the same ping. The card used to time a small download every five seconds, which read several times higher.
+- No more false "a device tried several ports" warnings naming addresses on the internet: late replies to this computer's own connections are no longer counted.
+- The window opens in the middle of the screen. On a small or zoomed screen its bottom could be hidden under the taskbar.
+- **Retry on a blocked network now tries again.** It used to switch DNet Engine off.
+- If the background service stops, the window says so and offers **Start**. It no longer keeps showing "Connected".
+- If the kill switch is why nothing gets through, the status page says so first and offers **Unblock my internet**.
+- **Copy a problem report** shows what it gathered (addresses, names and keys removed) and sends nothing by itself. There are also buttons for help and for looking for a newer version.
+- A friend with an invite has their own choice on the first screen.
+- The setup guide and the invite pages keep your place when you look at another page.
+- Activity shows when things happened, not when the window was opened, and no longer lists them twice.
+- Settings has **Start when I sign in** and **Quit completely**.
+- A Windows notice says when the connection is lost and when it is back. "Never" in the notice setting silences it too.
+
+### The service
+
+- A crash now ends the service so that Windows restarts it and the network is put back, and it is written in the log.
+- Another account on the same PC can no longer take up all the connections to the service.
+- Uninstalling releases the kill switch even if the service was already gone.
+- Running the server setup again now restarts server programs that are out of date.
+- A server set up from this version keeps its second tunnel program in a much smaller box: two network rights, one device and a system it cannot write to.
+
+### Installing and releasing
+
+- Installing over an older version no longer offers to remove it first, so your saved servers are not at risk.
+- A silent or winget upgrade brings the icon back.
+- Installing or removing while the program is open no longer stops halfway when it is run by the system account, as management tools run it.
+- The licences of every library built into the programs are installed with them, and both changes to the bundled network program are named.
+- A release is built only after the tests pass, is signed in a job that compiles no outside code, and is test-installed over the previous version.
+
 ## [0.2.2] - 2026-12-22
 
 **The first release, published as a pre-release.** Everything below is in the repository and tested there, in a simulated

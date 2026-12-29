@@ -36,6 +36,9 @@ dist/
 .pnpm-store/
 apps/dnet-tray/src-tauri/target/
 apps/dnet-tray/src-tauri/gen/
+# The setup window (ADR-0015): its built page and what Tauri generates.
+apps/dnet-tray/dist-setup/
+apps/dnet-setup/gen/
 
 # ---------- Vendored third-party artifacts ----------
 # Binaries are produced by `cargo xtask fetch-vendor` (downloaded for Wintun,
@@ -122,8 +125,6 @@ $RECYCLE.BIN/
 *~
 
 # ---------- The website ----------
-# Copied from docs/design/tokens.css by .github/workflows/pages.yml (and by hand for a local preview).
-site/tokens.css
 
 # ---------- Crash dumps, traces and merge leftovers ----------
 # A dump or an ETW trace holds process memory and network metadata; none belongs in history.

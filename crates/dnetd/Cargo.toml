@@ -24,6 +24,8 @@ dnet-provision = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 getrandom = { workspace = true }
+ring = { workspace = true }
+sha2 = { workspace = true }
 zeroize = { workspace = true }
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "signal", "time", "sync", "net", "process", "io-util"] }
 tokio-util = { workspace = true }
@@ -32,7 +34,7 @@ serde_json = { workspace = true }
 reqwest = { workspace = true }
 tracing-subscriber = { workspace = true }
 windows-service = { workspace = true }
-windows = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Memory", "Win32_System_RemoteDesktop", "Win32_System_Threading"] }
+windows = { workspace = true, features = ["Win32_Foundation", "Win32_NetworkManagement_IpHelper", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_System_Environment", "Win32_System_Memory", "Win32_System_RemoteDesktop", "Win32_System_Threading", "Win32_System_SystemInformation", "Wdk_System_SystemServices"] }
 
 [dev-dependencies]
 base64 = { workspace = true }

@@ -25,7 +25,10 @@ body:
     id: version
     attributes:
       label: Version or commit
-      description: The output of `dnetctl version`, or of `git rev-parse --short HEAD` if you built it.
+      description: >-
+        The version shown at the top of the window. Or run this in PowerShell:
+        `& "C:\Program Files\DNet Engine\dnetctl.exe" version`.
+        If you built it yourself, the output of `git rev-parse --short HEAD`.
     validations:
       required: true
   - type: input
@@ -39,7 +42,10 @@ body:
     id: output
     attributes:
       label: Output
-      description: The output of `dnetctl status` and `dnetctl components`, with addresses and names removed.
+      description: >-
+        Optional. If your window has it, choose *About DNet Engine*, then *Copy a problem report*. Or in PowerShell,
+        run `& "C:\Program Files\DNet Engine\dnetctl.exe" status`, then the same with `components` in place of
+        `status`. Remove server addresses and names before you paste.
       render: text
     validations:
       required: false

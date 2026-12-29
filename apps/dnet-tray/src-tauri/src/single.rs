@@ -23,7 +23,8 @@ use tokio::net::windows::named_pipe::{ClientOptions, NamedPipeServer, ServerOpti
 
 /// Whether this start should open the window. Only the login start (`--background`) does not: nobody is waiting for a
 /// window then, and the tray alone is what a login should leave. `--open` is the older spelling of what is now the
-/// default and is accepted and ignored.
+/// default and is accepted and ignored. `--after-update` is how the service starts the program again once it has
+/// updated (T248): the person asked for the update from this window, so it comes back.
 pub fn shows_window(args: impl IntoIterator<Item = String>) -> bool {
     !args.into_iter().any(|a| a == "--background")
 }
@@ -130,6 +131,10 @@ mod tests {
         assert!(
             shows_window(args(&["--allow-unprivileged-service"])),
             "a development flag changes nothing about it"
+        );
+        assert!(
+            shows_window(args(&["--after-update"])),
+            "the window comes back after an update"
         );
         assert!(
             !shows_window(args(&["--background"])),

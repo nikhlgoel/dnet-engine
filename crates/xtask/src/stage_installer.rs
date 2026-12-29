@@ -9,7 +9,9 @@
 //!    the install folder, so they all sit **beside each other** (beside `dnetd.exe`: start-up recovery
 //!    reaps orphans by exactly those paths; beside each core: the patched core loads the DLL only from
 //!    its own folder).
-//! 4. The licence texts, the notices and the build provenance go to `licences/`.
+//! 4. The licence texts, the notices and the build provenance go to `licences/`, and the notices of everything built into
+//!    the programs to `licences/third-party/` (`notices.rs`, T247). The window's packages and crates must already be
+//!    installed and downloaded (`pnpm install`, `cargo fetch`): nothing is downloaded for this.
 //! 5. Every staged file is read back and compared with its source by SHA-256.
 //!
 //! Windows only: the payload is Windows executables.
@@ -111,6 +113,13 @@ pub fn run(repo_root: &Path) -> Result<()> {
     }
     for (from, to) in licence_files() {
         staged.push(stage(repo_root, &from, &payload.join("licences").join(to))?);
+    }
+
+    for file in
+        crate::notices::write_for_installer(repo_root, &payload.join("licences/third-party"))
+            .context("the licence texts of what is built in")?
+    {
+        staged.push(std::fs::metadata(file)?.len());
     }
 
     let total: u64 = staged.iter().sum();

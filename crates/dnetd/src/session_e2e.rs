@@ -489,9 +489,11 @@ async fn the_session_composed_from_the_products_own_generators_carries_a_transfe
         json!({ "server": "127.0.0.1", "server_port": target_port });
     {
         let rules = server["route"]["rules"].as_array_mut().unwrap();
+        let wanted = [json!(origin_port), json!(ORIGIN_PORT)];
         let at = rules
             .iter()
-            .position(|r| r.get("override_address").is_some())
+            // By its port: the rule for join codes (ADR-0018) redirects too, and comes first.
+            .position(|r| wanted.contains(&r["override_port"]))
             .expect("the origin rule");
         rules[at]["override_port"] = json!(origin_port);
         let mut stream_rule = rules[at].clone();

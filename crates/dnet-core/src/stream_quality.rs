@@ -13,6 +13,10 @@ use std::collections::VecDeque;
 
 /// How many of the newest probes the figures are drawn from: a minute at one a second.
 pub const WINDOW: usize = 60;
+/// Answered round trips the ping is taken from: it is what the line is doing now, not a minute ago (T254).
+pub const RECENT_RTT: usize = 5;
+/// Answered round trips the jitter is taken from.
+pub const RECENT_JITTER: usize = 15;
 /// Probes needed before anything is said: fewer is not a reading.
 pub const MIN_SAMPLES: usize = 10;
 /// Lost probes in the window at which a poor spell begins (3 of 60 is 5%, where a video stream visibly stutters).
@@ -25,9 +29,9 @@ pub const RECOVER_LOST: usize = 1;
 pub struct StreamSummary {
     /// Lost probes per thousand in the window.
     pub loss_permille: u16,
-    /// The middle of the answered round trips, in milliseconds.
+    /// The middle of the last [`RECENT_RTT`] answered round trips, in milliseconds.
     pub rtt_ms: u32,
-    /// The mean change between neighbouring answered round trips, in milliseconds.
+    /// The mean change between the neighbours of the last [`RECENT_JITTER`] answered round trips, in milliseconds.
     pub jitter_ms: u32,
     /// Probes the figures are drawn from.
     pub samples: u32,
@@ -84,17 +88,19 @@ impl StreamQuality {
             return None;
         }
         let answered: Vec<u32> = self.probes.iter().filter_map(|p| *p).collect();
-        let mut sorted = answered.clone();
+        let last = |n: usize| &answered[answered.len().saturating_sub(n)..];
+        let mut sorted = last(RECENT_RTT).to_vec();
         sorted.sort_unstable();
         let rtt_ms = sorted.get(sorted.len() / 2).copied().unwrap_or(0);
-        let jitter_ms = if answered.len() < 2 {
+        let steps = last(RECENT_JITTER);
+        let jitter_ms = if steps.len() < 2 {
             0
         } else {
-            let sum: u64 = answered
+            let sum: u64 = steps
                 .windows(2)
                 .map(|w| u64::from(w[0].abs_diff(w[1])))
                 .sum();
-            u32::try_from(sum / (answered.len() as u64 - 1)).unwrap_or(u32::MAX)
+            u32::try_from(sum / (steps.len() as u64 - 1)).unwrap_or(u32::MAX)
         };
         let loss_permille = u16::try_from(self.lost() * 1000 / n).unwrap_or(1000);
         Some(StreamSummary {
@@ -156,6 +162,33 @@ mod tests {
         feed(&mut q, &v);
         let s = q.summary().unwrap();
         assert_eq!((s.rtt_ms, s.jitter_ms), (70, 20));
+    }
+
+    #[test]
+    fn t254_the_round_trip_and_jitter_follow_the_last_few_seconds() {
+        let mut q = StreamQuality::new();
+        feed(&mut q, &[Some(50); 50]);
+        feed(&mut q, &[Some(200); 5]);
+        assert_eq!(
+            q.summary().unwrap().rtt_ms,
+            200,
+            "it has been 200 for five seconds"
+        );
+        feed(&mut q, &[Some(200); 15]);
+        assert_eq!(
+            q.summary().unwrap().jitter_ms,
+            0,
+            "the step up is long past"
+        );
+    }
+
+    #[test]
+    fn t254_lost_probes_leave_the_last_known_round_trip() {
+        let mut q = StreamQuality::new();
+        feed(&mut q, &[Some(50); 20]);
+        feed(&mut q, &[None; 8]);
+        let s = q.summary().unwrap();
+        assert_eq!((s.rtt_ms, s.loss_permille), (50, 285));
     }
 
     #[test]

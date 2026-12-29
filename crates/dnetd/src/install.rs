@@ -12,8 +12,8 @@
 //!   (the same recovery the service runs at start); and only then deletes the service. Before either, it takes the
 //!   kill-switch guard out of the firewall by its provider's key. If the network
 //!   cannot be restored the service stays installed, so its next start can try again: nobody would
-//!   restore it after the service is gone. `--remove-settings` also deletes the saved settings and
-//!   endpoint credentials.
+//!   restore it after the service is gone. The guard and the network are seen to even when the service
+//!   is already gone. `--remove-settings` also deletes the saved settings and endpoint credentials.
 //! - **`stop`** stops the service and waits, for an upgrade to replace the files.
 //!
 //! Each prints one line per step and exits non-zero on the first failure, for an installer's log.
@@ -104,6 +104,41 @@ fn well_formed_aces(text: &str) -> bool {
     !open
 }
 
+/// What taking DNet Engine off this computer does to it, so the order can be tested without a computer.
+#[cfg_attr(not(windows), allow(dead_code))] // Windows uninstalls; the tests run everywhere.
+pub trait Removal {
+    /// Stop the service, which takes any tunnel down.
+    fn stop_service(&mut self) -> anyhow::Result<()>;
+    /// Take the kill-switch guard out of the firewall.
+    fn release_guard(&mut self) -> anyhow::Result<()>;
+    /// Undo every network change still on record.
+    fn restore_network(&mut self) -> anyhow::Result<()>;
+    /// Unregister the service.
+    fn delete_service(&mut self) -> anyhow::Result<()>;
+}
+
+/// Uninstall in order, stopping at the first failure, so the service is never removed from a computer whose network
+/// it could not restore.
+///
+/// The guard belongs to the service and is tied to it: with the service gone nothing would ever take it out, and the
+/// computer would have no network (ADR-0006 §5a condition 3). It comes out first and by the provider's key, whatever
+/// the journal says and whether or not the recovery succeeds, so a stuck recovery can never strand it. Whatever a
+/// stop could not undo (one that ran out of time, an earlier crash) is undone next, before the only thing that would
+/// undo it is gone. Both happen even when the service is not registered (T247): what it left behind may still be
+/// there, and the uninstall goes on to delete the program that can remove it.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn remove_service(steps: &mut dyn Removal, installed: bool) -> anyhow::Result<()> {
+    if installed {
+        steps.stop_service()?;
+    }
+    steps.release_guard()?;
+    steps.restore_network()?;
+    if installed {
+        steps.delete_service()?;
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 pub use windows_impl::run;
 
@@ -123,7 +158,7 @@ mod windows_impl {
     };
     use windows_service::service_manager::{ServiceManager, ServiceManagerAccess};
 
-    use super::Admin;
+    use super::{remove_service, Admin, Removal};
     use crate::effects::{programs_of, Layout};
     use crate::svc::SERVICE_NAME;
 
@@ -307,28 +342,56 @@ mod windows_impl {
         Ok(())
     }
 
-    fn uninstall(remove_settings: bool) -> anyhow::Result<()> {
-        match open(ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE)? {
-            None => println!("service: not installed"),
-            Some(service) => {
-                stop_and_wait(&service)?;
-                // The kill-switch guard belongs to the service and is tied to it: with the service gone nothing
-                // would ever take it out, and the computer would have no network (ADR-0006 §5a condition 3). It
-                // comes out first and by the provider's key, whatever the journal says and whether or not the
-                // recovery below succeeds, so a stuck recovery can never strand it.
-                release_guard()?;
-                // Whatever a stop could not undo (one that ran out of time, an earlier crash) is undone
-                // now, while nothing is running and before the only thing that would undo it is gone.
-                crate::recovery::recover_installation().map_err(|error| {
-                    anyhow!("the network changes could not all be restored ({error}); the service is left installed so its next start can try again")
-                })?;
-                println!("network: restored");
+    /// This computer, being uninstalled from.
+    struct Machine {
+        /// The registered service, or `None` when it is already gone.
+        service: Option<Service>,
+    }
+
+    impl Removal for Machine {
+        fn stop_service(&mut self) -> anyhow::Result<()> {
+            match &self.service {
+                Some(service) => stop_and_wait(service),
+                None => Ok(()),
+            }
+        }
+
+        fn release_guard(&mut self) -> anyhow::Result<()> {
+            release_guard()
+        }
+
+        fn restore_network(&mut self) -> anyhow::Result<()> {
+            let next = if self.service.is_some() {
+                "the service is left installed so its next start can try again"
+            } else {
+                "restart this computer and uninstall again"
+            };
+            crate::recovery::recover_installation().map_err(|error| {
+                anyhow!("the network changes could not all be restored ({error}); {next}")
+            })?;
+            println!("network: restored");
+            Ok(())
+        }
+
+        fn delete_service(&mut self) -> anyhow::Result<()> {
+            if let Some(service) = &self.service {
                 service
                     .delete()
                     .context("the service could not be removed")?;
                 println!("service: removed");
             }
+            Ok(())
         }
+    }
+
+    fn uninstall(remove_settings: bool) -> anyhow::Result<()> {
+        let service =
+            open(ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE)?;
+        let installed = service.is_some();
+        if !installed {
+            println!("service: not installed");
+        }
+        remove_service(&mut Machine { service }, installed)?;
         remove_firewall_rules();
         if remove_settings {
             remove_data_folder()?;
@@ -552,6 +615,75 @@ mod tests {
             updated,
             "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;RP;;;IU)S:(A;;RP;;;IU)"
         );
+    }
+
+    /// What was done, in order, and which step is to fail.
+    #[derive(Default)]
+    struct Steps {
+        done: Vec<&'static str>,
+        fails: Option<&'static str>,
+    }
+
+    impl Steps {
+        fn step(&mut self, name: &'static str) -> anyhow::Result<()> {
+            self.done.push(name);
+            match self.fails {
+                Some(failing) if failing == name => Err(anyhow::anyhow!("{name} failed")),
+                _ => Ok(()),
+            }
+        }
+    }
+
+    impl Removal for Steps {
+        fn stop_service(&mut self) -> anyhow::Result<()> {
+            self.step("stop")
+        }
+        fn release_guard(&mut self) -> anyhow::Result<()> {
+            self.step("guard")
+        }
+        fn restore_network(&mut self) -> anyhow::Result<()> {
+            self.step("restore")
+        }
+        fn delete_service(&mut self) -> anyhow::Result<()> {
+            self.step("delete")
+        }
+    }
+
+    #[test]
+    fn an_uninstall_stops_frees_the_network_and_only_then_removes_the_service() {
+        let mut steps = Steps::default();
+        remove_service(&mut steps, true).unwrap();
+        assert_eq!(steps.done, ["stop", "guard", "restore", "delete"]);
+    }
+
+    /// T247: a service somebody already removed may have left the guard and its network changes behind, and the
+    /// uninstall goes on to delete the only program that can undo them.
+    #[test]
+    fn an_uninstall_frees_the_network_even_when_the_service_is_already_gone() {
+        let mut steps = Steps::default();
+        remove_service(&mut steps, false).unwrap();
+        assert_eq!(steps.done, ["guard", "restore"]);
+    }
+
+    #[test]
+    fn a_step_that_fails_stops_the_uninstall_with_or_without_the_service() {
+        for (installed, fails, done) in [
+            (true, "stop", &["stop"][..]),
+            (true, "guard", &["stop", "guard"]),
+            (true, "restore", &["stop", "guard", "restore"]),
+            (false, "guard", &["guard"]),
+            (false, "restore", &["guard", "restore"]),
+        ] {
+            let mut steps = Steps {
+                fails: Some(fails),
+                ..Steps::default()
+            };
+            assert!(
+                remove_service(&mut steps, installed).is_err(),
+                "{installed} {fails}"
+            );
+            assert_eq!(steps.done, done, "{installed} {fails}");
+        }
     }
 
     #[test]

@@ -313,6 +313,7 @@ pub fn generate_session_config(input: SessionInput<'_>) -> Result<PrimaryCoreCon
             final_outbound: SESSION_TAG.to_string(),
             auto_detect_interface: true,
             default_domain_resolver: LOCAL_DNS.to_string(),
+            rule_set: Vec::new(),
         },
         experimental: Some(Experimental {
             clash_api: ControlApiSection {

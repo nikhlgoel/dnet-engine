@@ -164,6 +164,33 @@ pub fn route_excludes(rules: &[RoutingRule], tun_subnet: &str) -> Vec<String> {
     out.iter().map(V4::show).collect()
 }
 
+/// The addresses the tunnel adapter can take, in order of preference: four corners of the private ranges.
+pub const TUN_ADDRESS_CHOICES: [&str; 4] = [
+    "172.19.0.1/30",
+    "172.29.207.1/30",
+    "10.207.207.1/30",
+    "192.168.207.1/30",
+];
+
+/// The tunnel's address for a machine whose networks are `in_use` (each an address and a prefix length; a
+/// gateway is a `/32`). A network's router sharing the tunnel's own address leaves the tunnel no way out, and
+/// these ranges are the ones campus and office networks hand out (T258).
+///
+/// Only a `/16` or narrower counts: a wider route is another program's catch-all, which covers every address
+/// without using any. With every choice taken, the usual one.
+pub fn pick_tun_address(in_use: &[(Ipv4Addr, u8)]) -> &'static str {
+    let taken: Vec<V4> = in_use
+        .iter()
+        .filter(|(_, bits)| (16..=32).contains(bits))
+        .filter_map(|(address, bits)| V4::parse(&format!("{address}/{bits}")))
+        .collect();
+    TUN_ADDRESS_CHOICES
+        .iter()
+        .copied()
+        .find(|choice| V4::parse(choice).is_some_and(|c| !taken.iter().any(|t| t.overlaps(&c))))
+        .unwrap_or(TUN_ADDRESS_CHOICES[0])
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,5 +353,51 @@ mod tests {
     fn a_tunnel_subnet_that_is_not_an_address_is_ignored_not_fatal() {
         let list = route_excludes(&builtin_rules(None), "nonsense");
         assert!(covered(&list, "192.168.1.1"));
+    }
+
+    fn net(address: &str, bits: u8) -> (Ipv4Addr, u8) {
+        (address.parse().unwrap(), bits)
+    }
+
+    /// T258: a network that already uses the usual range (its router may be 172.19.0.1) must not meet the
+    /// tunnel's own address, or nothing works on it.
+    #[test]
+    fn t258_the_tunnel_takes_an_address_the_local_network_does_not_use() {
+        assert_eq!(pick_tun_address(&[]), TUN);
+        assert_eq!(pick_tun_address(&[net("192.168.1.0", 24)]), TUN);
+        assert_eq!(pick_tun_address(&[net("172.19.4.0", 24)]), TUN);
+        for taken in [
+            net("172.19.0.0", 24),
+            net("172.19.0.0", 16),
+            net("172.19.0.1", 32), // a router with the tunnel's own address
+        ] {
+            assert_eq!(pick_tun_address(&[taken]), "172.29.207.1/30", "{taken:?}");
+        }
+        assert_eq!(
+            pick_tun_address(&[net("172.19.0.0", 16), net("172.29.0.0", 16)]),
+            "10.207.207.1/30"
+        );
+    }
+
+    /// Another program's catch-all routes cover every address without using any of them.
+    #[test]
+    fn t258_a_catch_all_route_does_not_count_as_a_network_in_use() {
+        let catch_all = [
+            net("0.0.0.0", 1),
+            net("128.0.0.0", 1),
+            net("172.16.0.0", 12),
+        ];
+        assert_eq!(pick_tun_address(&catch_all), TUN);
+    }
+
+    #[test]
+    fn t258_with_every_choice_taken_the_usual_one_is_used() {
+        let all = [
+            net("172.19.0.0", 16),
+            net("172.29.0.0", 16),
+            net("10.207.0.0", 16),
+            net("192.168.207.0", 24),
+        ];
+        assert_eq!(pick_tun_address(&all), TUN);
     }
 }

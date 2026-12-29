@@ -50,27 +50,38 @@ pub(crate) struct GoSource {
     /// is a WireGuard endpoint inside the primary core, carried over a replaceable carrier. The
     /// AmneziaWG profile is still a separate supervised process on its own adapter.
     pub(crate) tags: &'static str,
-    /// Source patches applied to a dependency before building.
-    pub(crate) patch: Option<&'static ModulePatch>,
+    /// Source patches applied to dependencies before building.
+    pub(crate) patches: &'static [&'static ModulePatch],
 }
 
 /// A patch to one Go module dependency, applied through a `go mod edit -replace` onto a
 /// patched copy. The copy starts from the module cache, verified against the pinned
 /// source's `go.sum`.
 pub(crate) struct ModulePatch {
-    module: &'static str,
+    pub(crate) module: &'static str,
     /// The exact version the pinned source requires. A core bump that changes it fails
     /// loudly, so the patch is re-reviewed rather than silently applied to new code.
-    version: &'static str,
+    pub(crate) version: &'static str,
     /// Directory under `crates/xtask/` whose files overwrite or add to the module copy.
-    overlay: &'static str,
+    pub(crate) overlay: Option<&'static str>,
     /// Paths deleted from the module copy. Each must exist, or the patch no longer
     /// matches upstream.
     remove: &'static [&'static str],
+    /// Small changes to single files, each of which must match exactly once.
+    pub(crate) edits: &'static [Edit],
     /// Directory in the patched copy that must end up with no `go:embed` directive.
-    no_embed_dir: &'static str,
+    no_embed_dir: Option<&'static str>,
     /// Package whose tests exercise the patch, run with `DNET_WINTUN_DLL` set.
-    test_package: &'static str,
+    test_package: Option<&'static str>,
+    /// Whether the server's build needs it too.
+    pub(crate) on_server: bool,
+}
+
+/// One replacement in one file of a module.
+pub(crate) struct Edit {
+    pub(crate) file: &'static str,
+    pub(crate) find: &'static str,
+    pub(crate) replace: &'static str,
 }
 
 const TUN_DLL_LOADER_PATCH: ModulePatch = ModulePatch {
@@ -79,7 +90,7 @@ const TUN_DLL_LOADER_PATCH: ModulePatch = ModulePatch {
     // 2026-11-05: 24 commits, none in that directory), so the overlay applies unchanged; `fetch-vendor` still refuses
     // if the pinned source asks for any other version.
     version: "v0.9.7-0.20261023115432-040db71fcd33",
-    overlay: "patches/sing-tun",
+    overlay: Some("patches/sing-tun"),
     remove: &[
         "internal/wintun/dll_windows_386.go",
         "internal/wintun/dll_windows_amd64.go",
@@ -90,8 +101,43 @@ const TUN_DLL_LOADER_PATCH: ModulePatch = ModulePatch {
         "internal/wintun/arm",
         "internal/wintun/arm64",
     ],
-    no_embed_dir: "internal/wintun",
-    test_package: "github.com/sagernet/sing-tun/internal/wintun",
+    edits: &[],
+    no_embed_dir: Some("internal/wintun"),
+    test_package: Some("github.com/sagernet/sing-tun/internal/wintun"),
+    on_server: false,
+};
+
+/// T253. Two faults that showed as stutter on calls and shared screens, both measured in `testing/smoothness`.
+///
+/// Upstream cuts every datagram over 1197 bytes into pieces, whatever the path can carry. A shared screen or a video
+/// call sends packets of about 1200 bytes, so each one crossed as two, and losing either lost both: at 3% loss such
+/// video lost 11.7% against 5.7% outside the tunnel. With the limit out of the way the transport's own size check
+/// decides, which follows the measured path, and only a packet that really does not fit is cut.
+///
+/// And every ten seconds the congestion control cut itself to four packets in flight for 200 ms or more, to measure
+/// the path's delay again. A download needs that; traffic that is already lighter than the path does not, and it
+/// waited: the slowest 1% of video packets took 112 ms on a path of 42 ms. It is now skipped while the sender has less
+/// to send than it may, when the delay samples are of an empty queue anyway.
+const QUIC_PROXY_PATCH: ModulePatch = ModulePatch {
+    module: "github.com/sagernet/sing-quic",
+    version: "v0.7.2-0.20261020082049-7e0a5869a5f4",
+    overlay: None,
+    remove: &[],
+    edits: &[
+        Edit {
+            file: "hysteria2/packet.go",
+            find: "udpMTU:       1200 - 3,",
+            replace: "udpMTU:       protocol.MaxUDPSize,",
+        },
+        Edit {
+            file: "congestion_meta2/bbr_sender.go",
+            find: "if minRttExpired && !b.exitingQuiescence && b.mode != bbrModeProbeRtt {",
+            replace: "if minRttExpired && !b.exitingQuiescence && !b.lastSampleIsAppLimited && b.mode != bbrModeProbeRtt {",
+        },
+    ],
+    no_embed_dir: None,
+    test_package: None,
+    on_server: true,
 };
 
 pub(crate) const GO_SOURCES: &[GoSource] = &[
@@ -113,7 +159,7 @@ pub(crate) const GO_SOURCES: &[GoSource] = &[
         //                            so the features needing it fail closed (Finding 4).
         tags:
             "with_quic,with_utls,with_clash_api,with_gvisor,with_wireguard,with_external_windivert",
-        patch: Some(&TUN_DLL_LOADER_PATCH),
+        patches: &[&TUN_DLL_LOADER_PATCH, &QUIC_PROXY_PATCH],
     },
     GoSource {
         dest: "amneziawg-go",
@@ -123,7 +169,7 @@ pub(crate) const GO_SOURCES: &[GoSource] = &[
         package: ".",
         binary: "amneziawg-go.exe",
         tags: "",
-        patch: None,
+        patches: &[],
     },
 ];
 
@@ -226,8 +272,8 @@ fn build_go_source(repo_root: &Path, src: &GoSource) -> Result<()> {
     std::fs::create_dir_all(&dest)?;
 
     let work = dest.join(".src");
-    let patched = dest.join(".patched");
-    for dir in [&work, &patched] {
+    let patched: Vec<PathBuf> = src.patches.iter().map(|p| patched_dir(&dest, p)).collect();
+    for dir in std::iter::once(&work).chain(&patched) {
         if dir.exists() {
             remove_tree(dir)?;
         }
@@ -257,8 +303,8 @@ fn build_go_source(repo_root: &Path, src: &GoSource) -> Result<()> {
     }
     println!("  commit verified");
 
-    if let Some(patch) = src.patch {
-        apply_module_patch(patch, &work, &patched)?;
+    for (patch, dir) in src.patches.iter().zip(&patched) {
+        apply_module_patch(patch, &work, dir)?;
     }
 
     println!(
@@ -287,13 +333,15 @@ fn build_go_source(repo_root: &Path, src: &GoSource) -> Result<()> {
         size as f64 / 1_048_576.0
     );
 
-    if let Some(patch) = src.patch {
+    for patch in src.patches {
         test_module_patch(repo_root, patch, &work)?;
     }
 
     write_provenance(&dest, src, size, &fingerprint)?;
     remove_tree(&work)?;
-    remove_tree(&patched)?;
+    for dir in &patched {
+        remove_tree(dir)?;
+    }
     Ok(())
 }
 
@@ -301,7 +349,7 @@ fn build_go_source(repo_root: &Path, src: &GoSource) -> Result<()> {
 
 /// Copies the pinned dependency out of the module cache, applies the patch, proves the
 /// patched package embeds nothing, and points the build at the copy.
-fn apply_module_patch(patch: &ModulePatch, work: &Path, patched: &Path) -> Result<()> {
+pub(crate) fn apply_module_patch(patch: &ModulePatch, work: &Path, patched: &Path) -> Result<()> {
     println!("  patching {}", patch.module);
     let required = capture(
         "go",
@@ -311,11 +359,10 @@ fn apply_module_patch(patch: &ModulePatch, work: &Path, patched: &Path) -> Resul
     if required.trim() != patch.version {
         bail!(
             "the pinned source now requires {} {}, but the patch was reviewed against {}. \
-             Re-review crates/xtask/{} before building.",
+             Re-review the patch in crates/xtask before building.",
             patch.module,
             required.trim(),
-            patch.version,
-            patch.overlay
+            patch.version
         );
     }
     // Download verifies the module against the pinned source's go.sum.
@@ -341,6 +388,14 @@ fn apply_module_patch(patch: &ModulePatch, work: &Path, patched: &Path) -> Resul
             bail!("patch expects {rel} in {}, but it is absent", patch.module);
         }
     }
+    for edit in patch.edits {
+        let path = patched.join(edit.file);
+        let text = std::fs::read_to_string(&path)
+            .with_context(|| format!("patch expects {} in {}", edit.file, patch.module))?;
+        let changed = edited(&text, edit)?;
+        writable(&path)?;
+        std::fs::write(&path, changed)?;
+    }
     for (rel, contents) in overlay_files(patch)? {
         let to = patched.join(&rel);
         if let Some(parent) = to.parent() {
@@ -349,8 +404,10 @@ fn apply_module_patch(patch: &ModulePatch, work: &Path, patched: &Path) -> Resul
         std::fs::write(&to, contents)?;
     }
 
-    assert_embeds_nothing(&patched.join(patch.no_embed_dir))?;
-    println!("  verified: no go:embed directive and no DLL or driver file remains");
+    if let Some(dir) = patch.no_embed_dir {
+        assert_embeds_nothing(&patched.join(dir))?;
+        println!("  verified: no go:embed directive and no DLL or driver file remains");
+    }
 
     // Relative, because Go records the replacement path in the binary's build info: an
     // absolute path would publish the build machine's directory layout in a shipped file.
@@ -371,6 +428,9 @@ fn apply_module_patch(patch: &ModulePatch, work: &Path, patched: &Path) -> Resul
 /// The patch's Go tests load the official vendored DLL through the patched loader, and
 /// prove a tampered or missing DLL is refused.
 fn test_module_patch(repo_root: &Path, patch: &ModulePatch, work: &Path) -> Result<()> {
+    let Some(package) = patch.test_package else {
+        return Ok(());
+    };
     if !cfg!(all(windows, target_arch = "x86_64")) {
         println!("  warning: patch tests need a Windows x64 host; NOT RUN on this host");
         return Ok(());
@@ -378,7 +438,7 @@ fn test_module_patch(repo_root: &Path, patch: &ModulePatch, work: &Path) -> Resu
     println!("  testing the patched loader against vendor/wintun/wintun.dll");
     let dll = repo_root.join("vendor/wintun/wintun.dll");
     let status = Command::new("go")
-        .args(["test", "-count=1", patch.test_package])
+        .args(["test", "-count=1", package])
         .current_dir(work)
         .env("DNET_WINTUN_DLL", &dll)
         .status()
@@ -392,7 +452,10 @@ fn test_module_patch(repo_root: &Path, patch: &ModulePatch, work: &Path) -> Resu
 /// Overlay files, relative path to contents, with line endings normalised to LF so the
 /// patch digest does not depend on how git checked the files out.
 fn overlay_files(patch: &ModulePatch) -> Result<Vec<(String, Vec<u8>)>> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(patch.overlay);
+    let Some(overlay) = patch.overlay else {
+        return Ok(Vec::new());
+    };
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join(overlay);
     let mut files = Vec::new();
     let mut stack = vec![root.clone()];
     while let Some(dir) = stack.pop() {
@@ -423,7 +486,36 @@ fn overlay_files(patch: &ModulePatch) -> Result<Vec<(String, Vec<u8>)>> {
     Ok(files)
 }
 
-/// Digest over every overlay file's path and contents, and the removal list.
+/// Where the patched copy of a module goes: beside the source tree, so the replacement path stays relative.
+pub(crate) fn patched_dir(beside: &Path, patch: &ModulePatch) -> PathBuf {
+    let name = patch.module.rsplit('/').next().unwrap_or("module");
+    beside.join(format!(".patched-{name}"))
+}
+
+/// `text` with the one place `edit` names replaced. None or several is an error: the patch was reviewed against one.
+fn edited(text: &str, edit: &Edit) -> Result<String> {
+    let found = text.matches(edit.find).count();
+    if found != 1 {
+        bail!(
+            "{}: the line the patch changes is there {found} times, not once; re-review it",
+            edit.file
+        );
+    }
+    Ok(text.replacen(edit.find, edit.replace, 1))
+}
+
+/// Files copied out of the module cache are read-only.
+fn writable(path: &Path) -> Result<()> {
+    let mut permissions = std::fs::metadata(path)?.permissions();
+    if permissions.readonly() {
+        #[allow(clippy::permissions_set_readonly_false)]
+        permissions.set_readonly(false);
+        std::fs::set_permissions(path, permissions)?;
+    }
+    Ok(())
+}
+
+/// Digest over every overlay file's path and contents, every edit, and the removal list.
 fn patch_digest(patch: &ModulePatch) -> Result<String> {
     let mut material = Vec::new();
     for (rel, contents) in overlay_files(patch)? {
@@ -431,6 +523,12 @@ fn patch_digest(patch: &ModulePatch) -> Result<String> {
         material.push(0);
         material.extend_from_slice(&contents);
         material.push(0);
+    }
+    for edit in patch.edits {
+        for part in [edit.file, edit.find, edit.replace] {
+            material.extend_from_slice(part.as_bytes());
+            material.push(0);
+        }
     }
     for rel in patch.remove {
         material.extend_from_slice(b"remove:");
@@ -470,11 +568,19 @@ fn assert_embeds_nothing(dir: &Path) -> Result<()> {
 /// What determines the built bytes: the commit, the tags, and the patch. A change to any
 /// of them rebuilds, so a stale binary from before a patch cannot survive a fetch.
 fn build_fingerprint(src: &GoSource) -> Result<String> {
-    let patch = match src.patch {
-        Some(p) => format!("{}@{}+{}", p.module, p.version, patch_digest(p)?),
-        None => "none".into(),
-    };
-    Ok(format!("{} tags={} patch={}", src.commit, src.tags, patch))
+    let mut patches = Vec::new();
+    for p in src.patches {
+        patches.push(format!("{}@{}+{}", p.module, p.version, patch_digest(p)?));
+    }
+    if patches.is_empty() {
+        patches.push("none".into());
+    }
+    Ok(format!(
+        "{} tags={} patch={}",
+        src.commit,
+        src.tags,
+        patches.join(",")
+    ))
 }
 
 fn provenance_fingerprint(dest: &Path) -> Option<String> {
@@ -488,16 +594,20 @@ fn provenance_fingerprint(dest: &Path) -> Option<String> {
 /// GPLv3 §6 obliges us to be able to offer the corresponding source for the primary
 /// core; this file, with the patch files it names, is how we know which source that is.
 fn write_provenance(dest: &Path, src: &GoSource, size: u64, fingerprint: &str) -> Result<()> {
-    let patch = match src.patch {
-        Some(p) => format!(
+    let mut patches = Vec::new();
+    for p in src.patches {
+        patches.push(format!(
             "{} {} patched from crates/xtask/{} (sha256 {})",
             p.module,
             p.version,
-            p.overlay,
+            p.overlay.unwrap_or("src/fetch_vendor.rs"),
             patch_digest(p)?
-        ),
-        None => "none".into(),
-    };
+        ));
+    }
+    if patches.is_empty() {
+        patches.push("none".into());
+    }
+    let patch = patches.join("\n             ");
     let content = format!(
         "# Build provenance\n\n\
          repository:  {}\n\
@@ -878,8 +988,10 @@ mod tests {
     /// which removes every file that embedded the adapter DLL.
     #[test]
     fn primary_core_is_built_with_the_dll_loader_patch() {
-        let patch = primary_core()
-            .patch
+        let patch = *primary_core()
+            .patches
+            .iter()
+            .find(|p| p.module == "github.com/sagernet/sing-tun")
             .expect("primary core carries the loader patch");
         for goarch in ["386", "amd64", "arm", "arm64"] {
             let embed_file = format!("internal/wintun/dll_windows_{goarch}.go");
@@ -928,6 +1040,30 @@ mod tests {
         assert!(tags.contains(&"with_external_windivert"));
     }
 
+    #[test]
+    fn an_edit_applies_to_exactly_one_place_or_not_at_all() {
+        let edit = &QUIC_PROXY_PATCH.edits[0];
+        let once = format!("a\n\t{}\nb", edit.find);
+        assert_eq!(
+            edited(&once, edit).unwrap(),
+            format!("a\n\t{}\nb", edit.replace)
+        );
+        assert!(edited("nothing here", edit).is_err());
+        assert!(edited(&format!("{0}{0}", edit.find), edit).is_err());
+    }
+
+    /// Both ends send, so the server's build takes these changes too; the adapter loader is the client's alone.
+    #[test]
+    fn the_server_build_takes_the_sending_changes_and_not_the_loader() {
+        let on_server: Vec<&str> = primary_core()
+            .patches
+            .iter()
+            .filter(|p| p.on_server)
+            .map(|p| p.module)
+            .collect();
+        assert_eq!(on_server, ["github.com/sagernet/sing-quic"]);
+    }
+
     /// A binary built before a tag or patch change must be rebuilt, not skipped.
     #[test]
     fn fingerprint_changes_with_tags_and_patch() {
@@ -938,7 +1074,7 @@ mod tests {
             ..*core
         };
         let unpatched = GoSource {
-            patch: None,
+            patches: &[],
             ..*core
         };
         assert_ne!(base, build_fingerprint(&untagged).unwrap());

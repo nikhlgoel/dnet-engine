@@ -1,9 +1,9 @@
 <script lang="ts">
-  import { chips, formatDuration, formatLoss, formatMs } from '../lib/describe';
+  import { chips, formatDuration, formatLoss, formatMs, type Facts } from '../lib/describe';
   import { en, fill } from '../lib/messages';
   import type { Snapshot } from '../lib/model';
 
-  let { snapshot, onclose }: { snapshot: Snapshot; onclose: () => void } = $props();
+  let { snapshot, facts, onclose }: { snapshot: Snapshot; facts: Facts | null; onclose: () => void } = $props();
 
   const rows = $derived(chips(snapshot));
   const measuredById = $derived(new Map(snapshot.paths.paths.map((p) => [p.id, p])));
@@ -32,7 +32,34 @@
 <svelte:window {onkeydown} {onpointerdown} />
 
 <div class="drawer" id="drawer" role="region" aria-label={en.drawer.networks}>
-  <div>
+  {#if facts || snapshot.warnings.includes('EncryptedDnsOverridden')}
+    <div class="how">
+      <h2>{en.facts.title}</h2>
+      {#if facts}
+      <dl>
+        <dt>{en.facts.method}</dt>
+        <dd>{facts.method}</dd>
+        <dt>{en.facts.tier}</dt>
+        <dd>{facts.tier}</dd>
+        {#if facts.server}
+          <dt>{en.facts.server}</dt>
+          <dd>{facts.server}</dd>
+        {/if}
+        {#if facts.network}
+          <dt>{en.facts.network}</dt>
+          <dd>{facts.network}</dd>
+        {/if}
+      </dl>
+      {#if snapshot.lastBecause}
+        <p class="latest"><b>{en.facts.latest}</b> {snapshot.lastBecause}</p>
+      {/if}
+      {/if}
+      {#if snapshot.warnings.includes('EncryptedDnsOverridden')}
+        <p class="latest">{en.notices.EncryptedDnsOverridden}</p>
+      {/if}
+    </div>
+  {/if}
+  <div class="nets">
     <h2>{en.drawer.networks}</h2>
     {#if rows.length === 0}
       <p class="fine">{en.drawer.notWatching}</p>
@@ -96,12 +123,15 @@
 </div>
 
 <style>
+  /* In the page's own row of the window's grid, above the floating bar: it never covers the navigation. */
   .drawer {
-    position: absolute;
+    grid-row: 2;
+    grid-column: 1;
+    align-self: end;
     z-index: 6;
-    left: var(--s-5);
-    right: var(--s-5);
-    bottom: 78px;
+    max-height: calc(100% - var(--dock-space) - var(--toast-space) - var(--s-2));
+    overflow: auto;
+    margin: 0 var(--s-4) calc(var(--dock-space) + var(--toast-space));
     padding: var(--s-4) var(--s-5);
     border: 1px solid var(--c-line-strong);
     border-radius: var(--r-card);
@@ -109,11 +139,26 @@
     background: color-mix(in srgb, var(--c-raised) 80%, transparent);
     -webkit-backdrop-filter: blur(16px);
     backdrop-filter: blur(16px);
-    box-shadow: var(--shadow-dialog);
+    box-shadow:
+      var(--plate-mark),
+      var(--shadow-dialog);
     animation: drawer-in var(--dur-3) var(--ease) backwards;
     display: grid;
     gap: var(--s-4);
-    grid-template-columns: 1.5fr 1fr;
+    grid-template-columns: 1fr 1fr;
+    align-content: start;
+  }
+
+  .nets {
+    grid-column: 1 / -1;
+    order: 1;
+    overflow-x: auto;
+  }
+
+  .latest {
+    margin-top: var(--s-2);
+    color: var(--c-text-2);
+    font-size: var(--fs-sm);
   }
 
   @keyframes drawer-in {
@@ -130,16 +175,12 @@
   @container (max-width: 720px) {
     .drawer {
       grid-template-columns: 1fr;
-      max-height: 60%;
-      overflow: auto;
     }
   }
 
   h2 {
-    font: 600 11px / 1 var(--font-display);
-    letter-spacing: 0.16em;
-    text-transform: uppercase;
-    color: var(--c-text-3);
+    font: 600 var(--fs-lg) / var(--lh-tight) var(--font-display);
+    color: var(--c-text);
     margin-bottom: var(--s-2);
   }
 
@@ -168,19 +209,18 @@
     margin: 0;
     display: grid;
     grid-template-columns: 1fr auto;
-    gap: 0 var(--s-4);
     font-size: var(--fs-sm);
   }
 
   dt {
     color: var(--c-text-2);
-    padding: 5px 0;
+    padding: var(--s-1) 0;
     border-top: 1px solid var(--c-line);
   }
 
   dd {
     margin: 0;
-    padding: 5px 0;
+    padding: var(--s-1) 0 var(--s-1) var(--s-4);
     border-top: 1px solid var(--c-line);
     text-align: right;
   }
@@ -191,6 +231,7 @@
   }
 
   .fine {
+    order: 2;
     grid-column: 1 / -1;
     font-size: var(--fs-xs);
     color: var(--c-text-3);

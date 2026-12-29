@@ -6,6 +6,8 @@
   import { chips as chipsOf, freshness, liveFrom, strip as cellsOf } from './lib/describe';
   import { en, fill } from './lib/messages';
   import About from './lib/About.svelte';
+  import Blocked from './components/Blocked.svelte';
+  import Engraving from './components/Engraving.svelte';
   import Caption from './components/Caption.svelte';
   import Consent from './components/Consent.svelte';
   import Dock from './components/Dock.svelte';
@@ -13,8 +15,11 @@
   import Intro from './components/Intro.svelte';
   import Mark from './components/Mark.svelte';
   import Drawer from './components/Drawer.svelte';
+  import HelpActions from './components/HelpActions.svelte';
   import Scene from './components/Scene.svelte';
+  import ServiceDown from './components/ServiceDown.svelte';
   import Strip from './components/Strip.svelte';
+  import UpdateBanner from './components/UpdateBanner.svelte';
   import Switcher from './components/Switcher.svelte';
   import TitleBar from './components/TitleBar.svelte';
   import Wordmark from './components/Wordmark.svelte';
@@ -23,8 +28,8 @@
   import Notices from './views/Notices.svelte';
   import Endpoints from './views/Endpoints.svelte';
   import FirstRun from './views/FirstRun.svelte';
-  import Invite from './views/Invite.svelte';
-  import Join from './views/Join.svelte';
+  import JoinCode from './views/JoinCode.svelte';
+  import People from './views/People.svelte';
   import Rules from './views/Rules.svelte';
   import Settings from './views/Settings.svelte';
   import Wizard from './views/Wizard.svelte';
@@ -49,18 +54,21 @@
   const still = $derived(app.reduceMotion || osReducesMotion);
   const dark = $derived(app.theme === 'system' ? undefined : app.theme);
   const beat = $derived(freshness(app.snapshot, app.now));
+  /** The service stops for a moment while an update is installed: that is not trouble (T250). */
+  const down = $derived(app.serviceDown && !app.installing);
   const lampKey = $derived(app.look?.lamp ?? 'off');
-  const chipRows = $derived(app.snapshot ? chipsOf(app.snapshot) : []);
-  const cellRows = $derived(app.snapshot ? cellsOf(app.snapshot) : []);
+  /** The reading that may be drawn: none while the service is not answering (T247). */
+  const reading = $derived(app.serviceDown ? null : app.snapshot);
+  const chipRows = $derived(reading ? chipsOf(reading) : []);
+  const cellRows = $derived(reading ? cellsOf(reading) : []);
   const onStatus = $derived(app.view === 'status');
-  const manage = [
-    { view: 'endpoints' as const, label: t.nav.endpoints, icon: 'server' as const },
-    { view: 'rules' as const, label: t.nav.rules, icon: 'split' as const },
-    { view: 'notices' as const, label: t.nav.notices, icon: 'bell' as const },
-  ];
+  // Something is wrong: Home then carries that and its way out, without an update note or a line of figures
+  // taking the room they need (T247).
+  const trouble = $derived(down || app.blocked !== null || app.look?.lamp === 'fail');
+  const beatText = $derived(app.installing ? t.update.installingTitle : down ? t.heartbeat.down : beat.text);
   // The pages that belong to Servers keep it lit, so a person always knows where they are.
-  const topCurrent = $derived(
-    app.view === 'wizard' || app.view === 'join' || app.view === 'invite' ? 'endpoints' : app.view,
+  const navCurrent = $derived(
+    app.view === 'wizard' || app.view === 'joincode' || app.view === 'people' ? 'endpoints' : app.view,
   );
 
   // Theme and motion are attributes of the root, where the design tokens look for them.
@@ -77,7 +85,11 @@
   // A state change is announced once: a failure interrupts, everything else waits its turn.
   let lastAnnounced = '';
   $effect(() => {
-    const look = app.look;
+    const look = app.installing
+      ? { announcement: t.update.installingTitle, assertive: false }
+      : down
+        ? { announcement: t.down.title, assertive: true }
+        : app.look;
     if (!look || look.announcement === lastAnnounced) return;
     lastAnnounced = look.announcement;
     if (look.assertive) {
@@ -97,7 +109,11 @@
     };
     query.addEventListener('change', onMotion);
 
-    const onVisibility = (): void => app.setVisible(!document.hidden);
+    const onVisibility = (): void => {
+      app.setVisible(!document.hidden);
+      // The tray opens this window when Connect is pressed before the notice was accepted.
+      if (!document.hidden && !app.acknowledged) app.go('firstrun');
+    };
     document.addEventListener('visibilitychange', onVisibility);
     app.setVisible(!document.hidden);
 
@@ -126,6 +142,13 @@
     }
   }
 
+  // Without the statistics bar the details were opened by a button on the page: focus goes back to it on closing.
+  let opener: HTMLElement | null = null;
+  $effect.pre(() => {
+    if (app.drawerOpen && document.activeElement instanceof HTMLElement) opener = document.activeElement;
+    else if (!app.drawerOpen && opener?.isConnected && chevron === null) void tick().then(() => opener?.focus());
+  });
+
   const commands = $derived([
     { id: 'status', label: t.nav.status, run: () => app.go('status') },
     { id: 'endpoints', label: t.nav.endpoints, run: () => app.go('endpoints') },
@@ -145,41 +168,37 @@
     <TitleBar {chrome} />
   {/if}
   <div class="app" data-lamp={lampKey}>
+    <Engraving faint={!onStatus} />
     <header class="top">
       <button type="button" class="plate" aria-label={t.nav.about} onclick={() => app.go('about')}>
-        <Mark lamp={lampKey} size={30} />
+        <Mark lamp={lampKey} size={28} />
         <Wordmark />
-        <span class="engine">engine</span>
-        {#if app.version}<span class="ver num">v{app.version}</span>{/if}
+        <span class="engine">Engine</span>
       </button>
       <div class="top-right">
-        <!-- Servers and Rules: places to go and manage now and then, not stations of the bar below. -->
-        <div class="manage" role="group" aria-label={t.nav.manage}>
-          {#each manage as m (m.view)}
-            <a
-              href={`#${m.view}`}
-              aria-label={m.view === 'notices' && app.unseenSignals > 0 ? `${m.label}, ${fill(t.views.notices.unseen, { count: app.unseenSignals })}` : m.label}
-              aria-current={topCurrent === m.view ? 'page' : undefined}
-              onclick={(event) => {
-                event.preventDefault();
-                app.go(m.view);
-              }}
-            >
-              <Icon name={m.icon} size={16} />
-              <span>{m.label}</span>
-              {#if m.view === 'notices' && app.unseenSignals > 0}<b class="badge num" aria-hidden="true">{app.unseenSignals}</b>{/if}
-            </a>
-          {/each}
-        </div>
+        <a
+          class="notices"
+          href="#notices"
+          aria-label={app.unseenSignals > 0 ? `${t.nav.notices}, ${fill(t.views.notices.unseen, { count: app.unseenSignals })}` : t.nav.notices}
+          aria-current={app.view === 'notices' ? 'page' : undefined}
+          onclick={(event) => {
+            event.preventDefault();
+            app.go('notices');
+          }}
+        >
+          <Icon name="bell" size={18} />
+          <span>{t.nav.notices}</span>
+          {#if app.unseenSignals > 0}<b class="badge num" aria-hidden="true">{app.unseenSignals}</b>{/if}
+        </a>
         <div class="heartbeat" aria-live="off">
-          <i class:stale={!beat.live}></i>
-          <span class="num">{beat.text}</span>
+          <i class:stale={app.serviceDown || !beat.live}></i>
+          <span class="num">{beatText}</span>
         </div>
       </div>
     </header>
 
-    <main class="stage">
-      {#if onStatus && app.whatsNew && app.version}
+    <main class="stage" data-blocked={onStatus && app.blocked !== null ? '' : undefined}>
+      {#if onStatus && !trouble && !app.drawerOpen && app.whatsNew && app.version}
         <WhatsNew
           version={app.version}
           onsee={() => {
@@ -189,22 +208,43 @@
           ondismiss={() => app.dismissWhatsNew()}
         />
       {/if}
-      {#if onStatus && app.look && app.snapshot}
-        <Scene
-          look={app.look}
-          chips={chipRows}
-          live={liveFrom(app.snapshot)}
-          {still}
-          visible={app.visible}
-          themeKey={`${dark ?? 'system'}`}
-          ontoggle={() => void app.toggle()}
-        />
-        <Caption
-          look={app.look}
-          warnings={app.snapshot.warnings}
-          notice={app.notice}
-          onaction={() => app.look?.action && void app.act(app.look.action.id)}
-        />
+      {#if onStatus && down}
+        <ServiceDown {app} />
+      {:else if onStatus && app.serviceDown}
+        <p class="waiting">{fill(t.update.installing, { version: app.update?.latest ?? '' })}</p>
+      {:else if onStatus && app.look && reading}
+        <!-- Home fits the window: the figure takes what height is left, and a short wide window puts it beside the words. -->
+        <div class="home">
+          <div class="layout">
+            <!-- First: when nothing gets through, the way out is the most important thing on the page. -->
+            <Blocked {app} />
+            <Scene
+              look={app.look}
+              chips={chipRows}
+              live={liveFrom(reading)}
+              {still}
+              visible={app.visible}
+              themeKey={`${dark ?? 'system'}`}
+              ontoggle={() => void app.toggle()}
+            />
+            <div class="said">
+              <Caption
+                look={app.look}
+                warnings={reading.warnings}
+                notice={app.notice}
+                onaction={() => app.look?.action && void app.act(app.look.action.id)}
+                ontoggle={() => void app.toggle()}
+                yields={app.blocked !== null}
+              />
+              {#if !trouble}
+                <Strip cells={cellRows} expanded={app.drawerOpen} ontoggle={toggleDrawer} bind:chevron />
+              {/if}
+              {#if app.look.lamp === 'fail' || app.report !== null}
+                <HelpActions {app} quiet />
+              {/if}
+            </div>
+          </div>
+        </div>
       {:else if onStatus}
         <p class="waiting">{t.heartbeat.none}</p>
       {:else if app.view === 'endpoints'}
@@ -218,31 +258,30 @@
       {:else if app.view === 'settings'}
         <Settings {app} />
       {:else if app.view === 'about'}
-        <About onclose={() => app.go('status')} version={app.version} />
+        <About {app} onclose={() => app.go('status')} version={app.version} />
       {:else if app.view === 'firstrun'}
         <FirstRun {app} />
       {:else if app.view === 'wizard'}
         <Wizard {app} />
-      {:else if app.view === 'join'}
-        <Join {app} />
-      {:else if app.view === 'invite'}
-        <Invite {app} />
+      {:else if app.view === 'joincode'}
+        <JoinCode {app} />
+      {:else if app.view === 'people'}
+        <People {app} />
       {/if}
     </main>
 
-    {#if onStatus && app.snapshot}
-      <Strip cells={cellRows} expanded={app.drawerOpen} ontoggle={toggleDrawer} bind:chevron />
-      {#if app.drawerOpen}
-        <Drawer snapshot={app.snapshot} onclose={toggleDrawer} />
-      {/if}
-    {:else}
-      <div></div>
+    {#if onStatus && reading && app.drawerOpen}
+      <Drawer snapshot={reading} facts={app.look?.facts ?? null} onclose={toggleDrawer} />
     {/if}
 
-    <Dock
-      current={app.view}
-      onnavigate={(view) => app.go(view)}
-    />
+    <div class="banner-row">
+      <!-- About has the same words and button in its own place. -->
+      {#if !(onStatus && trouble) && app.view !== 'about'}
+        <UpdateBanner {app} />
+      {/if}
+    </div>
+
+    <Dock current={navCurrent} onnavigate={(view) => app.go(view)} />
   </div>
 </div>
 
@@ -269,6 +308,13 @@
 <div class="sr-only" role="alert" aria-live="assertive">{assertive}</div>
 
 <style>
+  /* A program's window, not a page: the document itself never scrolls or bounces. */
+  :global(html),
+  :global(body) {
+    overflow: hidden;
+    overscroll-behavior: none;
+  }
+
   .frame {
     container-type: inline-size;
     display: flex;
@@ -286,11 +332,23 @@
     position: relative;
     isolation: isolate;
     display: grid;
-    grid-template-rows: auto 1fr auto auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: minmax(0, 1fr);
     flex: 1;
     min-height: 0;
     overflow: hidden;
     --ambient: var(--c-text-3);
+    /* The room kept free at the foot for the floating bar, and for an update toast above it. */
+    --dock-space: calc(var(--nav-h) + 2 * var(--s-1) + 2 * var(--s-3));
+    --toast-space: 0px;
+  }
+
+  .app:has(:global(.update)) {
+    --toast-space: calc(var(--hit) + var(--s-4));
+  }
+
+  .app:has(:global(.update .why)) {
+    --toast-space: calc(3 * var(--hit));
   }
 
   .app[data-lamp='ok'] {
@@ -309,7 +367,7 @@
     --ambient: var(--c-fail);
   }
 
-  /* The ambient wash and the dot grid: one soft colour from the state, fading out toward the edges. */
+  /* The ambient wash: one soft colour from the state, fading out toward the edges. */
   .app::before {
     content: '';
     position: absolute;
@@ -317,9 +375,12 @@
     z-index: -1;
     transition: background var(--dur-3) var(--ease);
     background:
-      radial-gradient(60% 52% at 50% 36%, color-mix(in srgb, var(--ambient) var(--ambient-strength), transparent), transparent 72%),
-      radial-gradient(circle at center, var(--dot-grid) 1px, transparent 1.4px) 0 0 / var(--dot-grid-step) var(--dot-grid-step);
-    mask-image: radial-gradient(75% 70% at 50% 42%, var(--c-text) 25%, transparent 100%);
+      radial-gradient(60% 52% at 50% 36%, color-mix(in srgb, var(--ambient) var(--ambient-strength), transparent), transparent 72%);
+  }
+
+  /* The engraving lies on the ground and under everything else. */
+  .app > :global(.engraving) {
+    z-index: -1;
   }
 
   /* The ground: the base colour with a vignette over it, and (a separate layer, so its strength is its own) a fine grain. */
@@ -352,12 +413,13 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: var(--s-4) var(--s-5) 0;
+    padding: var(--s-2) var(--s-4) 0;
+    user-select: none;
   }
 
   .plate {
     display: inline-flex;
-    align-items: flex-end;
+    align-items: center;
     gap: var(--s-3);
     background: none;
     border: 0;
@@ -368,21 +430,8 @@
   }
 
   .engine {
-    font: 500 10px / 1 var(--font-display);
-    letter-spacing: 0.42em;
-    color: var(--c-text-3);
-    padding-bottom: 3px;
-    text-transform: uppercase;
-  }
-
-  .ver {
-    font: 500 var(--fs-xs) / 1 var(--font-display);
-    letter-spacing: 0.06em;
-    color: var(--c-text-3);
-    padding: 2px var(--s-2);
-    border: 1px solid var(--c-line);
-    border-radius: 999px;
-    align-self: center;
+    font: 500 var(--fs-md) / 1 var(--font-display);
+    color: var(--c-text-2);
   }
 
   .top-right {
@@ -391,29 +440,22 @@
     gap: var(--s-4);
   }
 
-  .manage {
-    display: inline-flex;
-    gap: var(--s-1);
-  }
-
-  .manage a {
+  .notices {
     display: inline-flex;
     align-items: center;
     gap: var(--s-2);
-    height: 32px;
+    height: var(--hit);
     padding: 0 var(--s-3);
     border-radius: var(--r-pill);
     color: var(--c-text-2);
     text-decoration: none;
-    font: 500 var(--fs-xs) / 1 var(--font-display);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: var(--fs-sm);
     transition:
       background var(--dur-1) var(--ease),
       color var(--dur-1) var(--ease);
   }
 
-  .manage .badge {
+  .notices .badge {
     min-width: 1.4em;
     padding: 0 var(--s-2);
     border-radius: var(--r-pill);
@@ -424,29 +466,19 @@
     text-align: center;
   }
 
-  .manage a:hover,
-  .manage a[aria-current='page'] {
+  .notices:hover,
+  .notices[aria-current='page'] {
     background: var(--c-card);
     color: var(--c-text);
   }
 
-  .manage a[aria-current='page'] {
+  .notices[aria-current='page'] {
     box-shadow: inset 0 -2px 0 var(--c-accent);
   }
 
-  .manage a:focus-visible {
+  .notices:focus-visible {
     outline: 2px solid var(--c-focus);
     outline-offset: 2px;
-  }
-
-  @container (max-width: 700px) {
-    .manage a span {
-      display: none;
-    }
-
-    .manage a {
-      padding: 0 var(--s-2);
-    }
   }
 
   .heartbeat {
@@ -454,9 +486,7 @@
     align-items: center;
     gap: var(--s-2);
     color: var(--c-text-3);
-    font: 400 var(--fs-xs) / 1 var(--font-display);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+    font-size: var(--fs-sm);
   }
 
   /* A steady dot: it says the service is answering. It does not pulse, because nothing is being tried; it goes hollow
@@ -477,15 +507,88 @@
     color: var(--c-warn);
   }
 
+  @media (forced-colors: active) {
+    .heartbeat i {
+      forced-color-adjust: none;
+    }
+  }
+
+  .banner-row {
+    position: absolute;
+    right: 0;
+    bottom: var(--dock-space);
+    left: 0;
+    z-index: 4;
+    display: flex;
+    justify-content: center;
+    padding: 0 var(--s-4);
+    pointer-events: none;
+  }
+
+  /* In a small or scaled window a long failure message must not push the buttons out of reach (T247). */
   .stage {
+    grid-row: 2;
+    grid-column: 1;
     display: flex;
     flex-direction: column;
     min-height: 0;
-    overflow: hidden;
+    padding-bottom: calc(var(--dock-space) + var(--toast-space));
+    /* Nothing is ever cut off: a page that cannot fit its own words scrolls. Home is made to fit (below). */
+    overflow: hidden auto;
   }
 
+  /* A page scrolls inside the window and fades out at its edges, under the title bar and above the floating bar. */
   .stage > :global(.view) {
     flex: 1;
+    overscroll-behavior: contain;
+    mask-image: linear-gradient(to bottom, transparent, black var(--s-3), black calc(100% - var(--s-5)), transparent);
+  }
+
+  /* Home takes exactly the room there is. It scrolls only when the words alone are taller than that (a long failure
+     in the smallest window): a way out must never be out of reach (T247). */
+  .home {
+    flex: 1;
+    min-height: 0;
+    overflow: hidden auto;
+    container: home / size;
+  }
+
+  .layout {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+  }
+
+  .said {
+    display: flex;
+    flex-direction: column;
+    flex: none;
+  }
+
+  /* A short wide window: the figure on the left, the words on the right. */
+  @container home (min-aspect-ratio: 2 / 1) and (min-width: 760px) and (max-height: 420px) {
+    .layout {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      grid-template-rows: auto minmax(0, 1fr);
+    }
+
+    .layout > :global(*) {
+      grid-column: 1 / -1;
+    }
+
+    .layout > :global(.scene) {
+      grid-row: 2;
+      grid-column: 1;
+    }
+
+    .said {
+      grid-row: 2;
+      grid-column: 2;
+      align-self: center;
+      max-height: 100%;
+      overflow: auto;
+    }
   }
 
   /* A page is entered with a short rise and fade. It plays when its elements are made, that is,
@@ -507,6 +610,24 @@
 
   .waiting {
     margin: auto;
+    padding: 0 var(--s-5);
+    max-width: 52ch;
+    text-align: center;
     color: var(--c-text-2);
+  }
+
+  /* A short window: the way out of a block and the words about it come before the figure. */
+  @media (max-height: 520px) {
+    .app {
+      --dock-space: calc(var(--hit) + 2 * var(--s-1) + 2 * var(--s-2));
+    }
+
+    .top {
+      padding-top: var(--s-1);
+    }
+
+    .stage[data-blocked] .layout > :global(.scene) {
+      display: none;
+    }
   }
 </style>

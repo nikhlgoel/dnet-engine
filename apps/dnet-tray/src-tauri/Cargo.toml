@@ -1,6 +1,6 @@
 [package]
 name = "dnet-tray"
-version = "0.2.2"
+version = "0.3.0"
 edition = "2021"
 # Tauri 2.13 requires Rust 1.92 (it needs it for the notification plugin; Tauri 2.12 needed 1.90), so the shell's minimum is higher than the
 # workspace's 1.88. It is detached, so this does not raise the engine's own MSRV; CI builds it on stable.

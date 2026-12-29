@@ -6,7 +6,7 @@
 //! person makes one by answering the Windows prompt. So the window does not ask the service to approve; it
 //! starts `dnetctl approve <id>`, which shows the change, asks Windows for elevation, shows the change
 //! again there (the Windows prompt names the program, not the server) and applies it only if the person
-//! types `yes`. This module is the part of that which needs no window: what to run, and what its ending
+//! presses OK in that box. This module is the part of that which needs no window: what to run, and what its ending
 //! means to the person. The shell does the running.
 //!
 //! The id is checked with the service's own grammar before anything is started, and it is the only thing
@@ -22,7 +22,7 @@ pub const APPROVER: &str = "dnetctl.exe";
 
 /// `dnetctl`'s exit code for "done".
 const OK: i32 = 0;
-/// `dnetctl`'s exit code for "refused or failed": declined at the Windows prompt, not typed `yes`, the
+/// `dnetctl`'s exit code for "refused or failed": declined at the Windows prompt, cancelled in the box, the
 /// change is gone, or the service refused.
 const REFUSED: i32 = 1;
 
@@ -46,7 +46,7 @@ pub fn outcome(exit: Option<i32>) -> Value {
     match exit {
         Some(OK) => done(json!({})),
         Some(REFUSED) => refused(
-            "Not approved. Nothing was changed: the Windows prompt was declined, yes was not typed, or the \
+            "Not approved. Nothing was changed: the Windows prompt or the box after it was declined, or the \
              change is no longer waiting. It stays waiting for the ten minutes it was given, unless you drop it.",
             "Refused",
         ),

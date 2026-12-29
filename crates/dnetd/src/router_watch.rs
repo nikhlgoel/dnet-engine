@@ -14,11 +14,13 @@
 
 #![cfg_attr(not(windows), allow(dead_code))] // started on Windows; the tests drive it everywhere
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use dnet_core::dhcp_watch::{DhcpWatch, Reading as DhcpReading};
 use dnet_core::gateway_watch::{GatewayWatch, Reading};
+use dnet_core::ids::InterfaceId;
 use dnet_core::security_signal::{Health, SignalKind, Watcher};
 
 use crate::signal_hub::SignalHub;
@@ -44,6 +46,7 @@ pub trait RouterSource: Send + Sync + 'static {
 pub struct RouterWatcher {
     watch: GatewayWatch,
     dhcp: DhcpWatch,
+    settling: Settling,
     hub: SignalHub,
 }
 
@@ -52,6 +55,7 @@ impl RouterWatcher {
         Self {
             watch: GatewayWatch::new(),
             dhcp: DhcpWatch::new(),
+            settling: Settling::default(),
             hub,
         }
     }
@@ -118,6 +122,92 @@ impl RouterWatcher {
             raised += 1;
         }
         raised
+    }
+}
+
+/// Readings in a row, after the network's name changes, that are not judged: one taken while the computer moves can
+/// hold one network's name and the other's addresses (T254).
+const SETTLE_READINGS: u32 = 2;
+/// How long a name that was known may stay unreadable before the addresses are judged without it.
+const UNNAMED_READINGS: u32 = 6;
+
+/// What each adapter's network has been called lately.
+#[derive(Default)]
+struct Settling {
+    adapters: HashMap<InterfaceId, Named>,
+}
+
+#[derive(Default)]
+struct Named {
+    /// The last name read, 0 if none ever was (a cable).
+    name: u128,
+    /// Readings of it since the first.
+    again: u32,
+    /// Readings without a name since it was last read.
+    unnamed: u32,
+}
+
+impl Settling {
+    /// Take in one reading of each adapter, and say which of them can be judged.
+    fn settled(&mut self, names: &[(InterfaceId, u128)]) -> HashSet<InterfaceId> {
+        self.adapters
+            .retain(|id, _| names.iter().any(|(present, _)| present == id));
+        let mut settled = HashSet::new();
+        for &(id, name) in names {
+            let first = !self.adapters.contains_key(&id);
+            let seen = self.adapters.entry(id).or_default();
+            if name == 0 && seen.name != 0 {
+                seen.unnamed = seen.unnamed.saturating_add(1);
+                if seen.unnamed <= UNNAMED_READINGS {
+                    continue;
+                }
+            } else {
+                seen.unnamed = 0;
+                if first || (name != 0 && name != seen.name) {
+                    seen.name = name;
+                    seen.again = 0;
+                } else {
+                    seen.again = seen.again.saturating_add(1);
+                }
+            }
+            if seen.again >= SETTLE_READINGS {
+                settled.insert(id);
+            }
+        }
+        settled
+    }
+}
+
+impl RouterWatcher {
+    /// One look at the network: the router's hardware address and, when it could be read, the address server.
+    pub fn tick(
+        &mut self,
+        readings: &[Reading],
+        dhcp: Option<&[DhcpReading]>,
+        now: Instant,
+        now_ms: u64,
+    ) {
+        // An adapter that is not settled is still there, with nothing to say: the watches forget only one that left.
+        let names: Vec<_> = readings.iter().map(|r| (r.interface, r.network)).collect();
+        let settled = self.settling.settled(&names);
+        let readings: Vec<Reading> = readings
+            .iter()
+            .map(|r| Reading {
+                mac: r.mac.filter(|_| settled.contains(&r.interface)),
+                ..*r
+            })
+            .collect();
+        self.step(&readings, now, now_ms);
+        if let Some(dhcp) = dhcp {
+            let dhcp: Vec<DhcpReading> = dhcp
+                .iter()
+                .map(|r| DhcpReading {
+                    server: r.server.filter(|_| settled.contains(&r.interface)),
+                    ..*r
+                })
+                .collect();
+            self.step_dhcp(&dhcp, now_ms);
+        }
     }
 }
 
@@ -208,11 +298,10 @@ pub async fn run<S: RouterSource>(
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-        watcher.step(&readings, Instant::now(), now_ms);
+        watcher.tick(&readings, dhcp.as_deref(), Instant::now(), now_ms);
         // An unreadable DHCP answer changes nothing and says so, rather than wiping what is remembered.
         match dhcp {
-            Some(dhcp) => {
-                watcher.step_dhcp(&dhcp, now_ms);
+            Some(_) => {
                 health.set_health(Watcher::Dhcp, Health::Running);
             }
             None => health.set_health(
@@ -449,7 +538,8 @@ mod tests {
             mac: std::sync::Mutex::new(ROUTER),
         });
         let task = tokio::spawn(run(Arc::clone(&source), hub.clone(), || true, EVERY));
-        tokio::time::sleep(EVERY * 2).await;
+        // Long enough for the network to count as settled and the router to be remembered.
+        tokio::time::sleep(EVERY * 4).await;
         source
             .broken
             .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -463,6 +553,75 @@ mod tests {
         let all = hub.list();
         assert_eq!(all.len(), 1, "the change is still noticed after the gap");
         assert_eq!(all[0].level, SignalLevel::Warning);
+    }
+
+    /// One look, `n` ticks in: the network's name, the router's hardware address and the address server.
+    fn look(w: &mut RouterWatcher, n: u32, network: u128, mac: [u8; 6], server: u8) {
+        let router = Reading {
+            network,
+            ..reading(Some(mac))
+        };
+        let dhcp = DhcpReading {
+            interface: InterfaceId::new(7),
+            network,
+            server: Some(Ipv4Addr::new(192, 168, 1, server)),
+        };
+        let at = Instant::now() + EVERY * n;
+        w.tick(&[router], Some(&[dhcp]), at, u64::from(n) * 5_000);
+    }
+
+    /// T254. Seen on the owner's computer: all three "a different device is now handing out addresses" notices came within
+    /// seconds of the person moving to another Wi-Fi network. A reading taken in that moment holds one network's name and
+    /// the other's addresses.
+    #[test]
+    fn t254_a_move_to_another_network_is_not_a_change_of_router_or_address_server() {
+        let hub = SignalHub::new();
+        let mut w = RouterWatcher::new(hub.clone());
+        for n in 0..4 {
+            look(&mut w, n, 1, ROUTER, 1);
+        }
+        look(&mut w, 4, 2, ROUTER, 1); // the new name with what the old network said
+        for n in 5..9 {
+            look(&mut w, n, 2, ATTACKER, 200);
+        }
+        assert!(hub.list().is_empty(), "{:?}", hub.list());
+
+        // And with no name at all while it is joining.
+        for n in 9..11 {
+            look(&mut w, n, 0, ROUTER, 1);
+        }
+        for n in 11..15 {
+            look(&mut w, n, 3, ROUTER, 1);
+        }
+        assert!(hub.list().is_empty(), "{:?}", hub.list());
+    }
+
+    #[test]
+    fn t254_a_change_on_a_network_that_has_not_moved_is_noticed_at_once() {
+        let hub = SignalHub::new();
+        let mut w = RouterWatcher::new(hub.clone());
+        for n in 0..4 {
+            look(&mut w, n, 1, ROUTER, 1);
+        }
+        look(&mut w, 4, 1, ATTACKER, 200);
+        assert_eq!(
+            hub.list().len(),
+            2,
+            "both, on the first reading that shows them"
+        );
+    }
+
+    #[test]
+    fn t254_a_name_that_stays_unreadable_does_not_hide_a_change_for_good() {
+        let hub = SignalHub::new();
+        let mut w = RouterWatcher::new(hub.clone());
+        for n in 0..4 {
+            look(&mut w, n, 1, ROUTER, 1);
+        }
+        for n in 4..14 {
+            look(&mut w, n, 0, ATTACKER, 200);
+        }
+        assert_eq!(hub.list().len(), 2, "{:?}", hub.list());
     }
 
     #[test]

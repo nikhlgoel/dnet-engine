@@ -5,7 +5,8 @@
  * Every pair of colours below is checked against WCAG 2.2, and the
  * check is repeated by the window's tests. Change a value only together with that check.
  *
- * Reading the palette:  ink (the surfaces: a cool slate) · paper (the one action colour) · accent (a cool blue: where you are, what opens) ·
+ * Reading the palette, taken from the icon:  the surfaces (pine at night, limestone by day) · paper (the one action colour: cream on
+ * pine, pine on limestone) · accent (water blue: where you are, what opens) ·
  * lamps (state, and only state: green means connected and nothing else).
  * Dark is the default; the light theme follows the system setting unless data-theme says otherwise.
  */
@@ -17,16 +18,21 @@
    * Stand-ins that exist on every Windows 11 machine. The shipped faces are still to be chosen;
    * these keep working if the bundled fonts fail to load. */
   --font-ui: "Segoe UI Variable Text", "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif;
-  /* The "instrument" voice: state words, labels, the wordmark. Bahnschrift is a DIN-style variable face
+  /* The "instrument" voice: the state word, page titles and the wordmark's neighbour. Bahnschrift is a DIN-style variable face
    * that ships with Windows 10/11, so it costs no payload; elsewhere the fallback is the UI face. */
   --font-display: Bahnschrift, "Segoe UI Variable Display", "Segoe UI", system-ui, sans-serif;
-  --font-num: "Cascadia Mono", "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace;
-  --fs-xs: 12px;
-  --fs-sm: 13px;
-  --fs-md: 14px;
-  --fs-lg: 16px;
-  --fs-xl: 20px;
-  --fs-2xl: 28px;
+  /* Monospace is for codes and logs only. A readout is the UI face with tabular figures (the `.num` class). */
+  --font-mono: "Cascadia Mono", "Cascadia Code", ui-monospace, "SFMono-Regular", Consolas, monospace;
+  --font-num: var(--font-mono); /* older name of --font-mono */
+  /* The scale (v4, T250). Nothing is set below --fs-xs. */
+  --fs-xs: 13px; /* a label, a caption, a chip */
+  --fs-sm: 14px; /* supporting text */
+  --fs-md: 15px; /* the body */
+  --fs-lg: 17px; /* a section heading, the sentence under the state */
+  --fs-xl: 20px; /* a dialog's title */
+  --fs-2xl: 28px; /* a page's title; a failure's headline; the state word in a short window */
+  --fs-state: 42px; /* the state word on Home */
+  --fs-state-large: 54px; /* ... in a large window */
   --lh-tight: 1.2;
   --lh-body: 1.5;
 
@@ -38,17 +44,24 @@
   --s-5: 24px;
   --s-6: 32px;
   --s-7: 48px;
-  --r-ctl: 6px;
-  --r-card: 10px;
+  --r-ctl: 4px;
+  --r-card: 6px;
   --r-pill: 999px;
   --hit: 36px; /* smallest interactive target; WCAG 2.5.8 asks for 24 */
+  --hit-main: 44px; /* the one button of Home */
+  --nav-h: 44px; /* a station of the navigation: an icon */
+  --orb-ring: 30px; /* the ring round Home's icon, in the colour of the state */
   --rail-w: 188px;
   --rail-w-narrow: 56px;
-  --w-view: 760px; /* the content column of every page except Status: one width, so pages line up */
+  --w-view: 720px; /* the content column of every page except Home: one width, so pages line up */
+  --nav-w: 56px; /* the least width of a station */
+  --blur-float: 18px; /* what lies behind a floating bar or toast is softened this much */
   --w-field: 144px; /* a short field: a number */
   --switch-w: 40px; /* the on/off switch */
   --switch-h: 24px;
   --dot: 10px; /* a status dot */
+  --box: 18px; /* a checkbox or radio */
+  --scroll: 12px; /* the scroll bar's lane; the bar itself is drawn thinner inside it */
 
   /* ---- motion ------------------------------------------------------------------------------ */
   --dur-1: 90ms;
@@ -64,72 +77,91 @@
 /* ---- dark: the default ---------------------------------------------------------------------- */
 :root,
 :root[data-theme="dark"] {
-  --c-base: #161a23;
-  --c-card: #1e232e;
-  --c-raised: #272d3a;
-  --c-line: #333a4a; /* separators: decoration, not a control edge */
-  --c-line-strong: #7482a0; /* the edge of anything you can operate (3:1, WCAG 1.4.11) */
-  --c-text: #eef1f7;
-  --c-text-2: #bec7d6;
-  --c-text-3: #a0acc0;
-  --c-paper: #f1ebdd; /* the action colour: filled buttons and the switch */
-  --c-on-paper: #15181f;
-  --c-focus: #f1ebdd;
-  --c-accent: #86a5ff; /* the second voice: where you are, what you can open, the figure's carried traffic */
-  --c-ok: #4fdcb0; /* connected */
+  --c-base: #18211e;
+  --c-card: #222d29;
+  --c-raised: #2c3834;
+  --c-line: #394741; /* separators: decoration, not a control edge */
+  --c-line-strong: #7f9388; /* the edge of anything you can operate (3:1, WCAG 1.4.11) */
+  --c-text: #edefe6;
+  --c-text-2: #c6cfc2;
+  --c-text-3: #a8b4a7;
+  --c-paper: #efe8d4; /* the action colour: filled buttons and the switch */
+  --c-on-paper: #16201c;
+  --c-focus: #efe8d4;
+  --c-accent: #97c6e4; /* the second voice: where you are, what you can open, the figure's carried traffic */
+  --c-ok: #55e0b3; /* connected */
   --c-probe: #ecc95e; /* probing */
   --c-warn: #f5a55c; /* degraded */
-  --c-fail: #ff8478; /* failed */
+  --c-fail: #ff8d82; /* failed */
   --c-scrim: rgb(6 8 14 / 0.62);
   --shadow-dialog: 0 24px 64px rgb(0 0 0 / 0.5);
   --shadow-dock: 0 8px 28px rgb(0 0 0 / 0.14);
+  /* The small switch: a groove pressed into the page, and a knob that sits on top of it. */
+  --switch-groove: inset 0 2px 5px rgb(0 0 0 / 0.45), 0 1px 0 rgb(255 255 255 / 0.08);
+  --switch-lift: 0 2px 4px rgb(0 0 0 / 0.45), inset 0 -2px 2px rgb(0 0 0 / 0.14);
+  --switch-knob: linear-gradient(180deg, #ffffff, #d3d8cd);
+  --switch-glyph: #5d6c62;
+  --switch-glyph-on: #096a4c;
+  --switch-glyph-busy: #6b4f00;
 }
 
-/* ---- light: bone paper and ink, not white ---------------------------------------------------- */
+/* ---- light: limestone and pine, not white ---------------------------------------------------- */
 @media (prefers-color-scheme: light) {
   :root:not([data-theme="dark"]) {
-    --c-base: #f4f5f9;
-    --c-card: #fcfcfe;
-    --c-raised: #ffffff;
-    --c-line: #e0e3ec;
-    --c-line-strong: #7a869c;
-    --c-text: #151a26;
-    --c-text-2: #454e63;
-    --c-text-3: #566074;
-    --c-paper: #15181f;
-    --c-on-paper: #f4f5f9;
-    --c-focus: #15181f;
-    --c-accent: #3b5bdb;
-    --c-ok: #0a7556;
-    --c-probe: #7a5c00;
-    --c-warn: #a24e00;
-    --c-fail: #b3261e;
+    --c-base: #e2e5da;
+    --c-card: #f3f4ec;
+    --c-raised: #fbfbf5;
+    --c-line: #c6ccbd;
+    --c-line-strong: #5d6c62;
+    --c-text: #13201a;
+    --c-text-2: #2e3f36;
+    --c-text-3: #465650;
+    --c-paper: #1d3b31;
+    --c-on-paper: #f4f0e2;
+    --c-focus: #1d3b31;
+    --c-accent: #1a5a84;
+    --c-ok: #096a4c;
+    --c-probe: #6b4f00;
+    --c-warn: #8f4300;
+    --c-fail: #a5211a;
     --c-scrim: rgb(21 26 38 / 0.36);
     --shadow-dialog: 0 24px 64px rgb(21 26 38 / 0.22);
     --shadow-dock: 0 8px 28px rgb(21 26 38 / 0.12);
+    --switch-groove: inset 0 2px 4px rgb(21 38 30 / 0.24), 0 1px 0 rgb(255 255 255 / 0.85);
+    --switch-lift: 0 2px 4px rgb(21 38 30 / 0.3), inset 0 -2px 2px rgb(21 38 30 / 0.1);
+    --switch-knob: linear-gradient(180deg, #ffffff, #e6eade);
+    --switch-glyph: #5d6c62;
+    --switch-glyph-on: #096a4c;
+    --switch-glyph-busy: #6b4f00;
   }
 }
 
 :root[data-theme="light"] {
-  --c-base: #f4f5f9;
-  --c-card: #fcfcfe;
-  --c-raised: #ffffff;
-  --c-line: #e0e3ec;
-  --c-line-strong: #7a869c;
-  --c-text: #151a26;
-  --c-text-2: #454e63;
-  --c-text-3: #566074;
-  --c-paper: #15181f;
-  --c-on-paper: #f4f5f9;
-  --c-focus: #15181f;
-  --c-accent: #3b5bdb;
-  --c-ok: #0a7556;
-  --c-probe: #7a5c00;
-  --c-warn: #a24e00;
-  --c-fail: #b3261e;
+  --c-base: #e2e5da;
+  --c-card: #f3f4ec;
+  --c-raised: #fbfbf5;
+  --c-line: #c6ccbd;
+  --c-line-strong: #5d6c62;
+  --c-text: #13201a;
+  --c-text-2: #2e3f36;
+  --c-text-3: #465650;
+  --c-paper: #1d3b31;
+  --c-on-paper: #f4f0e2;
+  --c-focus: #1d3b31;
+  --c-accent: #1a5a84;
+  --c-ok: #096a4c;
+  --c-probe: #6b4f00;
+  --c-warn: #8f4300;
+  --c-fail: #a5211a;
   --c-scrim: rgb(21 26 38 / 0.36);
   --shadow-dialog: 0 24px 64px rgb(21 26 38 / 0.22);
   --shadow-dock: 0 8px 28px rgb(21 26 38 / 0.12);
+  --switch-groove: inset 0 2px 4px rgb(21 38 30 / 0.24), 0 1px 0 rgb(255 255 255 / 0.85);
+  --switch-lift: 0 2px 4px rgb(21 38 30 / 0.3), inset 0 -2px 2px rgb(21 38 30 / 0.1);
+  --switch-knob: linear-gradient(180deg, #ffffff, #e6eade);
+  --switch-glyph: #5d6c62;
+  --switch-glyph-on: #096a4c;
+  --switch-glyph-busy: #6b4f00;
 }
 
 /* Soft backgrounds for a state, derived so they can never drift from the lamp colour. */
@@ -145,7 +177,7 @@
  * before it is read. Capped at 6 % so that text on it keeps its contrast (checked by the tests). */
 :root {
   --ambient-strength: 6%;
-  --dot-grid: color-mix(in srgb, var(--c-text) 8%, transparent);
+  --dot-grid: color-mix(in srgb, var(--c-text) 8%, transparent); /* the design preview and the site */
   --dot-grid-step: 22px;
 }
 
@@ -160,6 +192,16 @@
   --grain-opacity: 0.05;
 }
 
+/* ---- the engraving (T250) ----------------------------------------------------------------------
+ * The cut lines behind the window and inside the edge of its plates. Derived from the text colour, so both themes get
+ * them; faint enough that words over them keep their contrast. */
+:root {
+  --c-engrave: color-mix(in srgb, var(--c-text) 17%, transparent);
+  --c-engrave-faint: color-mix(in srgb, var(--c-text) 10%, transparent);
+  /* A plate mark: a gap in the ground colour, then a second fine rule round the edge. */
+  --plate-mark: 0 0 0 3px var(--c-base), 0 0 0 4px var(--c-line);
+}
+
 /* ---- reduced motion: nothing moves; state is carried by shape and words --------------------- */
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -168,6 +210,16 @@
     --dur-3: 0ms;
     --probe-period: 0s;
   }
+}
+
+/* ---- the app's own "Reduce motion" switch does the same ------------------------------------- */
+:root[data-motion='reduce'] {
+  --dur-1: 0ms;
+  --dur-2: 0ms;
+  --dur-3: 0ms;
+  --dur-4: 0ms;
+  --dur-walk: 0ms;
+  --probe-period: 0s;
 }
 
 /* ---- Windows high contrast / forced colours: the system's colours, our shapes ----------------- */
@@ -190,4 +242,26 @@
     --c-warn: CanvasText;
     --c-fail: CanvasText;
   }
+}
+
+/* ---- a QR code: dark on light in every theme, as cameras expect (T260) ----------------------- */
+:root {
+  --c-qr-dark: #10141c;
+  --c-qr-light: #ffffff;
+}
+
+/* ---- the phone (T260): touch targets and the bar --------------------------------------------- */
+:root[data-platform='android'] {
+  --hit: 48px;
+  --hit-main: 56px;
+  --nav-h: 56px;
+  --figure-h: clamp(96px, 26vh, 232px); /* the dot figure's box; a short phone gives it less */
+  --figure-h-live: clamp(72px, 18vh, 156px); /* ... when the session's figures sit under it */
+  --bar-h: 10px; /* one day's bar in Activity */
+  --w-tab: 68px; /* one place on the bar */
+  /* The mouth of the tunnel: the phone's recurring shape. Real lengths, not 999px: a huge top radius would shrink the
+     bottom ones to nothing. */
+  --r-arch: 32px 32px 24px 24px;
+  --dur-walk: 620ms; /* the opening's walk through the arches */
+  --mark-splash: 176px; /* the mark in the splash picture and in the opening: the same size */
 }

@@ -12,8 +12,8 @@
   installed or its service exists, or a development dnetd.exe is running (it holds the control pipe).
 
   Steps: 1 before-state, 2 the installer's signature, 3 install, 4 the service, 5 folders and their permissions,
-  6 signatures of the installed files, 7 the installed command-line tool talks to the service, 8 uninstall,
-  9 the network after. Each prints PASS, FAIL or NOTE. Exit code 0 only when nothing FAILed.
+  6 signatures of the installed files, 7 the installed command-line tool talks to the service, 7b an update over the
+  open app, 8 uninstall with the app open (both run as the system account), 9 the network after. Each prints PASS, FAIL or NOTE. Exit code 0 only when nothing FAILed.
 
   -KeepInstalled stops after step 7 so you can look at the window; run again with -UninstallOnly to finish.
 
@@ -50,6 +50,30 @@ function Snapshot($path) {
 function Compare-Snapshots($before, $after) {
     $b = Get-Content $before; $a = Get-Content $after
     Compare-Object $b $a | ForEach-Object { '{0} {1}' -f $_.SideIndicator, $_.InputObject }
+}
+
+# Run a program as the system account and wait for it, which is how the app's own updater runs the installer: in a
+# different session from the window it has to replace.
+function Invoke-AsSystem($exe, $arguments) {
+    $script = Join-Path $logDir 'as-system.ps1'
+    $result = Join-Path $logDir 'as-system.exit'
+    Remove-Item $result -ErrorAction SilentlyContinue
+    @"
+`$p = Start-Process -FilePath '$exe' -ArgumentList '$arguments' -Wait -PassThru
+Set-Content -Path '$result' -Value `$p.ExitCode
+"@ | Set-Content -Encoding utf8 $script
+    & schtasks.exe /Create /F /TN dnet-install-test /SC ONCE /ST 00:00 /RU SYSTEM /TR "powershell -NoProfile -ExecutionPolicy Bypass -File \`"$script\`"" 2>&1 | Out-Null
+    & schtasks.exe /Run /TN dnet-install-test 2>&1 | Out-Null
+    foreach ($i in 1..150) { if (Test-Path $result) { break }; Start-Sleep -Seconds 2 }
+    & schtasks.exe /Delete /F /TN dnet-install-test 2>&1 | Out-Null
+    if (Test-Path $result) { [int](Get-Content $result -First 1) } else { -1 }
+}
+
+# The window and tray program, left open as they are on a computer in use.
+function Open-Tray {
+    Start-Process -FilePath (Join-Path $installDir 'dnet-tray.exe') -ArgumentList '--background'
+    Start-Sleep -Seconds 4
+    Check ([bool](Get-Process -Name dnet-tray -ErrorAction SilentlyContinue)) 'the app is open'
 }
 
 # ---------------------------------------------------------------- preconditions
@@ -99,7 +123,10 @@ if (-not $UninstallOnly) {
     # ------------------------------------------------------------ 3. install
     Step 3 'Install (silent)'
     $t = Get-Date
-    $p = Start-Process -FilePath $Installer -ArgumentList '/S' -Wait -PassThru
+    # -Wait would also wait for the tray a quiet install starts, so only the installer itself is waited for.
+    $p = Start-Process -FilePath $Installer -ArgumentList '/S' -PassThru
+    $null = $p.Handle
+    $p.WaitForExit()
     Note ('took {0:N0} s' -f ((Get-Date) - $t).TotalSeconds)
     Check ($p.ExitCode -eq 0) "the installer exited with $($p.ExitCode)"
     if ($p.ExitCode -ne 0) { Write-Host 'Stopping: the install failed. Run the uninstaller if anything was left behind.'; exit 1 }
@@ -120,12 +147,17 @@ if (-not $UninstallOnly) {
 
     # ------------------------------------------------------------ 5. folders
     Step 5 'Folders and who may change them'
-    foreach ($f in @('dnetd.exe', 'dnetctl.exe', 'primary-core.exe', 'amneziawg-go.exe', 'wintun.dll', 'server-pins.json', 'uninstall.exe')) {
+    foreach ($f in @('dnetd.exe', 'dnetctl.exe', 'primary-core.exe', 'amneziawg-go.exe', 'wintun.dll', 'server-pins.json', 'uninstall.exe', 'dnet-uninstall.exe')) {
         Check (Test-Path (Join-Path $installDir $f)) "installed: $f"
     }
-    $tray = Get-ChildItem $installDir -Filter '*.exe' | Where-Object { $_.Name -notin @('dnetd.exe', 'dnetctl.exe', 'primary-core.exe', 'amneziawg-go.exe', 'uninstall.exe') } | Select-Object -First 1
+    $tray = Get-ChildItem $installDir -Filter '*.exe' | Where-Object { $_.Name -notin @('dnetd.exe', 'dnetctl.exe', 'primary-core.exe', 'amneziawg-go.exe', 'uninstall.exe', 'dnet-uninstall.exe') } | Select-Object -First 1
     Check ($null -ne $tray) ('the tray program is installed' + $(if ($tray) { ": $($tray.Name)" }))
     Check (Test-Path (Join-Path $installDir 'licences')) 'the licence texts are installed'
+    # T249: Windows' own "Uninstall" opens our window; winget and scripts keep the silent one.
+    $entry = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -eq 'DNet Engine' } | Select-Object -First 1
+    Check ($entry -and $entry.UninstallString -like '*dnet-uninstall.exe*') "Windows' uninstall opens the removal window"
+    Check ($entry -and $entry.QuietUninstallString -like '*uninstall.exe*/S') 'the silent uninstall command is kept'
     foreach ($dir in @($installDir, $dataDir)) {
         if (-not (Test-Path $dir)) { Note "$dir does not exist yet"; continue }
         $loose = (Get-Acl $dir).Access | Where-Object {
@@ -158,6 +190,13 @@ if (-not $UninstallOnly) {
     $outP = & $cli profiles 2>&1 | Out-String
     Check ($outP -match 'PROFILE') 'dnetctl profiles lists the connection profiles'
 
+    # ------------------------------------------------------------ 7b. an update over an open app
+    Step '7b' 'Update over the open app, as the updater does (the system account)'
+    Open-Tray
+    $code = Invoke-AsSystem $Installer '/S /UPDATE'
+    Check ($code -eq 0) "the installer exited with $code"
+    Check ((Get-Service -Name 'DNetEngine' -ErrorAction SilentlyContinue).Status -eq 'Running') 'the service is running again'
+
     if ($KeepInstalled) {
         Write-Host ''
         Write-Host 'Left installed. Open the window from the Start menu or the tray, then finish with:' -ForegroundColor Cyan
@@ -169,12 +208,18 @@ if (-not $UninstallOnly) {
 # ------------------------------------------------------------------ 8. uninstall
 Step 8 'Uninstall (silent)'
 $t = Get-Date
-$u = Start-Process -FilePath $uninstaller -ArgumentList '/S' -Wait -PassThru
+Open-Tray
+$code = Invoke-AsSystem $uninstaller '/S'
 Start-Sleep -Seconds 5
 Note ('took {0:N0} s' -f ((Get-Date) - $t).TotalSeconds)
-Check ($u.ExitCode -eq 0) "the uninstaller exited with $($u.ExitCode)"
+Check ($code -eq 0) "the uninstaller exited with $code"
 Check (-not (Get-Service -Name 'DNetEngine' -ErrorAction SilentlyContinue)) 'the service is gone'
 Check (-not (Test-Path (Join-Path $installDir 'dnetd.exe'))) 'dnetd.exe is gone'
+# The last things the uninstaller does, so these are what tell a finished removal from one that gave up partway.
+Check (-not (Test-Path (Join-Path $installDir 'dnet-tray.exe'))) 'the app is gone'
+$entry = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\Software\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
+    Where-Object { $_.DisplayName -eq 'DNet Engine' }
+Check (-not $entry) "Windows no longer lists it"
 $run = Get-ItemProperty 'HKLM:\Software\Microsoft\Windows\CurrentVersion\Run' -ErrorAction SilentlyContinue
 Check (-not [bool]($run.PSObject.Properties | Where-Object { $_.Value -match 'DNet' })) 'the Run key is gone'
 if (Test-Path $dataDir) { Note "$dataDir was kept (the uninstaller keeps settings unless asked to remove them)" }

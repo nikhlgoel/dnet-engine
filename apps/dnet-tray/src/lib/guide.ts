@@ -142,7 +142,7 @@ const RUN: Step = {
   stuck: [
     'If ssh says UNPROTECTED PRIVATE KEY FILE, run the permission fix shown below the command, then try again.',
     'If it says this server has a different processor, go back and choose the other kind of server.',
-    'If it stops with a message about a checksum, do not use that server: start again and tell us.',
+    'If it stops with a message about a checksum, do not use that server: start again, and report it with “Get help or report a problem” on the About page.',
   ],
 };
 
@@ -162,7 +162,7 @@ const DONE: Step = {
   id: 'done',
   title: 'Turn it on',
   action: 'done',
-  do: ['Your server is added. Turn the connection on from the Status page.'],
+  do: ['Your server is added. Turn the connection on from the Home page.'],
 };
 
 export const GUIDES: Record<GuideId, Guide> = {

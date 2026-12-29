@@ -9,8 +9,8 @@
 //! - **R1.** The tray and its menu are native and depend on no JavaScript: the state, the one control, "Open",
 //!   and "Quit this app (the connection stays up)". Quitting this app leaves the service, and so the
 //!   connection, exactly as it was.
-//! - **R2.** The login start (`--background`) has no window; any other start opens one, and a second copy asks the
-//!   first to (`single`). "Open" creates it hidden and shows it when the page has loaded. Closing it hides it; after
+//! - **R2.** The login start (`--background`) has no window, and does nothing at all when the person turned "start
+//!   when I sign in" off (T247); any other start opens one, and a second copy asks the first to (`single`). "Open" creates it hidden and shows it when the page has loaded. Closing it hides it; after
 //!   a grace period nobody reopened it in, the web view is destroyed. While it is hidden nothing is sent to it.
 //! - **R4.** The web view never touches the control pipe: its commands are the functions in `shell`, each of
 //!   which goes through `dnet_view::Bridge`.
@@ -38,6 +38,12 @@ fn main() {
     // `--quit`: quit completely with no tray and no window (the Start menu's "Quit DNet Engine", or a script).
     if std::env::args().any(|a| a == "--quit") {
         std::process::exit(lifecycle::quit_cli());
+    }
+    // The sign-in start honours the person's own choice not to have it (T247). The service is not touched.
+    let background = !single::shows_window(std::env::args());
+    let autostart = dnet_view::prefs::autostart(&dnet_view::prefs::data_dir());
+    if !dnet_view::prefs::starts(background, autostart) {
+        return;
     }
     shell::run();
 }

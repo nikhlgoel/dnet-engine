@@ -9,9 +9,30 @@
 
 html {
   background: var(--c-base);
-  /* Thin scrollbars in the window's own colours, not the system's wide grey ones. */
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--c-text) 28%, transparent) transparent;
+  accent-color: var(--c-paper);
+  caret-color: var(--c-accent);
+}
+
+/* The app's own scroll bar: a slim rounded thumb with no arrow buttons. (Setting `scrollbar-width` or
+ * `scrollbar-color` anywhere would bring the browser's bar back.) */
+::-webkit-scrollbar {
+  width: var(--scroll);
+  height: var(--scroll);
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: var(--r-pill);
+  background: color-mix(in srgb, var(--c-text) 24%, transparent) content-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--c-text) 42%, transparent) content-box;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
 }
 
 ::selection {
@@ -50,17 +71,271 @@ textarea {
   color: inherit;
 }
 
-/* Native radios and checkboxes take the action colour, not the browser's own blue. */
+/* Checkboxes and radios drawn by the app. They stay real inputs: the keyboard, screen readers and forced colours
+ * still see them. */
 input[type='radio'],
-input[type='checkbox'] {
-  accent-color: var(--c-paper);
-  width: 18px;
-  height: 18px;
+input[type='checkbox']:not([role='switch'], .toggle) {
+  appearance: none;
+  position: relative;
+  flex: none;
+  width: var(--box);
+  height: var(--box);
   margin: 0;
+  border: 1px solid var(--c-line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--c-card);
+  cursor: pointer;
+  vertical-align: middle;
+  transition:
+    background var(--dur-1) var(--ease),
+    border-color var(--dur-1) var(--ease);
 }
 
+input[type='radio'] {
+  border-radius: var(--r-pill);
+}
+
+input[type='radio']:hover:not(:disabled),
+input[type='checkbox']:not([role='switch'], .toggle):hover:not(:disabled) {
+  border-color: var(--c-text);
+}
+
+input[type='radio']:checked,
+input[type='checkbox']:not([role='switch'], .toggle):checked {
+  border-color: var(--c-paper);
+  background: var(--c-paper);
+}
+
+/* The tick: two edges of a small box, turned. */
+input[type='checkbox']:not([role='switch'], .toggle):checked::after {
+  content: '';
+  position: absolute;
+  top: 2px;
+  left: 5px;
+  width: 4px;
+  height: 9px;
+  border: solid var(--c-on-paper);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+}
+
+input[type='radio']:checked::after {
+  content: '';
+  position: absolute;
+  inset: 5px;
+  border-radius: var(--r-pill);
+  background: var(--c-on-paper);
+}
+
+input[type='radio']:disabled,
+input[type='checkbox']:not([role='switch'], .toggle):disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+progress {
+  appearance: none;
+  height: var(--s-2);
+  border: 0;
+  border-radius: var(--r-pill);
+  overflow: hidden;
+}
+
+progress::-webkit-progress-bar {
+  background: var(--c-line);
+}
+
+progress::-webkit-progress-value {
+  border-radius: var(--r-pill);
+  background: var(--c-paper);
+  transition: width var(--dur-3) var(--ease);
+}
+
+/* How far is not known yet: a light that travels. */
+progress:indeterminate::-webkit-progress-bar {
+  background:
+    linear-gradient(90deg, transparent 35%, var(--c-paper) 50%, transparent 65%) 0 0 / 300% 100%,
+    var(--c-line);
+  animation: travel var(--probe-period) linear infinite;
+}
+
+@keyframes travel {
+  from {
+    background-position:
+      100% 0,
+      0 0;
+  }
+  to {
+    background-position:
+      0 0,
+      0 0;
+  }
+}
+
+/* Lists that open, drawn by the app instead of by Windows. The element is still a `select`. */
+@supports (appearance: base-select) {
+  select,
+  select::picker(select) {
+    appearance: base-select;
+  }
+
+  select {
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-3);
+    min-height: var(--hit);
+    padding: 0 var(--s-3);
+    border: 1px solid var(--c-line-strong);
+    border-radius: var(--r-ctl);
+    background: var(--c-card);
+    color: var(--c-text);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  select:disabled {
+    border-color: var(--c-line);
+    color: var(--c-text-3);
+    cursor: not-allowed;
+  }
+
+  select::picker-icon {
+    content: '';
+    width: 7px;
+    height: 7px;
+    margin-bottom: 3px;
+    border: solid var(--c-text-2);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+
+  select::picker(select) {
+    min-width: anchor-size(width);
+    margin-block: var(--s-2);
+    padding: var(--s-1);
+    border: 1px solid var(--c-line-strong);
+    border-radius: var(--r-card);
+    background: var(--c-raised);
+    color: var(--c-text);
+    box-shadow: var(--shadow-dialog);
+  }
+
+  option {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--s-4);
+    min-height: var(--hit);
+    padding: 0 var(--s-3);
+    border-radius: var(--r-ctl);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+
+  option:hover,
+  option:focus-visible {
+    background: color-mix(in srgb, var(--c-text) 10%, transparent);
+    outline: none;
+  }
+
+  option:checked {
+    font-weight: 600;
+  }
+
+  /* The mark of the chosen one, on the right: the same tick as a checkbox. */
+  option::checkmark {
+    content: '';
+    order: 1;
+    width: 4px;
+    height: 9px;
+    border: solid var(--c-accent);
+    border-width: 0 2px 2px 0;
+    transform: rotate(45deg);
+  }
+}
+
+input[type='file']::file-selector-button {
+  min-height: calc(var(--hit) - var(--s-2));
+  margin-right: var(--s-3);
+  padding: 0 var(--s-3);
+  border: 1px solid var(--c-line-strong);
+  border-radius: var(--r-ctl);
+  background: transparent;
+  color: var(--c-text);
+  font: inherit;
+  cursor: pointer;
+}
+
+input[type='search']::-webkit-search-cancel-button {
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  /* A cross: two strokes. */
+  background:
+    linear-gradient(45deg, transparent 43%, var(--c-text-2) 43% 57%, transparent 57%),
+    linear-gradient(-45deg, transparent 43%, var(--c-text-2) 43% 57%, transparent 57%);
+  cursor: pointer;
+}
+
+textarea {
+  resize: vertical;
+}
+
+textarea::-webkit-resizer {
+  background: linear-gradient(135deg, transparent 58%, var(--c-line-strong) 58% 66%, transparent 66% 78%, var(--c-line-strong) 78% 86%, transparent 86%);
+}
+
+/* A part that opens: a small turned corner instead of the browser's black triangle. */
+summary {
+  display: flex;
+  align-items: center;
+  gap: var(--s-2);
+  list-style: none;
+  cursor: pointer;
+}
+
+summary::-webkit-details-marker {
+  display: none;
+}
+
+summary::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border: solid var(--c-text-2);
+  border-width: 2px 2px 0 0;
+  transform: rotate(45deg);
+  transition: transform var(--dur-2) var(--ease);
+}
+
+details[open] > summary::before {
+  transform: rotate(135deg);
+}
+
+/* The app's own tooltip (`lib/tip.ts`). */
+.tip {
+  position: fixed;
+  z-index: 50;
+  max-width: 32ch;
+  padding: var(--s-1) var(--s-3);
+  border: 1px solid var(--c-line-strong);
+  border-radius: var(--r-ctl);
+  background: var(--c-raised);
+  color: var(--c-text);
+  box-shadow: var(--shadow-dock);
+  font-size: var(--fs-xs);
+  pointer-events: none;
+  animation: tip-in var(--dur-2) var(--ease) var(--dur-4) backwards;
+}
+
+@keyframes tip-in {
+  from {
+    opacity: 0;
+  }
+}
+
+/* A readout: the interface face with figures of one width, so numbers do not shuffle as they change. */
 .num {
-  font-family: var(--font-num);
   font-variant-numeric: tabular-nums;
 }
 
@@ -121,6 +396,11 @@ input[type='checkbox'] {
   border-color: color-mix(in srgb, var(--c-paper) 90%, var(--c-accent));
 }
 
+/* The engraved finish: a second fine rule cut just inside the edge, on every button that has an edge. */
+.btn:not(.quiet) {
+  box-shadow: inset 0 0 0 2px transparent, inset 0 0 0 3px var(--c-engrave-faint);
+}
+
 .btn:disabled {
   color: var(--c-text-3);
   border-color: var(--c-line);
@@ -133,6 +413,10 @@ input[type='checkbox'] {
   border-color: var(--c-paper);
 }
 
+.btn.primary:not(:disabled) {
+  box-shadow: inset 0 0 0 2px var(--c-paper), inset 0 0 0 3px color-mix(in srgb, var(--c-on-paper) 45%, transparent);
+}
+
 /* After `.btn.primary`, which has the same weight: a primary button that cannot be pressed must not keep the fill that
  * means "press this". */
 .btn.primary:disabled {
@@ -140,6 +424,23 @@ input[type='checkbox'] {
   border-color: var(--c-line);
   color: var(--c-text-3);
   cursor: not-allowed;
+}
+
+/* Present, but not asking to be pressed: the lesser choices beside the one main button. */
+.btn.quiet {
+  border-color: transparent;
+  color: var(--c-text-2);
+}
+
+.btn.quiet:hover {
+  color: var(--c-text);
+}
+
+/* A page's one main button. */
+.btn.main {
+  min-height: var(--hit-main);
+  padding: 0 var(--s-6);
+  font-size: var(--fs-lg);
 }
 
 /* Forms: a visible label above, error text replacing helper text, never colour-only (§12). */
@@ -188,8 +489,16 @@ input[type='checkbox'] {
   min-height: 0;
 }
 
+h1 {
+  text-wrap: balance;
+}
+
+p {
+  text-wrap: pretty;
+}
+
 .view > h1 {
-  font: 500 var(--fs-2xl) / var(--lh-tight) var(--font-display);
+  font: 600 var(--fs-2xl) / var(--lh-tight) var(--font-display);
   letter-spacing: -0.01em;
 }
 
@@ -198,13 +507,10 @@ input[type='checkbox'] {
   max-width: 62ch;
 }
 
-/* A section's small heading: quiet, in capitals, so the groups under it carry the weight. */
+/* A section's heading, over its group. */
 .cat {
-  margin-top: var(--s-3);
-  font: 600 var(--fs-xs) / var(--lh-tight) var(--font-ui);
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--c-text-3);
+  margin-top: var(--s-4);
+  font: 600 var(--fs-lg) / var(--lh-tight) var(--font-display);
 }
 
 /* A group of related rows in one box, divided by hairlines: the settings pattern. */
@@ -213,7 +519,7 @@ input[type='checkbox'] {
   border-radius: var(--r-card);
   background: color-mix(in srgb, var(--c-card) 78%, transparent);
   box-shadow:
-    var(--edge-light),
+    var(--plate-mark),
     var(--shadow-card);
   /* `clip`, not `hidden`: hidden makes the group's minimum height zero, and the page's grid then squeezes it
    * and cuts its text off. */
@@ -357,7 +663,13 @@ input.toggle:disabled {
   width: 100%;
   height: 100%;
   margin: 0;
+  border: 0;
+  background: none;
   cursor: pointer;
+}
+
+.segmented input[type='radio']::after {
+  content: none;
 }
 
 .segmented label:has(input:checked) {
@@ -452,7 +764,7 @@ input.toggle:disabled {
   background: color-mix(in srgb, var(--c-card) 78%, transparent);
   border: 1px solid var(--c-line);
   box-shadow:
-    var(--edge-light),
+    var(--plate-mark),
     var(--shadow-card);
   border-radius: var(--r-card);
   padding: var(--s-4);
@@ -477,7 +789,33 @@ input.toggle:disabled {
 }
 
 /* Forced colours: shapes carry state, the system colours do the rest. */
+/* A short window (560x420 is the smallest): less air, and no decorative mark above a page's title. */
+@media (max-height: 520px) {
+  .btn.main {
+    min-height: var(--hit);
+    font-size: var(--fs-md);
+  }
+
+  .view {
+    gap: var(--s-3);
+    padding-top: var(--s-3);
+  }
+
+  .view > svg.mark {
+    display: none;
+  }
+}
+
 @media (forced-colors: active) {
+  /* Drawn with backgrounds, which high contrast paints over: without this a switch has no knob and a state no dot. The
+   * tokens are already the system's colours in this mode (tokens.css). */
+  input[type='checkbox'],
+  input[type='radio'],
+  progress,
+  .dot {
+    forced-color-adjust: none;
+  }
+
   .btn.primary {
     forced-color-adjust: none;
     background: Highlight;
@@ -488,7 +826,7 @@ input.toggle:disabled {
 /* Solid surfaces (Settings → Look): every panel that is normally see-through is filled in, and nothing is blurred.
  * The selector names the surfaces rather than changing their colours one by one, so a new see-through surface has to
  * be added here too; a test in tests/components.test.ts reads the sources and fails when one is missing. */
-:root[data-solid] :is(.drawer, .dock nav, .grip) {
+:root[data-solid] :is(.drawer, .grip, .dock nav, .update, .news) {
   background: var(--c-raised);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;

@@ -61,6 +61,16 @@ impl run::Connector for Pipe {
         elevate::relaunch_elevated(args)
     }
 
+    #[cfg(windows)]
+    fn confirm(&self, question: &str) -> bool {
+        elevate::confirm(question)
+    }
+
+    #[cfg(windows)]
+    fn tell(&self, message: &str) {
+        elevate::tell(message);
+    }
+
     fn ask_line(&self, prompt: &str) -> String {
         use std::io::BufRead;
         let _ = write!(std::io::stdout().lock(), "{prompt}");

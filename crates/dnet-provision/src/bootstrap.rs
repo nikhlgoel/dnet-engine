@@ -213,6 +213,8 @@ impl Ports {
             single(Protocol::Udp, self.amneziawg_udp),
             single(Protocol::Udp, self.hysteria2_udp),
             single(Protocol::Tcp, self.reality_tcp),
+            // Join codes (ADR-0018).
+            single(Protocol::Tcp, crate::door::PORT),
         ];
         if self.open_exit {
             rules.push(PortRule {
@@ -629,6 +631,7 @@ $SESSION_PEERS
     "rules": [
       { "inbound": [ "hy2-in", "reality-in" ], "ip_cidr": [ "127.0.0.1/32" ], "port": [ @@SESSION_PORT@@ ], "network": [ "udp" ], "action": "route", "outbound": "direct" },
       { "inbound": [ "hy2-in", "reality-in" ], "auth_user": [ "dnet" ], "action": "reject" },
+      { "inbound": [ "session-in", "reality-in", "hy2-in" ], "ip_cidr": [ "@@THROUGH_TUNNEL@@/32" ], "port": [ @@DOOR_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@DOOR_PORT@@ },
       { "inbound": [ "session-in", "reality-in", "hy2-in" ], "ip_cidr": [ "@@SESSION_ORIGIN@@/32" ], "port": [ @@ORIGIN_PORT@@ ], "action": "route", "outbound": "direct", "override_address": "127.0.0.1", "override_port": @@ORIGIN_PORT@@ },
       { "inbound": [ "session-in", "reality-in", "hy2-in" ], "action": "resolve", "strategy": "prefer_ipv4" },
       { "inbound": [ "session-in", "reality-in", "hy2-in" ], "ip_is_private": true, "action": "reject" }
@@ -723,6 +726,13 @@ if command -v sysctl >/dev/null 2>&1; then
   command -v modprobe >/dev/null 2>&1 && modprobe tcp_bbr 2>/dev/null || true
   if sysctl -n net.ipv4.tcp_available_congestion_control 2>/dev/null | grep -qw bbr; then sysctl -qw net.ipv4.tcp_congestion_control=bbr 2>/dev/null || true; fi
 fi
+# The core asks for 8 MB of socket buffer and takes what it is given. A stock kernel gives an ordinary account about 0.4 MB,
+# which a burst from a shared screen overflows while the program is waiting for the processor. Raised, never lowered.
+for limit in net.core.rmem_max net.core.wmem_max; do
+  if command -v sysctl >/dev/null 2>&1 && [ "$(sysctl -n "$limit" 2>/dev/null || echo 0)" -lt 8388608 ]; then
+    sysctl -qw "$limit=8388608" 2>/dev/null || true
+  fi
+done
 if command -v iptables >/dev/null 2>&1; then
   # Another tool holding the firewall's lock (a package, another firewall manager) is waited for, for every rule below,
   # the three ports included: on the older kind of iptables it would otherwise fail this unit at boot, and the
@@ -747,6 +757,16 @@ if command -v iptables >/dev/null 2>&1; then
     iptables -t nat -C POSTROUTING -s @@TUN_SERVER@@/@@TUN_PREFIX@@ -o "$IFACE" -j MASQUERADE 2>/dev/null \
       || iptables -t nat -A POSTROUTING -s @@TUN_SERVER@@/@@TUN_PREFIX@@ -o "$IFACE" -j MASQUERADE
   fi
+
+  # A TCP connection forwarded through the tunnel agrees on segments that fit it. Without this it relies on "too big"
+  # notes that some networks drop, and a transfer then stalls with the connection apparently fine (T255). Never a
+  # reason to fail the unit where the kernel has no such target.
+  iptables -t mangle -C FORWARD -i awg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null \
+    || iptables -t mangle -A FORWARD -i awg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu \
+    || echo "dnet-net-up: skipped (not supported here): segment clamping in" >&2
+  iptables -t mangle -C FORWARD -o awg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu 2>/dev/null \
+    || iptables -t mangle -A FORWARD -o awg0 -p tcp --tcp-flags SYN,RST SYN -j TCPMSS --clamp-mss-to-pmtu \
+    || echo "dnet-net-up: skipped (not supported here): segment clamping out" >&2
 
   # ---- what this server will and will not do for the people who use it. A lost device, or a leaked key, must not
   # turn the server into a way into its cloud's private network or its instance metadata, a source of mail or of a
@@ -1055,6 +1075,8 @@ cat > /etc/systemd/system/dnet-primary.service <<'UNIT_EOF'
 Description=DNet Engine endpoint: Hysteria 2, VLESS+REALITY and the session
 After=network-online.target dnet-net.service
 Requires=dnet-net.service
+# A server nobody is watching: it is started again however often it stops.
+StartLimitIntervalSec=0
 [Service]
 # The part of the server that faces the internet and parses what strangers send. It binds ports above 1024,
 # makes no tunnel device (the session runs inside the core), and writes nothing, so it needs no privilege
@@ -1063,7 +1085,8 @@ Requires=dnet-net.service
 User=dnet
 Group=dnet
 ExecStart=/opt/dnet/bin/primary-core run -c /var/lib/dnet/primary/server.json
-Restart=on-failure
+Restart=always
+RestartSec=2
 NoNewPrivileges=yes
 ProtectSystem=strict
 ProtectHome=yes
@@ -1095,18 +1118,35 @@ cat > /etc/systemd/system/dnet-awg.service <<'UNIT_EOF'
 Description=DNet Engine endpoint: AmneziaWG
 After=network-online.target dnet-net.service
 Requires=dnet-net.service
+StartLimitIntervalSec=0
 [Service]
 RuntimeDirectory=amneziawg
 ExecStart=/opt/dnet/bin/amneziawg-go -f awg0
 ExecStartPost=/opt/dnet/bin/dnet-awg-configure
-Restart=on-failure
+Restart=always
+RestartSec=2
 # This program listens on a public port and parses what strangers send, as root, because it makes a network device.
-# It keeps what it needs for that (it must open /dev/net/tun, so no sandboxing of devices) and gives up the rest.
+# It keeps what it needs for that and gives up the rest: two network capabilities (the second only if its port is
+# below 1024), one device, netlink for the address the step after it sets, and a system it cannot write to. Its
+# control socket is in its runtime directory, and the server key is its own user's (root), so nothing else is needed.
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_BIND_SERVICE
 NoNewPrivileges=yes
+ProtectSystem=strict
 PrivateTmp=yes
 ProtectHome=yes
-LockPersonality=yes
+DevicePolicy=closed
+DeviceAllow=/dev/net/tun rw
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
 RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+UMask=0077
 [Install]
 WantedBy=multi-user.target
 UNIT_EOF
@@ -1124,6 +1164,17 @@ if [ "$NET_CHANGED" = 1 ] || [ "$UNITS_CHANGED" = 1 ]; then
   systemctl restart dnet-net.service
   systemctl try-restart dnet-origin-session.service
 fi
+# ---- a replaced program: replacing the file does not replace the process, and `enable --now` above leaves a running
+# unit alone, so a server set up again after a security fix kept executing the old program. What is running is what is
+# read, so a run that stopped half-way is put right by the next one. Restarting a unit restarts what requires it.
+stale() {
+  # stale <unit> <sha256>: true when the unit is running a program that is not the pinned one
+  pid=$(systemctl show -p MainPID --value "$1.service" 2>/dev/null || echo 0)
+  [ "${pid:-0}" -gt 0 ] 2>/dev/null || return 1
+  [ "$(sha256sum "/proc/$pid/exe" 2>/dev/null | cut -d' ' -f1)" != "$2" ]
+}
+if stale dnet-primary '@@PRIMARY_SHA@@'; then systemctl restart dnet-primary.service; fi
+if stale dnet-awg '@@AWG_SHA@@'; then systemctl restart dnet-awg.service; fi
 # No report is printed for a server whose services are not running: each is waited for, and the first that does not
 # come up is named, with where to read why.
 for unit in dnet-net dnet-primary dnet-awg dnet-origin dnet-origin-session; do
@@ -1198,6 +1249,14 @@ if need openssl && need timeout; then
   esac
 fi
 echo "dnet: the server is listening where the report says, and the checks above passed." >&2
+
+# ---- join codes (ADR-0018). Not essential: a server without them still takes invites, so a failure is only said.
+cat > "$BIN/dnet-door-install" <<'DOOR_INSTALL_EOF'
+@@DOOR_INSTALL@@
+DOOR_INSTALL_EOF
+chmod 755 "$BIN/dnet-door-install"
+exec 9>&-
+sh "$BIN/dnet-door-install" >&2 || echo "dnet: join codes were not turned on (see above); everything else works" >&2
 
 # ---- the report: public material, and the shared secrets the client has to hold
 AWG_PUB="$AWG_PUB" HY2_SPKI="$HY2_SPKI" HY2_AUTH="$HY2_AUTH" HY2_OBFS="$HY2_OBFS" CERT_ALG="$CERT_ALG" \
@@ -1300,7 +1359,13 @@ pub fn script(plan: &BootstrapPlan) -> Result<String, BootstrapError> {
     let keepalive: String = keepalive.lines().skip(1).collect::<Vec<_>>().join("\n");
     let mut text = TEMPLATE
         .replace("@@KEEPALIVE@@", &keepalive)
-        .replace("@@DEVICES_PROGRAM@@", crate::devices::program().trim_end());
+        .replace("@@DEVICES_PROGRAM@@", crate::devices::program().trim_end())
+        .replace("@@DOOR_INSTALL@@", crate::door::install_script().trim_end())
+        .replace(
+            "@@THROUGH_TUNNEL@@",
+            &crate::door::THROUGH_TUNNEL.to_string(),
+        )
+        .replace("@@DOOR_PORT@@", &crate::door::PORT.to_string());
     for (name, value) in &fills {
         text = text.replace(&format!("@@{name}@@"), value);
     }

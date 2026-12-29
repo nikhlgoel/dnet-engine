@@ -8,6 +8,7 @@
  */
 import type {
   ActivityItem,
+  AppUpdate,
   ComponentsView,
   EncryptedDnsSetting,
   EndpointView,
@@ -20,9 +21,14 @@ import type {
   Snapshot,
 } from './model';
 
-export type { ComponentsView, EncryptedDnsSetting, GuardView, NoticeLevel, PendingView, ProfileView, RulesView, SignalsView };
+export type { AppUpdate, ComponentsView, EncryptedDnsSetting, GuardView, NoticeLevel, PendingView, ProfileView, RulesView, SignalsView };
 
 export type Unsubscribe = () => void;
+
+/** The state of the app's own updates, or the refusal in the service's words (an older service). */
+export type UpdateReply = Outcome & { update?: AppUpdate };
+
+export type HelpPage = 'help' | 'releases' | 'readme';
 
 /** What the service has in this build. A feature it lacks is shown as unavailable, never faked. */
 export interface Capabilities {
@@ -68,34 +74,34 @@ export interface FinishServerInput {
   report: string;
 }
 
-/** What a friend's computer sends to the owner: a name and the public half of a key made on this computer. */
-export interface JoinRequest {
-  name: string;
-  /** The text to send. It holds no secret. */
-  text: string;
-  /** How long this computer keeps the key waiting for the invite. */
-  validForMinutes: number;
+/** A new device's pass: the text it scans or pastes (ADR-0019). */
+export interface PassMade {
+  pass: string;
+  /** Whether whoever uses it may add others. */
+  canInvite: boolean;
 }
 
-/** The script that adds a friend's device to the owner's server. */
-export interface PreparedDevice {
+/** One device on a server. */
+export interface Member {
+  /** Its public key: what a removal names. Not shown. */
+  key: string;
   name: string;
-  script: string;
-  validForMinutes: number;
+  owner: boolean;
+  canInvite: boolean;
+  invitedBy: string | null;
+  /** Whether it is this computer. */
+  me: boolean;
 }
 
-/** What the owner sends back to the friend. */
-export interface InvitedDevice {
-  name: string;
-  /** The address the server gave the device. */
-  address: string;
-  /** The invite. It holds the server's details, never a private key. */
-  invite: string;
+/** This computer, and everyone on the server it may see (itself among them). */
+export interface MemberList {
+  me: Member;
+  members: Member[];
 }
 
 /** A rule a person can add: by site, by a site and its subdomains, or by address range. */
 export interface NewRuleInput {
-  kind: 'domain' | 'domain_suffix' | 'ip_cidr';
+  kind: 'domain' | 'domain_suffix' | 'ip_cidr' | 'application';
   value: string;
   action: 'tunnel' | 'bypass';
 }
@@ -106,8 +112,26 @@ export interface Bridge {
   /** The version of this build of the program (one number for the service, the command line and this window). */
   version(): Promise<string>;
 
-  /** The latest state, then every change. The first call returns what the service says right now. */
-  subscribe(onSnapshot: (s: Snapshot) => void, onActivity: (a: ActivityItem) => void): Unsubscribe;
+  /**
+   * The latest state, then every change. The first call returns what the service says right now. The events the
+   * service still holds are replayed to each new subscriber, so the caller starts its list again. `onService` is
+   * told when the service stops answering (`false`) and when it is back (`true`) (T247).
+   */
+  subscribe(onSnapshot: (s: Snapshot) => void, onActivity: (a: ActivityItem) => void, onService?: (up: boolean) => void, onActivityReset?: () => void): Unsubscribe;
+
+  /** Start the background service. Windows may ask for an administrator (T247). */
+  startService(): Promise<Outcome>;
+  /** Open one of the project's pages in the person's browser. The Rust side holds the addresses (T247). */
+  openPage(page: HelpPage): Promise<Outcome>;
+  /** Text a person can send to whoever helps them: versions, redacted diagnostics and the end of the log (T247). */
+  problemReport(): Promise<Outcome & { report?: string }>;
+  /** Tell the tray program that the acceptable-use notice was accepted, so its Connect may connect (FR-032, T247). */
+  acknowledged(): Promise<void>;
+  /** Whether the tray program starts when the person signs in. Throws when that cannot be read (T247). */
+  getAutostart(): Promise<boolean>;
+  setAutostart(enabled: boolean): Promise<Outcome>;
+  /** The tray's "Quit completely": the connection off, the service stopped and the program closed (T247). */
+  quitCompletely(): Promise<Outcome>;
 
   /** Turn the one control on or off. Turning it on may need the Tier 2 consent first. */
   stabilize(on: boolean, options?: { acknowledgeTier2?: boolean }): Promise<Outcome>;
@@ -122,21 +146,21 @@ export interface Bridge {
   /** Finish it with what the server printed. The service checks it belongs to this setup. */
   finishServer(input: FinishServerInput): Promise<Outcome & { id?: string }>;
 
-  /** A friend's computer asks to join a server: it makes a key of its own and answers with the text to send. */
-  requestJoin(name: string): Promise<Outcome & { request?: JoinRequest }>;
-  /** The owner's invite, pasted. The server is added after an approval, with this computer's own key. */
+  /** A pass or an owner's invite, pasted. The server is added after an approval. */
   acceptInvite(invite: string, label?: string): Promise<Outcome & { id?: string }>;
-  /** The owner adds a friend's device to a server: the script to run on it. */
-  prepareDevice(endpoint: string, request: string): Promise<Outcome & { prepared?: PreparedDevice }>;
-  /**
-   * The owner's computer adds the friend's device to the server over the owner's own ssh: the script is the service's, the
-   * address is the server's stored one, and what it printed comes back as `report` for `finishDevice` (T233, ADR-0013).
-   */
-  addDeviceOverSsh(endpoint: string, request: string, user: string, key: string): Promise<Outcome & { report?: string }>;
   /** Key files on this computer that look like the one used to log in to a server: paths only. */
   sshKeys(): Promise<string[]>;
-  /** What that script printed, pasted: the invite to send to the friend. */
-  finishDevice(endpoint: string, request: string, report: string): Promise<Outcome & { invited?: InvitedDevice }>;
+
+  /** A new device's pass. Waits for approval the first time; asked again, hands it over. */
+  createJoinCode(endpoint: string, name: string, canInvite: boolean): Promise<Outcome & { made?: PassMade }>;
+  /** Who is on the server, as far as this computer may see. */
+  members(endpoint: string): Promise<Outcome & { list?: MemberList }>;
+  removeMember(endpoint: string, key: string): Promise<Outcome>;
+  setMemberInvite(endpoint: string, key: string, allowed: boolean): Promise<Outcome>;
+  /** The server forgets this computer, and this computer forgets the server. */
+  leaveServer(endpoint: string): Promise<Outcome>;
+  /** Turn join codes on for a server set up before them, over the person's own ssh. */
+  turnOnJoinCodes(endpoint: string, user: string, key: string): Promise<Outcome>;
 
   /** The live map of parts. A service too old to know the request answers `supported: false`. */
   components(): Promise<ComponentsView>;
@@ -157,6 +181,8 @@ export interface Bridge {
   removeRule(id: string): Promise<Outcome>;
   /** `block: false` is the one-action opt-out; the reply carries the consequence to show. */
   setEncryptedDns(block: boolean): Promise<Outcome & { consequence?: string }>;
+  /** Block ads and trackers, or stop. Takes effect on a connection that is up. */
+  setAdBlocking(block: boolean): Promise<Outcome>;
 
   /** How serious a notice must be to pop up as a Windows toast; kept by the tray program (T223). */
   noticeLevel(): Promise<NoticeLevel>;
@@ -181,6 +207,16 @@ export interface Bridge {
 
   /** Ask the service to check for updated connection methods now. */
   checkUpdates(): Promise<Outcome & { route?: 'tunnel' | 'physical' }>;
+
+  /** Where the program stands with its own updates (T250, ADR-0014). */
+  appUpdate(): Promise<UpdateReply>;
+  /** Look for a newer version. `install` asks to download and install it at once (the About page's button). */
+  checkAppUpdate(install: boolean): Promise<UpdateReply>;
+  /** Install the version that is ready. The connection drops and the app restarts. */
+  installAppUpdate(): Promise<Outcome>;
+  setAutomaticUpdates(enabled: boolean): Promise<Outcome>;
+  /** Told each time the update state changes while the window is visible. */
+  onAppUpdate(listener: (update: AppUpdate) => void): Unsubscribe;
 
   /** Open the sign-in page of a captive portal in the person's own browser. The Rust side checks the address. */
   openLoginPage(): Promise<Outcome>;

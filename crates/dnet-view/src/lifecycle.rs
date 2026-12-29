@@ -21,6 +21,21 @@ pub enum ServiceState {
     Unknown,
 }
 
+impl ServiceState {
+    /// In plain words, for the problem report.
+    #[must_use]
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Running => "running",
+            Self::Stopped => "stopped",
+            Self::Starting => "starting",
+            Self::Stopping => "stopping",
+            Self::NotInstalled => "not installed",
+            Self::Unknown => "not known",
+        }
+    }
+}
+
 /// The programs that make up DNet Engine on the machine, each by the name of its image. After a complete quit, none of
 /// them may be running: the service, and the two transport programs it starts.
 pub const PROGRAMS: [&str; 3] = ["dnetd.exe", "primary-core.exe", "amneziawg-go.exe"];

@@ -26,14 +26,24 @@ export interface Look {
   because: string;
   /** What the service says to do about a failure, in its words: a sentence of advice, not a button label. */
   advice: string;
-  /** A short line of facts: method, tier, network. Empty when nothing is carrying. */
-  facts: string;
+  /** The one plain sentence under the state word: the server and the network, or why it is slow. Empty after a
+   * failure, whose words are behind their own control. */
+  sentence: string;
+  /** How it is connected, for the details; `null` when nothing is carrying. The tier is measured, never intended. */
+  facts: Facts | null;
   switch: { on: boolean; busy: boolean; word: string };
   action: { id: ActionId; label: string } | null;
   /** What a screen reader hears when the state changes. */
   announcement: string;
   /** A failure interrupts; everything else waits its turn (WCAG 4.1.3). */
   assertive: boolean;
+}
+
+export interface Facts {
+  method: string;
+  tier: string;
+  server: string | null;
+  network: string | null;
 }
 
 /** The button's label for each action: the window's own words, short, with a verb. */
@@ -101,9 +111,12 @@ export function look(s: Snapshot): Look {
         lamp: 'off',
         shape: 'ring',
         headline: en.state.off,
-        because: s.lastBecause ?? en.because.off,
+        // Never an earlier event's reason: there is no event for turning off, so the latest one is from the session
+        // that just ended (T247).
+        because: en.because.off,
         advice: '',
-        facts: '',
+        sentence: en.because.off,
+        facts: null,
         switch: { on: false, busy: false, word: en.switch.off },
         action: null,
         announcement: `${en.state.off}. ${en.because.off}`,
@@ -116,7 +129,8 @@ export function look(s: Snapshot): Look {
         headline: en.state.probe,
         because: s.lastBecause ?? en.because.probe,
         advice: '',
-        facts: '',
+        sentence: s.lastBecause ?? en.because.probe,
+        facts: null,
         switch: { on: true, busy: true, word: en.switch.busy },
         action: null,
         announcement: `${en.state.probe}. ${s.lastBecause ?? en.because.probe}`,
@@ -142,14 +156,15 @@ export function look(s: Snapshot): Look {
         headline,
         because,
         advice: '',
-        // The server is named too: which of the person's servers is carrying them is a fact they can check against what they set up.
-        facts: server
-          ? network
-            ? fill(en.facts.server, { method, tier, server, network })
-            : fill(en.facts.serverOnly, { method, tier, server })
-          : network
-            ? fill(en.facts.via, { method, tier, network })
-            : fill(en.facts.line, { method, tier }),
+        // The server is named: which of the person's servers is carrying them is a fact they can check against what
+        // they set up. A slow line says why instead (the service's reason when it has one).
+        sentence:
+          degraded || server === null
+            ? because
+            : network === null
+              ? fill(en.sentence.okNoNetwork, { server })
+              : fill(en.sentence.ok, { server, network }),
+        facts: { method, tier, server, network },
         switch: { on: true, busy: false, word: en.switch.on },
         action: null,
         announcement: `${headline}. ${because}`,
@@ -169,7 +184,8 @@ export function look(s: Snapshot): Look {
         headline,
         because,
         advice,
-        facts: '',
+        sentence: '',
+        facts: null,
         // The service keeps trying after a failure until the person turns it off (it was left on), so the switch is ON
         // and says so; turning it off stops the trying. Showing it off while the service retries was the lie.
         switch: { on: true, busy: false, word: en.switch.retrying },
@@ -263,6 +279,10 @@ export interface Cell {
   none: boolean;
   /** The accessible name: states the meaning, not the decoration. */
   name: string;
+  /** True when the figure was measured through the tunnel; false when it is the network probe's own. */
+  inTunnel?: boolean;
+  /** The stream through the tunnel is poor at this moment (the stability cell only). */
+  poorNow?: boolean;
   /** The number behind `value`, for the display to ease toward it; `null` when there is none. */
   raw: number | null;
   /** How many decimals `value` shows, so the easing shows the same number of places. */
@@ -333,7 +353,7 @@ export function strip(s: Snapshot): Cell[] {
         'ms',
         fromNetwork(path?.rttMs),
         1,
-        [en.instruments.notThroughTunnel, path ? typicalLine(path) : ''].filter(Boolean).join(' · '),
+        [en.instruments.notThroughTunnel, path ? typicalLine(path) : ''].filter(Boolean).join(', '),
         path?.traceMs ?? [],
       );
   const jitter = stream
@@ -351,7 +371,7 @@ export function strip(s: Snapshot): Cell[] {
         value: plural(en.instruments.poorSpells, poor),
         unit: '',
         context:
-          (stream?.poorNow ? `${en.instruments.poorNow} · ` : '') +
+          (stream?.poorNow ? `${en.instruments.poorNow}, ` : '') +
           fill(en.instruments.session, {
             duration: formatDuration(stats.connectedForS),
             changes: plural(en.instruments.changes, stats.networkChanges),
@@ -361,6 +381,7 @@ export function strip(s: Snapshot): Cell[] {
         raw: null,
         decimals: 0,
         name: `${en.instruments.stability}: ${plural(en.instruments.poorSpells, poor)}${stream?.poorNow ? `, ${en.instruments.poorNow}` : ''}`,
+        poorNow: stream?.poorNow === true,
       }
     : {
         key: 'stability',
@@ -375,5 +396,6 @@ export function strip(s: Snapshot): Cell[] {
         name: `${en.instruments.stability}: ${none}`,
       };
 
-  return [ping, jitter, loss, stability];
+  const inTunnel = stream !== null;
+  return [{ ...ping, inTunnel }, { ...jitter, inTunnel }, { ...loss, inTunnel }, stability];
 }

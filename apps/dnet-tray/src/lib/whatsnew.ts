@@ -25,6 +25,37 @@ export interface Release {
 
 export const RELEASES: readonly Release[] = [
   {
+    version: '0.3.0',
+    date: '2026-12-27',
+    headline: 'A phone app, codes to add people, and updates from inside the program',
+    items: [
+      {
+        title: 'DNet on your phone',
+        body:
+          'A new app for Android 10 and later connects to the same server, blocks ads and trackers by name, and has a home-screen switch.',
+      },
+      {
+        title: 'Add someone with a short code',
+        body:
+          'The server’s owner makes a 16-character code that works once, for ten minutes. A server set up before needs join codes turned on once, from the People page.',
+      },
+      {
+        title: 'Smoother calls and screen sharing',
+        body:
+          'Video packets are now sent whole, and calls no longer hitch every ten seconds. Measured in the lab. Run the server setup again once so both ends have the fix.',
+      },
+      {
+        title: 'Updates from inside the program',
+        body:
+          'DNet Engine looks for a newer release, checks that the project signed it, and installs it. It has its own install and uninstall window.',
+      },
+      {
+        title: 'Ads and trackers are blocked',
+        body: 'While you are connected, by name. Settings turns it off without reconnecting.',
+      },
+    ],
+  },
+  {
     version: '0.2.2',
     date: '2026-12-22',
     headline: 'Steadier connection, numbers you can read, and adding a friend in one step',

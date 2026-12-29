@@ -26,12 +26,8 @@ use std::net::{IpAddr, Ipv4Addr};
 
 use dnet_config::amneziawg::{ObfuscationParams, PeerConfig, PrivateKey};
 use dnet_config::credentials::EndpointCredentials;
-use dnet_config::hysteria2::{Hysteria2ClientParams, Hysteria2Settings, Hysteria2Transport};
-use dnet_config::primary::{
-    generate_primary_core_config, to_json, FakeIpHalf, PrimaryCoreInput, PrimaryTransport,
-};
+use dnet_config::primary::{generate_primary_core_config, to_json, FakeIpHalf, PrimaryCoreInput};
 use dnet_config::probe::SocksAuth;
-use dnet_config::reality::{RealityClientParams, RealitySettings, RealityTransport};
 use dnet_config::secret::Secret;
 use dnet_config::secret_store::{SecretKey, SecretStore};
 use dnet_config::session::{
@@ -255,37 +251,9 @@ pub fn race_origin(credentials: &EndpointCredentials) -> Option<dnet_core::origi
     origin_for(ProfileKind::Hysteria2, credentials)
 }
 
-/// Whether the REALITY carrier of this endpoint carries a person's connections directly, as streams, instead of
-/// carrying the session (T213, ADR-0010).
-///
-/// Over a TCP carrier the session puts a tunnel's packets inside one TCP connection, so each application's TCP
-/// connection is carried inside another one. On a mobile network that melts down under ordinary load: measured on
-/// the owner's computer, name lookups through such a tunnel timed out after ten seconds and the connection was
-/// declared dead about thirty seconds after it came up. Streams have no inner tunnel, so they have no inner timers
-/// fighting the outer ones.
-///
-/// Only a server that made this device its own login on the carrier can do it, so the login is also the proof: a
-/// server set up before that has none, refuses everything else a carrier is asked for, and keeps being used through
-/// the session. Hysteria 2 stays on the session, because its packets ride QUIC datagrams and not a stream.
-pub fn reality_streams(credentials: &EndpointCredentials) -> bool {
-    credentials.reality.is_some()
-        && credentials
-            .session
-            .as_ref()
-            .is_some_and(|s| s.carrier_id.is_some())
-}
-
-/// Whether the Hysteria 2 carrier of this endpoint carries a person's connections directly, as QUIC streams, instead of
-/// carrying the session (T216). The session puts a second TCP stack at each end inside QUIC datagrams: measured on the
-/// owner's Wi-Fi it gave about a quarter of what the Wi-Fi itself gives, while carrying streams is what the protocol was
-/// made for. As for REALITY, only a server that made this device its own login can do it, and that login is the proof.
-pub fn hysteria_streams(credentials: &EndpointCredentials) -> bool {
-    credentials.hysteria2.is_some()
-        && credentials
-            .session
-            .as_ref()
-            .is_some_and(|s| s.hy2_login.is_some())
-}
+pub use dnet_config::transport::{
+    hysteria_streams, primary_transport, reality_streams, OwnedTransport,
+};
 
 /// Whether a connection of `kind` to an endpoint with these credentials is a session over carriers.
 pub fn carried_by_session(kind: ProfileKind, credentials: &EndpointCredentials) -> bool {
@@ -323,96 +291,6 @@ fn kind_name(kind: ProfileKind) -> &'static str {
         ProfileKind::AmneziaWg => "AmneziaWG",
         ProfileKind::Hysteria2 => "Hysteria 2",
         ProfileKind::VlessReality => "VLESS+REALITY",
-    }
-}
-
-/// The transport settings of a primary-core profile. Built here, owned by the caller, because
-/// [`PrimaryTransport`] only borrows them.
-pub enum OwnedTransport {
-    Hysteria2(Hysteria2Transport),
-    VlessReality(RealityTransport),
-}
-
-impl OwnedTransport {
-    pub fn borrowed(&self) -> PrimaryTransport<'_> {
-        match self {
-            OwnedTransport::Hysteria2(t) => PrimaryTransport::Hysteria2(t),
-            OwnedTransport::VlessReality(t) => PrimaryTransport::VlessReality(t),
-        }
-    }
-}
-
-/// The transport for a profile the primary core carries itself, or `None` for AmneziaWG (which has
-/// its own core) or when the endpoint has no credentials for the profile.
-///
-/// `client` is what an applied profile feed says about the client-only parameters (ADR-0002 §6); where
-/// it says nothing, the bundled defaults apply. The endpoint's own parameters always come from its
-/// stored credentials.
-pub fn primary_transport(
-    kind: ProfileKind,
-    credentials: &EndpointCredentials,
-    client: &ClientDefinitions,
-) -> Option<OwnedTransport> {
-    match kind {
-        ProfileKind::AmneziaWg => None,
-        ProfileKind::Hysteria2 => credentials.hysteria2.as_ref().map(|bundle| {
-            let mut login = bundle.credentials.clone();
-            // The device's own password where the server made one: the shared one is not accepted for streams.
-            if let Some(own) = credentials
-                .session
-                .as_ref()
-                .and_then(|s| s.hy2_login.as_ref())
-            {
-                login.auth_password = own.clone();
-            }
-            OwnedTransport::Hysteria2(Hysteria2Transport {
-                settings: Hysteria2Settings {
-                    client: hysteria2_client(client),
-                    endpoint: bundle.endpoint.clone(),
-                },
-                credentials: login,
-            })
-        }),
-        ProfileKind::VlessReality => credentials.reality.as_ref().map(|bundle| {
-            let mut login = bundle.credentials.clone();
-            // The device's own login where the server made one: the shared one is not accepted by such a server.
-            if let Some(own) = credentials
-                .session
-                .as_ref()
-                .and_then(|s| s.carrier_id.as_ref())
-            {
-                login.uuid = own.clone();
-            }
-            OwnedTransport::VlessReality(RealityTransport {
-                settings: RealitySettings {
-                    client: reality_client(client),
-                    endpoint: bundle.endpoint.clone(),
-                },
-                credentials: login,
-            })
-        }),
-    }
-}
-
-/// Hysteria 2's client parameters: the feed's where it gave one, the bundled default where not.
-fn hysteria2_client(client: &ClientDefinitions) -> Hysteria2ClientParams {
-    let bundled = Hysteria2ClientParams::default();
-    Hysteria2ClientParams {
-        bbr_profile: client.hysteria2.bbr_profile.unwrap_or(bundled.bbr_profile),
-        chrome_parrot: client
-            .hysteria2
-            .chrome_parrot
-            .unwrap_or(bundled.chrome_parrot),
-    }
-}
-
-/// REALITY's client parameters: the feed's where it gave one, the bundled default where not.
-fn reality_client(client: &ClientDefinitions) -> RealityClientParams {
-    RealityClientParams {
-        utls_fingerprint: client
-            .reality
-            .utls_fingerprint
-            .unwrap_or(RealityClientParams::default().utls_fingerprint),
     }
 }
 
@@ -616,6 +494,8 @@ pub fn plan_tunnel(
             client,
             rules,
             fakeip,
+            blocklist: None,
+            in_use: &[],
         },
         None,
     )
@@ -630,6 +510,10 @@ pub struct PlanInputs<'a> {
     pub client: &'a ClientDefinitions,
     pub rules: &'a [RoutingRule],
     pub fakeip: FakeIpHalf,
+    /// The compiled file of names to block (T252); `None` leaves blocking out.
+    pub blocklist: Option<&'a str>,
+    /// The networks this machine is on, which the tunnel's own address must keep clear of (T258).
+    pub in_use: &'a [(Ipv4Addr, u8)],
 }
 
 /// [`plan_tunnel`] with the control channel given (a session connection makes a fresh one when it is `None`).
@@ -644,6 +528,8 @@ pub fn plan_tunnel_with(
         client,
         rules,
         fakeip,
+        blocklist,
+        in_use,
     } = inputs;
     let (endpoint_ip, bypass) = dialled(endpoint, profile, credentials)?;
     let transport = primary_transport(profile.kind(), credentials, client);
@@ -661,7 +547,7 @@ pub fn plan_tunnel_with(
             Some(control) => control,
             None => ControlChannel::fresh()?,
         };
-        let (config, info) = session_config(
+        let (mut config, info) = session_config(
             PlanInputs {
                 rules: &rules,
                 ..inputs
@@ -669,6 +555,10 @@ pub fn plan_tunnel_with(
             endpoint_ip,
             control,
         )?;
+        if let Some(list) = blocklist {
+            config.block_names(list, &rules);
+        }
+        config.avoid_networks(in_use, &rules);
         return Ok(TunnelPlan {
             core: profile.core_binding(),
             bypass,
@@ -689,6 +579,10 @@ pub fn plan_tunnel_with(
     })
     // The generator's errors name what is wrong, not a value (config crate contract).
     .map_err(|e| PlanError::new(format!("the connection could not be configured: {e}")))?;
+    if let Some(list) = blocklist {
+        config.block_names(list, &rules);
+    }
+    config.avoid_networks(in_use, &rules);
 
     // A connection that carries streams has no session, and so no control API of its own; it is given one, because the
     // firewall guard's permit for the service to reach the core needs a port, and a kill switch that cannot cover a
@@ -943,6 +837,41 @@ mod tests {
             &builtin_rules(None),
             FakeIpHalf::Low,
         )
+    }
+
+    /// T200: with no session the service knows the core is up only by the line it prints when everything has
+    /// started, and that line is written at `info`. A quieter level would make every such connection time out.
+    #[test]
+    fn t200_a_core_with_no_session_logs_enough_to_say_it_has_started() {
+        let plan = plan(ProfileKind::AmneziaWg, "203.0.113.5").unwrap();
+        assert!(plan.session.is_none());
+        let config: Value = serde_json::from_str(&plan.config_json).unwrap();
+        assert_eq!(config["log"]["level"], "info");
+    }
+
+    /// T258: on a network that uses the usual range, the tunnel takes another, in both ways of connecting.
+    #[test]
+    fn t258_the_planned_tunnel_keeps_clear_of_the_local_network() {
+        let in_use = [(Ipv4Addr::new(172, 19, 0, 0), 16)];
+        let (profile, endpoint) = (profile(ProfileKind::AmneziaWg), endpoint("203.0.113.5"));
+        let (credentials, client) = (credentials(), ClientDefinitions::default());
+        let rules = builtin_rules(None);
+        let plan = plan_tunnel_with(
+            PlanInputs {
+                profile: &profile,
+                endpoint: &endpoint,
+                credentials: &credentials,
+                client: &client,
+                rules: &rules,
+                fakeip: FakeIpHalf::Low,
+                blocklist: None,
+                in_use: &in_use,
+            },
+            None,
+        )
+        .unwrap();
+        let config: Value = serde_json::from_str(&plan.config_json).unwrap();
+        assert_eq!(config["inbounds"][0]["address"][0], "172.29.207.1/30");
     }
 
     /// T105: a profile with Brutal on (as `EnableBrutal` leaves it) reaches the core with both directions;
@@ -1569,6 +1498,8 @@ mod tests {
                 client: &ClientDefinitions::default(),
                 rules: &builtin_rules(None),
                 fakeip: FakeIpHalf::Low,
+                blocklist: None,
+                in_use: &[],
             },
             Some(control()),
         )
@@ -1667,6 +1598,8 @@ mod tests {
                 client: &ClientDefinitions::default(),
                 rules: &builtin_rules(None),
                 fakeip: FakeIpHalf::Low,
+                blocklist: None,
+                in_use: &[],
             },
             None,
         )
@@ -2014,6 +1947,8 @@ mod tests {
                 client: &ClientDefinitions::default(),
                 rules: &builtin_rules(None),
                 fakeip: FakeIpHalf::Low,
+                blocklist: None,
+                in_use: &[],
             },
             Some(control()),
         )

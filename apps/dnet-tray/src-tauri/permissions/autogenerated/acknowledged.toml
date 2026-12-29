@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-acknowledged"
+description = "Enables the acknowledged command without any pre-configured scope."
+commands.allow = ["acknowledged"]
+
+[[permission]]
+identifier = "deny-acknowledged"
+description = "Denies the acknowledged command without any pre-configured scope."
+commands.deny = ["acknowledged"]

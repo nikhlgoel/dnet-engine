@@ -21,14 +21,17 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use dnet_core::feed::fetch::FetchRoute;
+use dnet_core::ids::EndpointId;
 use dnet_core::posture::RoutingPosture;
 use dnet_core::profile::BandwidthPair;
 use dnet_core::rule::{RuleAction, RuleMatcher};
 use dnet_core::session::{CheckFailure, ConnectionEvent, DefinitionsChange};
+use dnet_ipc::appupdate::{encode_app_update, AppUpdateState};
 use dnet_ipc::authz::ConsoleSession;
 use dnet_ipc::protocol::{encode_state_snapshot, FeedImport, IpcError, Request, RequestClass};
 use dnet_ipc::service::Service;
 use dnet_ipc::wire::{EventBus, Subscription};
+use dnet_provision::door::{DoorError, Op};
 
 use crate::configure::{added_reply, dns_reply, rule_added_reply, Configurator, APPLIED};
 use crate::domain::DomainState;
@@ -39,6 +42,7 @@ use crate::intent::{Intent, Remembered};
 use crate::killswitch::KillSwitch;
 use crate::orchestrator::Handle;
 use crate::recovery::{Recovered, RecoveryError};
+use crate::update::UpdateControl;
 
 /// The reply to a request the orchestrator took on. Progress follows on the event stream.
 const ACCEPTED: &str = r#"{"accepted":true}"#;
@@ -51,6 +55,26 @@ pub type ConsoleResolver = Box<dyn Fn() -> Option<ConsoleSession> + Send + Sync>
 /// Builds a new orchestrator from the store as it now is, for the service to swap in once a
 /// configuration change has been saved. Must be called with a Tokio runtime current.
 pub type Rebuild = Box<dyn Fn(&DomainState) -> Handle + Send + Sync>;
+
+/// The lists beside the service's other files, in a folder only the service writes to (T252).
+#[cfg(windows)]
+fn production_blocklists(
+    layout: &crate::effects::Layout,
+) -> Option<Arc<crate::adblock::Blocklists>> {
+    let dir = layout.run_dir.parent()?.join("lists");
+    if let Err(error) = dnet_config::write::prepare_private_dir(&dir) {
+        tracing::warn!(kind = ?error.kind(), "ad blocking is off: its folder could not be protected");
+        return None;
+    }
+    let compiler = crate::adblock::CoreCompiler {
+        core: layout.primary_core.clone(),
+        check_install: crate::effects::install_check_enabled(std::env::args()),
+    };
+    Some(Arc::new(crate::adblock::Blocklists::new(
+        dir,
+        Box::new(compiler),
+    )))
+}
 
 /// The daemon's `Service`: a domain store plus a way to resolve the console user.
 pub struct DnetService {
@@ -80,6 +104,9 @@ pub struct DnetService {
     /// What the applied profile feed says about the client-only parameters. Shared with the code that
     /// generates configurations; the bundled defaults until a feed is accepted.
     definitions: SharedDefinitions,
+    /// The lists of names to block and their switch (T252). Without them the request answers that it is not
+    /// available.
+    blocklists: Option<Arc<crate::adblock::Blocklists>>,
     /// The signed profile feed (T066a). Absent when the build carries no trust anchor, in which case
     /// an import answers that it is not available.
     feed: Option<Arc<Mutex<FeedService>>>,
@@ -97,6 +124,11 @@ pub struct DnetService {
     /// In memory only.
     joining: crate::devices::Joining,
     inviting: crate::devices::Inviting,
+    /// T262: how a server is asked about its people, the join not yet saved, the answers waiting to be asked
+    /// for, and the names of devices last listed.
+    door: Arc<dyn crate::members::Door>,
+    answers: crate::members::Answers,
+    member_names: Mutex<std::collections::HashMap<String, String>>,
     /// Changes that redirect traffic, waiting for an elevated client to approve them (T160).
     pending: Mutex<crate::approval::PendingChanges>,
     /// Held across approving a change, so the same one is not applied twice by two approvers.
@@ -116,6 +148,8 @@ pub struct DnetService {
     apps: Mutex<crate::app_watch::AppWatch>,
     /// What looks at processes for [`Request::WatchApp`]; none in a build that cannot.
     processes: Option<Arc<dyn crate::app_watch::Processes>>,
+    /// The program's own update (T248). Without it the requests answer that they are not available.
+    updates: Option<Arc<dyn UpdateControl>>,
 }
 
 /// Starts a requested check and says which network it will use, or that one is under way.
@@ -147,6 +181,29 @@ fn setup_refusal(error: crate::server_setup::SetupError) -> IpcError {
         other => IpcError::InvalidRequest {
             detail: other.to_string(),
         },
+    }
+}
+
+/// A label not yet in use, the given one if it is free.
+fn free_label(wanted: &str, taken: impl Fn(&str) -> bool) -> String {
+    if !taken(wanted) {
+        return wanted.to_owned();
+    }
+    let short: String = wanted.chars().take(28).collect();
+    (2..100)
+        .map(|n| format!("{short} {n}"))
+        .find(|label| !taken(label))
+        .unwrap_or_else(|| wanted.to_owned())
+}
+
+/// Run something that waits on the network without stalling the service's other work.
+fn blocking<T>(work: impl FnOnce() -> T) -> T {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current() {
+        Ok(handle) if handle.runtime_flavor() == RuntimeFlavor::MultiThread => {
+            tokio::task::block_in_place(work)
+        }
+        _ => work(),
     }
 }
 
@@ -312,6 +369,7 @@ impl DnetService {
             rebuild: None,
             configurator: None,
             definitions: SharedDefinitions::default(),
+            blocklists: None,
             feed: None,
             check_requester: None,
             intent: None,
@@ -319,15 +377,26 @@ impl DnetService {
             server_setup: None,
             joining: crate::devices::Joining::new(),
             inviting: crate::devices::Inviting::new(),
+            door: Arc::new(crate::members::NetworkDoor),
+            answers: crate::members::Answers::default(),
+            member_names: Mutex::new(std::collections::HashMap::new()),
             stop: Arc::new(tokio::sync::Notify::new()),
             quitting: std::sync::atomic::AtomicBool::new(false),
             apps: Mutex::new(crate::app_watch::AppWatch::new()),
             processes: None,
+            updates: None,
             pending: Mutex::new(crate::approval::PendingChanges::new()),
             approving: Mutex::new(()),
             hold_changes: true,
             components: Mutex::new(crate::components::Tracker::new()),
         }
+    }
+
+    /// For tests: reach servers' doors through `door`.
+    #[cfg(test)]
+    pub fn with_door(mut self, door: Arc<dyn crate::members::Door>) -> Self {
+        self.door = door;
+        self
     }
 
     /// For tests of the changes themselves: apply them as they are asked for, without holding them.
@@ -618,6 +687,66 @@ impl DnetService {
         self
     }
 
+    /// Answer the requests about the program's own update (T248).
+    #[cfg_attr(not(windows), allow(dead_code))] // Windows builds it; the tests supply their own.
+    pub fn with_updates(mut self, updates: Arc<dyn UpdateControl>) -> Self {
+        self.updates = Some(updates);
+        self
+    }
+
+    /// After an update this service is the new one: say how it went, and open the window again for the person who
+    /// asked, as themselves (T248).
+    #[cfg(windows)]
+    pub fn reopen_window_after_update(&self) {
+        let Some(session) = self
+            .updates
+            .as_ref()
+            .and_then(|updates| updates.settle_after_restart())
+        else {
+            return;
+        };
+        let Some(tray) = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join("dnet-tray.exe")))
+        else {
+            return;
+        };
+        if let Err(error) = crate::update::launch::open_window(&tray, session) {
+            tracing::warn!(%error, "the window could not be opened again after the update");
+        }
+    }
+
+    /// The requests about the program's own update (T248). They never touch the domain store and are not held back
+    /// by a failed recovery or a refused configuration: an update is how those are put right. Who may ask has been
+    /// decided already (the class check), and what is run is decided by the signature, not by the request.
+    fn app_update(&self, request: &Request) -> Result<String, IpcError> {
+        let Some(updates) = &self.updates else {
+            return Self::not_available("updating DNet Engine");
+        };
+        // Installing drops the connection: nothing is installed unasked while one is up or wanted.
+        let told = |mut state: AppUpdateState| {
+            let wanted = matches!(
+                self.intent.as_ref().map(Intent::load),
+                Some(Remembered::On { .. })
+            );
+            state.at_opening &= !wanted && self.orchestrator().is_none_or(|o| o.is_idle());
+            encode_app_update(&state)
+        };
+        match request {
+            Request::AppUpdateStatus => Ok(told(updates.status())),
+            Request::AppUpdateCheck { install, automatic } => {
+                updates.check(*install, *automatic).map(told)
+            }
+            Request::AppUpdateInstall => updates.install().map(|()| ACCEPTED.to_string()),
+            Request::AppUpdateSetAutomatic { enabled } => updates
+                .set_automatic(*enabled)
+                .map(|()| APPLIED.to_string()),
+            _ => Err(IpcError::InternalError {
+                detail: "not a request about updates".to_owned(),
+            }),
+        }
+    }
+
     /// Look at the watched window programs every couple of seconds (T240). It holds the service weakly, so it ends with it.
     #[cfg(windows)]
     pub fn keep_watching_the_app(self: &Arc<Self>) -> tokio::task::JoinHandle<()> {
@@ -819,6 +948,18 @@ impl DnetService {
             }
         };
         let secrets: Arc<dyn SecretStore> = Arc::new(machine_secret_store(default_secrets_dir()));
+        let blocklists = production_blocklists(&layout);
+        if let Some(lists) = &blocklists {
+            match crate::update::fetch::HttpTransport::new() {
+                Ok(transport) => {
+                    tokio::spawn(Arc::clone(lists).keep_fresh(transport));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "the blocked-names lists will not be downloaded")
+                }
+            }
+        }
+        let held = blocklists.clone();
         let timing = Timing {
             // A refused connection takes Windows about two seconds to report.
             reach_timeout: std::time::Duration::from_secs(4),
@@ -853,6 +994,7 @@ impl DnetService {
                     layout: layout.clone(),
                     definitions: Arc::clone(&definitions),
                     guard: guard.clone(),
+                    blocklists: held.clone(),
                 },
             );
             // Only endpoints that can be used, and profiles they can serve, are known to the engine,
@@ -861,10 +1003,14 @@ impl DnetService {
             orchestrator::spawn(engine, Arc::new(effects), bus.clone(), timing)
         };
         let handle = {
-            let state = self.state.lock().expect("domain state mutex poisoned");
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
             build(&state)
         };
-        self.with_orchestrator(handle).with_rebuild(Box::new(build))
+        let service = self.with_orchestrator(handle).with_rebuild(Box::new(build));
+        match blocklists {
+            Some(lists) => service.with_blocklists(lists),
+            None => service,
+        }
     }
 
     /// Mark the saved configuration as refused for `reason`. See the field.
@@ -891,7 +1037,10 @@ impl DnetService {
         };
         use dnet_config::secret_store::machine_secret_store;
 
-        let store = ConfigStore::new(Box::new(TrustedStateFile::new(default_config_path())));
+        let store = ConfigStore::new(Box::new(TrustedStateFile::new(default_config_path())))
+            .with_copy(Box::new(TrustedStateFile::new(
+                default_config_path().with_file_name("config.last-good.json"),
+            )));
         let StartupConfig {
             state,
             refusal,
@@ -907,7 +1056,11 @@ impl DnetService {
             );
         }
         let configurator = Configurator::new(
-            ConfigStore::new(Box::new(TrustedStateFile::new(default_config_path()))),
+            ConfigStore::new(Box::new(TrustedStateFile::new(default_config_path()))).with_copy(
+                Box::new(TrustedStateFile::new(
+                    default_config_path().with_file_name("config.last-good.json"),
+                )),
+            ),
             Arc::new(machine_secret_store(default_secrets_dir())),
         );
         // The firewall guard's undo record lives in the same journal as every other network change. When recovery
@@ -937,6 +1090,12 @@ impl DnetService {
         // The window being ended from outside is a quit (T240): this installation's own tray program is the one watched.
         let service = match crate::app_watch::SystemProcesses::beside_the_service() {
             Some(processes) => service.with_processes(Arc::new(processes)),
+            None => service,
+        };
+
+        // The program's own update (T248).
+        let service = match crate::update::production() {
+            Some(updates) => service.with_updates(Arc::new(updates)),
             None => service,
         };
 
@@ -1057,6 +1216,49 @@ impl DnetService {
         .to_string())
     }
 
+    /// Attach the lists of names to block (T252).
+    pub fn with_blocklists(mut self, lists: Arc<crate::adblock::Blocklists>) -> Self {
+        self.blocklists = Some(lists);
+        self
+    }
+
+    /// Move the ad-blocking switch. The file the transport program reads is rebuilt behind the reply: compiling the
+    /// lists takes a few seconds and the request should not.
+    fn set_ad_blocking(&self, block: bool) -> Result<String, IpcError> {
+        let Some(lists) = &self.blocklists else {
+            return Self::not_available("ad blocking");
+        };
+        lists.switch(block).map_err(|e| IpcError::InternalError {
+            detail: format!("the choice could not be saved ({})", e.kind()),
+        })?;
+        let lists = Arc::clone(lists);
+        std::thread::spawn(move || {
+            if let Err(e) = lists.apply() {
+                tracing::warn!(kind = ?e.kind(), "the blocked-names list could not be prepared");
+            }
+        });
+        Ok(serde_json::json!({ "block": block }).to_string())
+    }
+
+    /// The rules reply with what the lists are doing, when there are lists.
+    fn with_ad_blocking(&self, rules: String) -> String {
+        let Some(lists) = &self.blocklists else {
+            return rules;
+        };
+        let status = lists.status();
+        match serde_json::from_str::<serde_json::Value>(&rules) {
+            Ok(mut value) => {
+                value["ad_blocking"] = serde_json::json!({
+                    "block": status.on,
+                    "names": status.names,
+                    "updated_unix": status.updated_unix,
+                });
+                value.to_string()
+            }
+            Err(_) => rules,
+        }
+    }
+
     fn not_available(what: &str) -> Result<String, IpcError> {
         Err(IpcError::InternalError {
             detail: format!("{what} is not available in this build yet"),
@@ -1150,7 +1352,24 @@ impl Service for DnetService {
             // T222: what was noticed about an attack on the network. The same standing as the log (the caller is the console
             // user, the store is not taken or waited for): it is needed most when the network is hostile.
             Request::GetSignals => return Ok(self.get_signals()),
+            Request::AppUpdateStatus
+            | Request::AppUpdateCheck { .. }
+            | Request::AppUpdateInstall
+            | Request::AppUpdateSetAutomatic { .. } => return self.app_update(request),
+            // T252: the ad-blocking switch is a file beside the lists, not part of the saved configuration, so it can
+            // be moved while connected and takes effect there.
+            Request::SetAdBlocking { block } => {
+                self.refuse_while_unsafe()?;
+                return self.set_ad_blocking(*block);
+            }
             _ => {}
+        }
+        // T262: the answer to an approved change is handed over once. It is taken here, in one step: a request
+        // that finds none goes on to be held like any other, so no second one can slip past the approval.
+        if crate::members::answers_later(request) {
+            if let Some(answer) = self.answers.take(request, unix_millis() / 1000) {
+                return answer;
+            }
         }
         if self.hold_changes {
             if let Some(what) = self.redirects_traffic(request) {
@@ -1211,7 +1430,9 @@ impl DnetService {
             return Err(IpcError::InternalError {
                 detail: format!(
                     "{reason}. DNet Engine will not connect or change anything until the \
-                     file is corrected or removed, then the service restarted"
+                     settings file is corrected or removed and the computer restarted. To start \
+                     again with empty settings, uninstall DNet Engine, tick the box to delete the \
+                     app data, and install it again"
                 ),
             });
         }
@@ -1266,13 +1487,19 @@ impl DnetService {
             Request::AcceptInvite { invite, label } => {
                 // What the invite names is shown to the person who approves it; an invite that cannot be read is
                 // refused before anything is held, so this is only the wording.
-                Some(match dnet_config::invite::Invite::decode(invite) {
-                    Ok(read) => format!(
+                let read = match dnet_provision::door::read_pass(invite) {
+                    Some(pass) => pass.ok().map(|j| (j.label, j.host)),
+                    None => dnet_config::invite::Invite::decode(invite)
+                        .ok()
+                        .map(|i| (i.label().to_string(), i.host().to_string())),
+                };
+                Some(match read {
+                    Some((named, host)) => format!(
                         "Adding the server \"{}\" at {} from a friend's invite",
-                        shown(label.as_deref().unwrap_or_else(|| read.label())),
-                        shown(read.host())
+                        shown(label.as_deref().unwrap_or(&named)),
+                        shown(&host)
                     ),
-                    Err(_) => "Adding a server from a friend's invite".to_string(),
+                    None => "Adding a server from a friend's invite".to_string(),
                 })
             }
             Request::SetEndpointEnabled {
@@ -1297,8 +1524,205 @@ impl DnetService {
             Request::ImportFeed(_) => {
                 Some("Importing connection-method definitions from a file".to_string())
             }
+            // T262: these hand out access to a server or take it away.
+            Request::CreateJoinCode { .. }
+            | Request::RemoveMember { .. }
+            | Request::SetMemberInvite { allowed: true, .. } => {
+                self.describe_membership_change(request)
+            }
             _ => None,
         }
+    }
+
+    // ---------------------------------------------------------------- T262: join codes (ADR-0018)
+
+    /// The server `endpoint`, read from the store. The lock is let go before anything is asked of the server.
+    fn facts_of(&self, endpoint: EndpointId) -> Result<crate::devices::ServerFacts, IpcError> {
+        let Some(configurator) = &self.configurator else {
+            return Err(Self::not_available("join codes").unwrap_err());
+        };
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        Self::server_facts(configurator, &state, endpoint).map_err(devices_refusal)
+    }
+
+    /// Whether the tunnel that is up goes to `endpoint`, so its door is reached through it.
+    fn connected_to(&self, endpoint: EndpointId) -> bool {
+        self.orchestrator()
+            .and_then(|o| o.snapshot().active_endpoint)
+            .is_some_and(|active| active.id == endpoint.to_string())
+    }
+
+    /// Who is on `endpoint`, remembering the names for what a later approval says.
+    fn members_of(&self, endpoint: EndpointId) -> Result<dnet_ipc::members::MemberList, IpcError> {
+        let facts = self.facts_of(endpoint)?;
+        let through = self.connected_to(endpoint);
+        let list = blocking(|| crate::members::list(self.door.as_ref(), &facts, through))?;
+        let mut names = self
+            .member_names
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if names.len() > 4 * dnet_ipc::members::MAX_MEMBERS {
+            names.clear();
+        }
+        names.extend(list.members.iter().map(|m| (m.key.clone(), m.name.clone())));
+        Ok(list)
+    }
+
+    /// What a change to who may use a server would do, in words for the person who approves it.
+    fn describe_membership_change(&self, request: &Request) -> Option<String> {
+        let server = |endpoint: &EndpointId| {
+            let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            state
+                .endpoints()
+                .iter()
+                .find(|e| e.id() == *endpoint)
+                .map(|e| shown(e.label()))
+        };
+        // The name is the server's own, from the last time it was listed: not one a client sends.
+        let device = |key: &str| {
+            self.member_names
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(key)
+                .map_or_else(
+                    || "a device".to_string(),
+                    |name| format!("the device \"{}\"", shown(name)),
+                )
+        };
+        match request {
+            Request::CreateJoinCode {
+                endpoint,
+                name,
+                can_invite,
+                ..
+            } => Some(format!(
+                "Adding \"{}\" to the server \"{}\": whoever gets the code that is shown can use that server until you \
+                 remove them{}",
+                shown(name),
+                server(endpoint)?,
+                if *can_invite {
+                    " and add other people"
+                } else {
+                    ""
+                }
+            )),
+            Request::RemoveMember { endpoint, key } => Some(format!(
+                "Taking {} off the server \"{}\"",
+                device(key),
+                server(endpoint)?
+            )),
+            Request::SetMemberInvite { endpoint, key, .. } => Some(format!(
+                "Letting {} on the server \"{}\" add other people",
+                device(key),
+                server(endpoint)?
+            )),
+            _ => None,
+        }
+    }
+
+    /// The requests that wait for a server: `None` for any other. The settings lock is not held across the wait.
+    fn apply_with_a_server(&self, request: &Request) -> Option<Result<String, IpcError>> {
+        Some(match request {
+            Request::CreateJoinCode {
+                endpoint,
+                name,
+                can_invite,
+                ..
+            } => self.create_join_code(*endpoint, name, *can_invite),
+            Request::ListMembers { endpoint } => self
+                .members_of(*endpoint)
+                .map(|list| dnet_ipc::members::encode_member_list(&list)),
+            Request::RemoveMember { endpoint, key } => {
+                self.change_member(*endpoint, &Op::Remove { key: key.clone() })
+            }
+            Request::SetMemberInvite {
+                endpoint,
+                key,
+                allowed,
+            } => self.set_member_invite(*endpoint, key, *allowed),
+            Request::LeaveServer { endpoint } => self.leave_server(*endpoint),
+            Request::DoorScript => Ok(serde_json::json!({
+                "script": dnet_provision::door::install_script()
+            })
+            .to_string()),
+            _ => return None,
+        })
+    }
+
+    fn create_join_code(
+        &self,
+        endpoint: EndpointId,
+        name: &str,
+        can_invite: bool,
+    ) -> Result<String, IpcError> {
+        let facts = self.facts_of(endpoint)?;
+        let through = self.connected_to(endpoint);
+        let made = blocking(|| {
+            crate::members::add_person(self.door.as_ref(), &facts, through, name, can_invite)
+        })?;
+        Ok(dnet_ipc::members::encode_pass_made(&made))
+    }
+
+    /// The server a pasted text adds, and whether the text is a pass. A pass carries its own key (ADR-0019); an
+    /// owner's invite answers the request this computer made.
+    fn invited(
+        &self,
+        invite: &str,
+        label: Option<&str>,
+        state: &DomainState,
+    ) -> Result<(dnet_ipc::protocol::NewEndpoint, bool), IpcError> {
+        if let Some(read) = dnet_provision::door::read_pass(invite) {
+            let joined = read.map_err(crate::members::Failure::Door)?;
+            // Added beside: a pass can come from anyone, so it never takes the place of a server already here.
+            let taken = |label: &str| state.endpoints().iter().any(|e| e.label() == label);
+            let label = label.map_or_else(|| free_label(&joined.label, taken), str::to_owned);
+            let new =
+                dnet_ipc::protocol::NewEndpoint::new(&label, &joined.host, joined.credentials)?;
+            return Ok((new, true));
+        }
+        // The key read out is dropped by whoever only checks; approving reads it again.
+        let accepted = self
+            .joining
+            .accept(invite, unix_millis() / 1000)
+            .map_err(devices_refusal)?;
+        let new = dnet_ipc::protocol::NewEndpoint::new(
+            label.unwrap_or(&accepted.label),
+            &accepted.host,
+            accepted.credentials,
+        )?;
+        Ok((new, false))
+    }
+
+    fn set_member_invite(
+        &self,
+        endpoint: EndpointId,
+        key: &str,
+        allowed: bool,
+    ) -> Result<String, IpcError> {
+        let op = crate::members::allow_op(&self.facts_of(endpoint)?, key, allowed)?;
+        self.change_member(endpoint, &op)
+    }
+
+    fn change_member(&self, endpoint: EndpointId, op: &Op) -> Result<String, IpcError> {
+        let facts = self.facts_of(endpoint)?;
+        let through = self.connected_to(endpoint);
+        blocking(|| crate::members::ask(self.door.as_ref(), &facts, through, op))?;
+        Ok(APPLIED.to_string())
+    }
+
+    fn leave_server(&self, endpoint: EndpointId) -> Result<String, IpcError> {
+        // Disconnected first: the server is removed here as soon as it has let this device go.
+        let configurator = self.before_change()?;
+        let facts = self.facts_of(endpoint)?;
+        match blocking(|| crate::members::ask(self.door.as_ref(), &facts, false, &Op::Leave)) {
+            // Already taken off by someone else: it is only this computer that still has it.
+            Ok(_) | Err(crate::members::Failure::Door(DoorError::NotAMember)) => {}
+            Err(failure) => return Err(failure.into()),
+        }
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        configurator.remove_endpoint(&mut state, endpoint)?;
+        self.reload(&state);
+        Ok(APPLIED.to_string())
     }
 
     /// Refuse now what applying `request` would refuse now, with the same reason, so nobody is asked
@@ -1335,17 +1759,8 @@ impl DnetService {
             }
             Request::AcceptInvite { invite, label } => {
                 let configurator = self.before_change()?;
-                // The key read out is dropped here; approving reads it again.
-                let accepted = self
-                    .joining
-                    .accept(invite, unix_millis() / 1000)
-                    .map_err(devices_refusal)?;
-                let new = dnet_ipc::protocol::NewEndpoint::new(
-                    label.as_deref().unwrap_or(&accepted.label),
-                    &accepted.host,
-                    accepted.credentials,
-                )?;
                 let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                let (new, _) = self.invited(invite, label.as_deref(), &state)?;
                 configurator.check_add_endpoint(&state, &new)?;
             }
             Request::FinishDevice {
@@ -1374,6 +1789,27 @@ impl DnetService {
             }
             Request::SetEndpointEnabled { .. } => {
                 self.before_change()?;
+            }
+            // T262: the server is asked what it will allow before anyone is asked to approve.
+            Request::CreateJoinCode {
+                endpoint,
+                can_invite,
+                ..
+            } => {
+                let me = self.members_of(*endpoint)?.me;
+                if *can_invite && !me.owner {
+                    return Err(crate::members::Failure::Door(DoorError::OwnerOnly).into());
+                }
+                if !me.can_invite {
+                    return Err(crate::members::Failure::Door(DoorError::NotAllowed).into());
+                }
+            }
+            Request::RemoveMember { endpoint, key }
+            | Request::SetMemberInvite { endpoint, key, .. } => {
+                let seen = self.members_of(*endpoint)?;
+                if !seen.members.iter().any(|m| m.key == *key) {
+                    return Err(crate::members::Failure::Door(DoorError::NotAllowed).into());
+                }
             }
             _ => {}
         }
@@ -1422,6 +1858,23 @@ impl DnetService {
             .unwrap_or_else(PoisonError::into_inner)
             .find(id, unix_millis());
         let held = found.map_err(unknown_change)?;
+        // T262: whoever asked waits to hear how it went, and asks again: the answer is kept for them, a failure
+        // included, and nothing stays held.
+        if crate::members::answers_later(&held.request) {
+            let answer = self.apply(&held.request);
+            self.answers
+                .put(held.request.clone(), answer.clone(), unix_millis() / 1000);
+            self.pending
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .remove(id);
+            tracing::info!(change = %id, "a change was approved by an elevated client");
+            // T269: a pass is the new device's key. It goes to whoever asked, never to whoever approved.
+            if matches!(held.request, Request::CreateJoinCode { .. }) {
+                return answer.map(|_| APPLIED.to_string());
+            }
+            return answer;
+        }
         // A change that fails (a connection is up, say) stays held until it expires, so the person
         // can try again without asking for it again.
         let reply = self.apply(&held.request)?;
@@ -1455,7 +1908,13 @@ impl DnetService {
         if request.class() == RequestClass::Mutating {
             self.refuse_while_unsafe()?;
         }
-        let mut state = self.state.lock().expect("domain state mutex poisoned");
+        // T262: what needs a server's answer is done without holding the settings while it is waited for.
+        if let Some(answer) = self.apply_with_a_server(request) {
+            return answer;
+        }
+        // A lock poisoned by a bug in an earlier request is taken all the same (T247): the store is changed by whole
+        // values, and a service that answered nothing from then on would be worse.
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
         let orchestrator = self.orchestrator();
         match request {
             // The dispatch in `dnet-ipc` answers this before the service is asked (T132); the same
@@ -1502,7 +1961,7 @@ impl DnetService {
             }
             Request::ListEndpoints => Ok(state.endpoints_json()),
             Request::ListProfiles => Ok(state.profiles_json()),
-            Request::ListRules => Ok(state.rules_json()),
+            Request::ListRules => Ok(self.with_ad_blocking(state.rules_json())),
             Request::GetDiagnostics => {
                 // T112: built from typed facts, with nothing that names a destination, an address, a
                 // network or a credential (see `diagnostics`). The opt-in extras are not reachable from
@@ -1664,18 +2123,12 @@ impl DnetService {
                 .map_err(devices_refusal),
             Request::AcceptInvite { invite, label } => {
                 let configurator = self.before_change()?;
-                let accepted = self
-                    .joining
-                    .accept(invite, unix_millis() / 1000)
-                    .map_err(devices_refusal)?;
-                let new = dnet_ipc::protocol::NewEndpoint::new(
-                    label.as_deref().unwrap_or(&accepted.label),
-                    &accepted.host,
-                    accepted.credentials,
-                )?;
+                let (new, pass) = self.invited(invite, label.as_deref(), &state)?;
                 let id = configurator.add_endpoint(&mut state, &new)?;
                 // Saved: the key that was waiting for it is no longer needed.
-                self.joining.complete();
+                if !pass {
+                    self.joining.complete();
+                }
                 self.reload(&state);
                 Ok(added_reply(id))
             }
@@ -1778,7 +2231,12 @@ impl DnetService {
             | Request::SetKillSwitch { .. }
             | Request::ReleaseGuard
             | Request::GetLog { .. }
-            | Request::GetSignals => Err(IpcError::InternalError {
+            | Request::GetSignals
+            | Request::SetAdBlocking { .. }
+            | Request::AppUpdateStatus
+            | Request::AppUpdateCheck { .. }
+            | Request::AppUpdateInstall
+            | Request::AppUpdateSetAutomatic { .. } => Err(IpcError::InternalError {
                 detail: "this request is answered before the store, not through it".to_owned(),
             }),
 
@@ -1805,6 +2263,15 @@ impl DnetService {
             Request::SetProfileParams
             | Request::StartProvisioning
             | Request::CancelProvisioning => Self::not_available("this configuration change"),
+            // Answered by `apply_with_a_server` above.
+            Request::CreateJoinCode { .. }
+            | Request::ListMembers { .. }
+            | Request::RemoveMember { .. }
+            | Request::SetMemberInvite { .. }
+            | Request::LeaveServer { .. }
+            | Request::DoorScript => Err(IpcError::InternalError {
+                detail: "this request was not answered where it should have been".to_string(),
+            }),
 
             // Answered by `dispatch` before `apply` is reached; they never come through here.
             Request::ListPending | Request::ApproveChange { .. } | Request::RejectChange { .. } => {
@@ -1832,6 +2299,7 @@ mod tests {
 
     use super::*;
     use crate::configure::tests::new_endpoint;
+    use dnet_ipc::appupdate::{AppUpdatePhase, AppUpdateState};
     use serde_json::Value;
 
     /// A service with a fixed (test) console identity, so `dispatch` can be exercised
@@ -1869,6 +2337,38 @@ mod tests {
         let rules: Value =
             serde_json::from_str(&svc.dispatch(&Request::ListRules).unwrap()).unwrap();
         assert!(!rules["rules"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn the_ad_blocking_switch_is_remembered_and_shown_with_the_rules() {
+        struct Nothing;
+        impl crate::adblock::Compile for Nothing {
+            fn compile(
+                &self,
+                source: &std::path::Path,
+                to: &std::path::Path,
+            ) -> std::io::Result<()> {
+                std::fs::copy(source, to).map(|_| ())
+            }
+        }
+        let without = service().dispatch(&Request::SetAdBlocking { block: false });
+        assert!(without.is_err(), "no lists, so there is nothing to switch");
+
+        let dir = tempfile::tempdir().unwrap();
+        let lists = Arc::new(crate::adblock::Blocklists::new(
+            dir.path().to_owned(),
+            Box::new(Nothing),
+        ));
+        let svc = service().with_blocklists(Arc::clone(&lists));
+        let listed = json_of(svc.dispatch(&Request::ListRules));
+        assert_eq!(listed["ad_blocking"]["block"], true, "on to begin with");
+
+        let reply = json_of(svc.dispatch(&Request::SetAdBlocking { block: false }));
+        assert_eq!(reply["block"], false);
+        assert!(!lists.is_on());
+        let listed = json_of(svc.dispatch(&Request::ListRules));
+        assert_eq!(listed["ad_blocking"]["block"], false);
+        assert_eq!(listed["ad_blocking"]["names"], 0);
     }
 
     #[test]
@@ -2331,7 +2831,7 @@ mod tests {
             .unwrap();
         match svc.dispatch(&Request::AddEndpoint(Box::new(new_endpoint("home")))) {
             Err(IpcError::InvalidRequest { detail }) => {
-                assert!(detail.contains("label"), "{detail}");
+                assert!(detail.contains("that name"), "{detail}");
                 assert!(
                     !detail.contains("home"),
                     "never repeats the client's value: {detail}"
@@ -2831,8 +3331,8 @@ mod tests {
             dnet_ipc::server_setup::decode_prepared(&svc.dispatch(&prepare_amd64()).unwrap())
                 .unwrap();
         assert!(prepared.script.starts_with("#!/bin/sh"));
-        // The three carriers' ports and the exit's range (T231).
-        assert_eq!(prepared.ports.len(), 4);
+        // The three carriers' ports, join codes (ADR-0018) and the exit's range (T231).
+        assert_eq!(prepared.ports.len(), 5);
 
         let reply = svc
             .dispatch(&finish("my server", printed(&prepared)))
@@ -2860,7 +3360,7 @@ mod tests {
         let text = printed(&prepared);
         match svc.dispatch(&finish("taken", text.clone())) {
             Err(IpcError::InvalidRequest { detail }) => {
-                assert!(detail.contains("label"), "{detail}")
+                assert!(detail.contains("that name"), "{detail}")
             }
             other => panic!("{other:?}"),
         }
@@ -2960,7 +3460,7 @@ mod tests {
         let invite = invite_for(&owner, endpoint, &text, "10.9.0.3");
 
         let accept = Request::AcceptInvite {
-            invite: invite.clone(),
+            invite: invite.clone().into(),
             label: None,
         };
         // Adding a server redirects traffic, so it waits for an elevated approval, naming what it would add.
@@ -2992,7 +3492,7 @@ mod tests {
         // The key waited only for this server: a second paste finds nothing waiting.
         assert!(matches!(
             friend.dispatch(&Request::AcceptInvite {
-                invite,
+                invite: invite.into(),
                 label: None
             }),
             Err(IpcError::InvalidRequest { .. })
@@ -3008,7 +3508,7 @@ mod tests {
         ask_to_join(&asha, "Asha");
         let invite = invite_for(&owner, endpoint, &for_ravi, "10.9.0.3");
         match asha.dispatch(&Request::AcceptInvite {
-            invite,
+            invite: invite.into(),
             label: None,
         }) {
             Err(IpcError::InvalidRequest { detail }) => {
@@ -3161,7 +3661,7 @@ mod tests {
                 request: "SENTINEL not a request".to_owned(),
             }),
             friend.dispatch(&Request::AcceptInvite {
-                invite: "DNET-INVITE-1:SENTINEL".to_owned(),
+                invite: "DNET-INVITE-1:SENTINEL".into(),
                 label: None,
             }),
         ] {
@@ -3287,6 +3787,120 @@ mod tests {
     fn console_resolver_is_consulted() {
         let svc = service();
         assert_eq!(svc.console_session().unwrap().session_id, 1);
+    }
+
+    /// An updater that only records what it was asked.
+    #[derive(Default)]
+    struct FakeUpdates(Mutex<Vec<String>>);
+
+    impl FakeUpdates {
+        fn asked(&self, what: String) {
+            self.0.lock().unwrap().push(what);
+        }
+    }
+
+    impl crate::update::UpdateControl for FakeUpdates {
+        fn status(&self) -> AppUpdateState {
+            AppUpdateState {
+                current: "0.3.0".into(),
+                latest: None,
+                phase: AppUpdatePhase::Idle,
+                percent: None,
+                message: None,
+                checked_at: None,
+                automatic: true,
+                at_opening: true,
+            }
+        }
+
+        fn check(&self, install: bool, automatic: bool) -> Result<AppUpdateState, IpcError> {
+            self.asked(format!("check {install} {automatic}"));
+            Ok(self.status())
+        }
+
+        fn install(&self) -> Result<(), IpcError> {
+            self.asked("install".into());
+            Ok(())
+        }
+
+        fn set_automatic(&self, enabled: bool) -> Result<(), IpcError> {
+            self.asked(format!("automatic {enabled}"));
+            Ok(())
+        }
+
+        fn settle_after_restart(&self) -> Option<u32> {
+            None
+        }
+    }
+
+    fn update_requests() -> [Request; 4] {
+        [
+            Request::AppUpdateStatus,
+            Request::AppUpdateCheck {
+                install: true,
+                automatic: false,
+            },
+            Request::AppUpdateInstall,
+            Request::AppUpdateSetAutomatic { enabled: false },
+        ]
+    }
+
+    #[test]
+    fn t248_without_an_updater_the_update_requests_say_they_are_not_available() {
+        let svc = service();
+        for request in update_requests() {
+            match svc.dispatch(&request) {
+                Err(IpcError::InternalError { detail }) => {
+                    assert!(detail.contains("not available"), "{request:?}: {detail}");
+                }
+                other => panic!("{request:?}: {other:?}"),
+            }
+        }
+    }
+
+    /// An update is how a broken installation is put right, so a failed recovery or a refused configuration does
+    /// not stand in its way.
+    #[test]
+    fn t248_the_update_requests_reach_the_updater_even_when_nothing_else_may_change() {
+        for svc in [
+            service(),
+            unrecovered_service(),
+            service_with_refused_config(),
+        ] {
+            let updates = Arc::new(FakeUpdates::default());
+            let svc =
+                svc.with_updates(Arc::clone(&updates) as Arc<dyn crate::update::UpdateControl>);
+            let state = dnet_ipc::appupdate::decode_app_update(
+                &svc.dispatch(&Request::AppUpdateStatus).unwrap(),
+            )
+            .unwrap();
+            assert_eq!(state.current, "0.3.0");
+            for request in update_requests().into_iter().skip(1) {
+                assert!(svc.dispatch(&request).is_ok(), "{request:?}");
+            }
+            assert_eq!(
+                *updates.0.lock().unwrap(),
+                ["check true false", "install", "automatic false"]
+            );
+        }
+    }
+
+    /// Installing drops the connection, so an app that is opening is not told it may while one is wanted.
+    #[test]
+    fn t248_nothing_installs_at_opening_while_a_connection_is_left_on() {
+        let file = Arc::new(dnet_config::persist::MemoryStateFile::with_bytes(None));
+        let svc = service()
+            .with_updates(Arc::new(FakeUpdates::default()) as Arc<dyn crate::update::UpdateControl>)
+            .with_intent(Intent::new(Box::new(file)));
+        let told = |svc: &DnetService| {
+            let reply = svc.dispatch(&Request::AppUpdateStatus).unwrap();
+            dnet_ipc::appupdate::decode_app_update(&reply)
+                .unwrap()
+                .at_opening
+        };
+        assert!(told(&svc), "nothing to cut off");
+        svc.intent.as_ref().unwrap().remember_on(None).unwrap();
+        assert!(!told(&svc), "left on");
     }
 
     fn mutating_requests() -> Vec<Request> {
@@ -3511,6 +4125,43 @@ mod tests {
         ] {
             assert!(svc.dispatch(&request).is_ok(), "{request:?}");
         }
+    }
+
+    /// T247: a panic while one request held the store must not make every later request panic in turn, which left a
+    /// running service that answered nothing.
+    #[test]
+    fn a_store_lock_poisoned_by_a_bug_does_not_stop_later_requests() {
+        let svc = Arc::new(service());
+        let poisoner = Arc::clone(&svc);
+        let _ = std::thread::spawn(move || {
+            let _store = poisoner.state.lock().unwrap();
+            panic!("a handler failed while holding the store");
+        })
+        .join();
+        assert!(svc.state.is_poisoned());
+        for request in [Request::GetState, Request::ListEndpoints] {
+            assert!(svc.dispatch(&request).is_ok(), "{request:?}");
+        }
+    }
+
+    /// T247: what a person is told to do is something a person can do. The settings file is out of their reach, and
+    /// restarting a service is not something they know how to.
+    #[test]
+    fn a_refusal_says_what_a_person_can_do_about_it() {
+        let Err(IpcError::InternalError { detail }) =
+            service_with_refused_config().dispatch(&Request::Disconnect)
+        else {
+            panic!("a mutating request must be refused");
+        };
+        assert!(detail.contains("uninstall DNet Engine"), "{detail}");
+        assert!(detail.contains("delete the app data"), "{detail}");
+
+        let Err(IpcError::InternalError { detail }) =
+            unrecovered_service().dispatch(&Request::Disconnect)
+        else {
+            panic!("a mutating request must be refused");
+        };
+        assert!(detail.contains("Restart this computer"), "{detail}");
     }
 
     #[test]
@@ -4717,7 +5368,7 @@ mod tests {
         json_of(svc.dispatch(&Request::ApproveChange { id }));
 
         let reason = refusal(svc.dispatch(&add_home()));
-        assert!(reason.contains("label already exists"), "{reason}");
+        assert!(reason.contains("name already exists"), "{reason}");
         assert!(pending_ids(&svc).is_empty());
     }
 
@@ -4790,5 +5441,272 @@ mod tests {
             assert!(reason.contains("not available"), "{reason}");
         }
         assert!(pending_ids(&svc).is_empty());
+    }
+
+    // ---------------------------------------------------------------- T262: join codes
+
+    use crate::members::fake::{key, FakeDoor};
+    use dnet_provision::door::DoorError;
+
+    fn with_door(svc: DnetService, door: &Arc<FakeDoor>) -> DnetService {
+        svc.with_door(door.clone())
+    }
+
+    fn owner_with_a_door(door: &Arc<FakeDoor>) -> (DnetService, EndpointId) {
+        let (svc, endpoint) = owner_with_a_server();
+        (with_door(svc, door), endpoint)
+    }
+
+    const CLAIM: &str = "0123456789abcdef0123456789abcdef";
+
+    fn create(endpoint: EndpointId, can_invite: bool) -> Request {
+        claimed(endpoint, can_invite, CLAIM)
+    }
+
+    fn claimed(endpoint: EndpointId, can_invite: bool, claim: &str) -> Request {
+        Request::CreateJoinCode {
+            endpoint,
+            name: "Ravi laptop".to_owned(),
+            can_invite,
+            claim: claim.to_owned(),
+        }
+    }
+
+    #[test]
+    fn t262_a_code_waiting_to_be_collected_is_only_for_whoever_asked_for_it() {
+        let door = Arc::new(FakeDoor::owner());
+        let (mut svc, endpoint) = owner_with_a_door(&door);
+        svc.hold_changes = true;
+        let id = held_id(svc.dispatch(&create(endpoint, false)));
+        svc.dispatch(&Request::ApproveChange { id }).unwrap();
+        // Another program that asks for the very same thing only starts a change of its own.
+        let other = claimed(endpoint, false, &"f".repeat(32));
+        assert!(matches!(
+            svc.dispatch(&other),
+            Err(IpcError::ApprovalRequired { .. })
+        ));
+        assert!(!svc.dispatch(&Request::ListPending).unwrap().contains(CLAIM));
+        code_from(svc.dispatch(&create(endpoint, false)));
+    }
+
+    #[test]
+    fn t269_whoever_approves_is_not_sent_the_pass() {
+        let door = Arc::new(FakeDoor::owner());
+        let (mut svc, endpoint) = owner_with_a_door(&door);
+        svc.hold_changes = true;
+        let id = held_id(svc.dispatch(&create(endpoint, false)));
+        let told = svc.dispatch(&Request::ApproveChange { id }).unwrap();
+        assert!(!told.contains("DNET-PASS"), "the approver was sent the key");
+        code_from(svc.dispatch(&create(endpoint, false)));
+    }
+
+    #[test]
+    fn t262_one_approval_is_one_code_however_many_ask_at_once() {
+        let door = Arc::new(FakeDoor::owner());
+        let (mut svc, endpoint) = owner_with_a_door(&door);
+        svc.hold_changes = true;
+        for round in 0..200 {
+            let id = held_id(svc.dispatch(&create(endpoint, false)));
+            svc.dispatch(&Request::ApproveChange { id }).unwrap();
+            let start = std::sync::Barrier::new(8);
+            let given = std::thread::scope(|scope| {
+                let asking: Vec<_> = (0..8)
+                    .map(|_| {
+                        scope.spawn(|| {
+                            start.wait();
+                            svc.dispatch(&create(endpoint, false)).is_ok()
+                        })
+                    })
+                    .collect();
+                asking
+                    .into_iter()
+                    .filter_map(|t| t.join().ok())
+                    .filter(|ok| *ok)
+                    .count()
+            });
+            assert_eq!(given, 1, "round {round}");
+            let invited = door.ops().iter().filter(|op| *op == "invite").count();
+            assert_eq!(invited, round + 1, "a code was made without an approval");
+            // What the others asked for is waiting now; withdraw it before the next round.
+            let id = held_id(svc.dispatch(&create(endpoint, false)));
+            svc.dispatch(&Request::RejectChange { id }).unwrap();
+        }
+    }
+
+    fn join(pass: &str) -> Request {
+        Request::AcceptInvite {
+            invite: pass.into(),
+            label: None,
+        }
+    }
+
+    fn code_from(reply: Result<String, IpcError>) -> String {
+        dnet_ipc::members::decode_pass_made(&reply.unwrap())
+            .unwrap()
+            .pass
+    }
+
+    fn endpoints_of(svc: &DnetService) -> Vec<Value> {
+        json_of(svc.dispatch(&Request::ListEndpoints))["endpoints"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+
+    fn detail(reply: Result<String, IpcError>) -> String {
+        match reply {
+            Err(IpcError::InvalidRequest { detail }) => detail,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn t269_a_pass_from_the_owner_adds_the_server_on_another_computer_after_an_approval() {
+        let servers = Arc::new(FakeDoor::owner());
+        let (owner, endpoint) = owner_with_a_door(&servers);
+        let pass = code_from(owner.dispatch(&create(endpoint, false)));
+        assert!(pass.starts_with("DNET-PASS-1:"), "{pass}");
+        assert_eq!(servers.ops(), ["invite", "join"]);
+
+        let theirs = Arc::new(FakeDoor::owner());
+        let (friend, _file) = holding_configurable_service();
+        let friend = with_door(friend, &theirs);
+        let id = match friend.dispatch(&join(&pass)) {
+            Err(IpcError::ApprovalRequired { id, what }) => {
+                assert!(what.contains("203.0.113.10"), "{what}");
+                assert!(what.contains("my server"), "{what}");
+                id
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(
+            endpoints_of(&friend).is_empty(),
+            "nothing is added before approval"
+        );
+        json_of(friend.dispatch(&Request::ApproveChange { id }));
+        assert_eq!(endpoints_of(&friend)[0]["label"], "my server");
+        assert!(
+            theirs.ops().is_empty(),
+            "a pass asks the server for nothing"
+        );
+    }
+
+    #[test]
+    fn t269_a_damaged_pass_is_refused_before_anyone_is_asked_to_approve() {
+        let (friend, _file) = holding_configurable_service();
+        let said = detail(friend.dispatch(&join("DNET-PASS-1:half.of")));
+        assert!(said.contains("damaged or incomplete"), "{said}");
+        assert!(pending_ids(&friend).is_empty());
+        assert!(endpoints_of(&friend).is_empty());
+    }
+
+    #[test]
+    fn t262_a_code_is_not_asked_for_approval_when_the_server_would_refuse_it() {
+        let guest = Arc::new(FakeDoor::default());
+        let (mut svc, endpoint) = owner_with_a_door(&guest);
+        svc.hold_changes = true;
+        let said = detail(svc.dispatch(&create(endpoint, false)));
+        assert!(said.contains("not been given the right"), "{said}");
+
+        let mut inviter = FakeDoor::default();
+        inviter.can_invite = true;
+        let inviter = Arc::new(inviter);
+        let svc = with_door(svc, &inviter);
+        assert!(svc.hold_changes);
+        let said = detail(svc.dispatch(&create(endpoint, true)));
+        assert!(said.contains("only the owner"), "{said}");
+        assert_eq!(inviter.ops(), ["list"]);
+    }
+
+    #[test]
+    fn t269_a_server_that_cannot_be_reached_says_to_connect_first_and_holds_nothing() {
+        let door = Arc::new(FakeDoor::refusing(DoorError::Unreachable));
+        let (mut svc, endpoint) = owner_with_a_door(&door);
+        svc.hold_changes = true;
+        let said = detail(svc.dispatch(&create(endpoint, false)));
+        assert!(said.contains("Connect to it first"), "{said}");
+        assert!(pending_ids(&svc).is_empty());
+    }
+
+    #[test]
+    fn t262_the_list_names_who_is_there_and_is_reached_directly_when_not_connected() {
+        let door = Arc::new(FakeDoor::owner());
+        let (svc, endpoint) = owner_with_a_door(&door);
+        let list = dnet_ipc::members::decode_member_list(
+            &svc.dispatch(&Request::ListMembers { endpoint }).unwrap(),
+        )
+        .unwrap();
+        assert!(list.me.owner);
+        assert_eq!(list.members[1].name, "Ravi phone");
+        assert_eq!(
+            door.asked.lock().unwrap()[0].1,
+            ["203.0.113.10:80".parse().unwrap()]
+        );
+    }
+
+    #[test]
+    fn t262_taking_a_device_off_waits_for_approval_and_names_it() {
+        let door = Arc::new(FakeDoor::owner());
+        let (svc, endpoint) = owner_with_a_server();
+        let mut svc = with_door(svc, &door);
+        svc.hold_changes = true;
+        svc.dispatch(&Request::ListMembers { endpoint }).unwrap();
+        let remove = Request::RemoveMember {
+            endpoint,
+            key: key('B'),
+        };
+        let id = match svc.dispatch(&remove) {
+            Err(IpcError::ApprovalRequired { id, what }) => {
+                assert!(what.contains("Ravi phone"), "{what}");
+                assert!(what.contains("my server"), "{what}");
+                id
+            }
+            other => panic!("{other:?}"),
+        };
+        assert!(!door.ops().contains(&"remove".to_string()));
+        svc.dispatch(&Request::ApproveChange { id }).unwrap();
+        assert!(door.ops().contains(&"remove".to_string()));
+        // Someone the list does not show is refused before any prompt.
+        let said = detail(svc.dispatch(&Request::RemoveMember {
+            endpoint,
+            key: key('Z'),
+        }));
+        assert!(said.contains("not been given the right"), "{said}");
+    }
+
+    #[test]
+    fn t262_leaving_takes_the_server_off_this_computer_only_once_the_server_has_let_go() {
+        for (refusal, gone) in [
+            (None, true),
+            (Some(DoorError::NotAMember), true),
+            (Some(DoorError::OwnerStays), false),
+            (Some(DoorError::Unreachable), false),
+        ] {
+            let door = Arc::new(FakeDoor::owner());
+            door.refuse.lock().unwrap().clone_from(&refusal);
+            let (svc, endpoint) = owner_with_a_door(&door);
+            let left = svc.dispatch(&Request::LeaveServer { endpoint });
+            assert_eq!(left.is_ok(), gone, "{refusal:?}: {left:?}");
+            assert_eq!(endpoints_of(&svc).is_empty(), gone, "{refusal:?}");
+        }
+    }
+
+    #[test]
+    fn t269_a_pass_is_added_beside_a_server_of_the_same_name_never_over_it() {
+        let servers = Arc::new(FakeDoor::owner());
+        let (owner, endpoint) = owner_with_a_door(&servers);
+        let code = code_from(owner.dispatch(&create(endpoint, false)));
+
+        let (friend, _file) = configurable_service();
+        friend
+            .dispatch(&Request::AddEndpoint(Box::new(new_endpoint("my server"))))
+            .unwrap();
+        friend.dispatch(&join(&code)).unwrap();
+        let labels: Vec<_> = endpoints_of(&friend)
+            .iter()
+            .map(|e| e["label"].clone())
+            .collect();
+        assert!(labels.contains(&Value::from("my server 2")), "{labels:?}");
+        assert!(labels.contains(&Value::from("my server")), "{labels:?}");
     }
 }

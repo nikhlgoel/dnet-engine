@@ -39,4 +39,8 @@ useful reports concern:
 
 ## Supported versions
 
-There is no release yet. Only the `master` branch is supported.
+Fixes go to the newest release on the [Releases page](https://github.com/nikhlgoel/dnet-engine/releases)
+(0.3.0) and to the `master` branch. Older releases get no fixes.
+
+A fix reaches you as a new release. From 0.3.0 both apps can fetch it themselves and check the project's signature;
+on GitHub, *Watch* → *Custom* → *Releases* sends an email too.

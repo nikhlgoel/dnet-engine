@@ -59,6 +59,7 @@ use dnet_supervisor::runtime::CoreHealth;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::fatal::{essential, LostTask};
 use crate::netwatch::{self, NetworkWatch};
 use crate::telemetry::Telemetry;
 
@@ -73,6 +74,12 @@ pub type RaceOutcome = (RaceDecision, Vec<(ProfileId, ProfileProbe)>);
 pub trait Effects: Send + Sync + 'static {
     /// Facts about the machine the engine cannot observe itself (privilege, usable paths, portal).
     fn environment(&self) -> Environment;
+
+    /// What to do when a task of this orchestrator dies on a bug (T247). The service ends its process, so Windows
+    /// starts it again; a test records it.
+    fn lost_task_handler(&self) -> LostTask {
+        Arc::new(crate::fatal::end_process)
+    }
 
     /// Whether each endpoint answers a plain reachability check made outside any profile, in the
     /// order given.
@@ -120,6 +127,12 @@ pub trait Effects: Send + Sync + 'static {
     /// host that cannot tell leaves the processes out of the map instead of showing them as fine.
     fn core_health(&self) -> impl Future<Output = Vec<(CoreBinding, CoreHealth)>> + Send {
         async { Vec::new() }
+    }
+
+    /// Whether nothing has yet shown that this method carries traffic (it cannot be raced): such a tunnel is only
+    /// reported up once a live check gets through it (T254).
+    fn untested(&self, _profile: &ProfileId) -> bool {
+        false
     }
 
     /// One check that the carrying profile still moves traffic.
@@ -399,22 +412,34 @@ pub fn spawn<E: Effects>(engine: Engine, effects: Arc<E>, bus: EventBus, timing:
     let connecting = Arc::new(AtomicBool::new(false));
     let state = Arc::new(Mutex::new(snapshot_of(&engine)));
     let telemetry = Telemetry::new();
+    // Every task below is one the orchestrator cannot do without (T247).
+    let lost = effects.lost_task_handler();
 
-    tokio::spawn(execute(
-        Arc::clone(&effects),
-        work_rx,
-        message_tx.clone(),
-        timing,
-    ));
+    essential(
+        "the connection worker",
+        &lost,
+        execute(
+            Arc::clone(&effects),
+            work_rx,
+            message_tx.clone(),
+            timing,
+            Arc::clone(&lost),
+            Arc::clone(&current),
+        ),
+    );
     // Set by the actor whenever a connection comes up: the watcher then forgets what it last saw, so a process that
     // is already dead at that moment is news and not a reading it had already reported (T182).
     let rewatch = Arc::new(AtomicBool::new(false));
-    tokio::spawn(watch_cores(
-        Arc::downgrade(&effects),
-        telemetry.clone(),
-        message_tx.clone(),
-        Arc::clone(&rewatch),
-    ));
+    essential(
+        "the process watch",
+        &lost,
+        watch_cores(
+            Arc::downgrade(&effects),
+            telemetry.clone(),
+            message_tx.clone(),
+            Arc::clone(&rewatch),
+        ),
+    );
     let actor = Actor {
         engine,
         effects,
@@ -428,8 +453,9 @@ pub fn spawn<E: Effects>(engine: Engine, effects: Arc<E>, bus: EventBus, timing:
         connecting: Arc::clone(&connecting),
         state: Arc::clone(&state),
         telemetry: telemetry.clone(),
+        lost: Arc::clone(&lost),
     };
-    tokio::spawn(actor.run(message_rx));
+    essential("the connection engine", &lost, actor.run(message_rx));
 
     Handle {
         messages: message_tx,
@@ -512,6 +538,8 @@ struct Actor<E: Effects> {
     connecting: Arc<AtomicBool>,
     state: Arc<Mutex<StateSnapshot>>,
     telemetry: Telemetry,
+    /// Told when a task started here dies on a bug.
+    lost: LostTask,
 }
 
 impl<E: Effects> Actor<E> {
@@ -660,20 +688,24 @@ impl<E: Effects> Actor<E> {
             let current = Arc::clone(&current);
             move || current.load(Ordering::SeqCst) == attempt
         };
-        tokio::spawn(netwatch::run(
-            watch,
-            netwatch::Settings::default(),
-            alive,
-            moved,
-            told,
-            netwatch::Board {
-                telemetry: self.telemetry.clone(),
-                attempt,
-            },
-        ));
+        essential(
+            "the network watch",
+            &self.lost,
+            netwatch::run(
+                watch,
+                netwatch::Settings::default(),
+                alive,
+                moved,
+                told,
+                netwatch::Board {
+                    telemetry: self.telemetry.clone(),
+                    attempt,
+                },
+            ),
+        );
         // Both kinds of news go to the engine as they come, in the order each is produced. The task
         // ends when the loop does (both senders are dropped) or when the attempt is replaced.
-        tokio::spawn(async move {
+        essential("the network news", &self.lost, async move {
             loop {
                 let input = tokio::select! {
                     Some(netwatch::PathMove { from, to }) = moves.recv() => {
@@ -704,16 +736,20 @@ impl<E: Effects> Actor<E> {
         );
         let attempt = self.attempt;
         if self.effects.stream_probe_enabled() {
-            tokio::spawn(crate::stream_probe::run(
-                self.telemetry.clone(),
-                Arc::clone(&self.current),
-                attempt,
-            ));
+            essential(
+                "the stream probe",
+                &self.lost,
+                crate::stream_probe::run(
+                    self.telemetry.clone(),
+                    Arc::clone(&self.current),
+                    attempt,
+                ),
+            );
         }
         let probe_every = (timing.endpoint_probe_every.as_millis()
             / timing.live_check_every.as_millis().max(1))
         .max(1) as u64;
-        tokio::spawn(async move {
+        essential("the connection check", &self.lost, async move {
             let mut tick: u64 = 0;
             loop {
                 tokio::time::sleep(timing.live_check_every).await;
@@ -771,6 +807,8 @@ async fn execute<E: Effects>(
     mut work: mpsc::UnboundedReceiver<Work>,
     reports: mpsc::Sender<Msg>,
     timing: Timing,
+    lost: LostTask,
+    current: Arc<AtomicU64>,
 ) {
     let mut race: Option<CancellationToken> = None;
     while let Some(Work { attempt, kind }) = work.recv().await {
@@ -796,7 +834,7 @@ async fn execute<E: Effects>(
                 let token = CancellationToken::new();
                 race = Some(token.clone());
                 let (effects, reports) = (Arc::clone(&effects), reports.clone());
-                tokio::spawn(async move {
+                essential("the method race", &lost, async move {
                     let outcome = effects.race(profiles, endpoint, token.clone()).await;
                     // A cancelled race reports nothing: its result would be for a connect that no
                     // longer exists.
@@ -819,10 +857,8 @@ async fn execute<E: Effects>(
                 if let Some(token) = race.take() {
                     token.cancel();
                 }
-                let input = match effects.start_tunnel(&profile, endpoint).await {
-                    Ok(()) => Input::TunnelUp,
-                    Err(cause) => Input::StartFailed(cause),
-                };
+                let replaced = replaced(&current, attempt);
+                let input = bring_up(&*effects, &profile, endpoint, replaced).await;
                 let _ = reports.send(Msg::Report { attempt, input }).await;
             }
             WorkKind::MoveTunnel { profile, endpoint } => {
@@ -834,10 +870,8 @@ async fn execute<E: Effects>(
                 } else {
                     // Could not be done live: exactly the stop and the start the engine asked for.
                     effects.stop_tunnel().await;
-                    match effects.start_tunnel(&profile, endpoint).await {
-                        Ok(()) => Input::TunnelUp,
-                        Err(cause) => Input::StartFailed(cause),
-                    }
+                    let replaced = replaced(&current, attempt);
+                    bring_up(&*effects, &profile, endpoint, replaced).await
                 };
                 let _ = reports.send(Msg::Report { attempt, input }).await;
             }
@@ -848,6 +882,44 @@ async fn execute<E: Effects>(
             }
         }
     }
+}
+
+/// How long an untested method is given to get one check through, so that a disconnect asked for meanwhile is not
+/// kept waiting on it for longer.
+const PROOF_WAIT: Duration = Duration::from_secs(20);
+
+/// Bring a tunnel up and say what it came to. A method that could not be raced has carried nothing when its adapter
+/// appears, so it is not up until something gets through it (T254).
+/// Resolves once `attempt` is no longer the newest: the person turned the connection off, or asked for another.
+async fn replaced(current: &AtomicU64, attempt: u64) {
+    while current.load(Ordering::SeqCst) == attempt {
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+/// Start the tunnel. A method nothing could test beforehand also has to pass one check. Work runs one item at a time,
+/// so that wait gives way as soon as `replaced` resolves: the stop behind it must not queue for it (T254).
+async fn bring_up<E: Effects>(
+    effects: &E,
+    profile: &ProfileId,
+    endpoint: EndpointId,
+    replaced: impl std::future::Future<Output = ()>,
+) -> Input {
+    if let Err(cause) = effects.start_tunnel(profile, endpoint).await {
+        return Input::StartFailed(cause);
+    }
+    if effects.untested(profile) {
+        let check = tokio::select! {
+            check = tokio::time::timeout(PROOF_WAIT, effects.live_check(profile)) => check,
+            // The report is stale by now and is dropped, whatever it says.
+            () = replaced => return Input::StartFailed(FailureCause::AllProfilesBlocked),
+        };
+        if !matches!(check, Ok(LiveCheck::Passed)) {
+            tracing::warn!(%profile, "the tunnel came up but nothing got through it, so it is not connected");
+            return Input::StartFailed(FailureCause::AllProfilesBlocked);
+        }
+    }
+    Input::TunnelUp
 }
 
 // ------------------------------------------------------------------ what clients see
@@ -993,6 +1065,8 @@ mod tests {
         races: Mutex<VecDeque<Option<RaceOutcome>>>,
         tunnels: Mutex<VecDeque<Result<(), FailureCause>>>,
         checks: Mutex<VecDeque<LiveCheck>>,
+        /// Live checks never answer while this is set.
+        silent: std::sync::atomic::AtomicBool,
         calls: Mutex<Vec<String>>,
         /// What the fake says about the transport processes.
         cores: Mutex<
@@ -1023,6 +1097,10 @@ mod tests {
         movable: AtomicBool,
         /// The next process started dies while its tunnel is still being started (T182).
         dies_during_start: AtomicBool,
+        /// The named call panics, as a bug in it would (T247).
+        panics_in: Mutex<Option<&'static str>>,
+        /// The tasks the orchestrator said it lost. In the service this ends the process.
+        lost: Arc<Mutex<Vec<&'static str>>>,
     }
 
     /// A watch: the machine says which adapter carries the tunnel. By default it only follows; one
@@ -1106,6 +1184,7 @@ mod tests {
                 races: Mutex::new(VecDeque::new()),
                 tunnels: Mutex::new(VecDeque::new()),
                 checks: Mutex::new(VecDeque::new()),
+                silent: Default::default(),
                 calls: Mutex::new(Vec::new()),
                 cores: Mutex::new(Vec::new()),
                 hold_race: AtomicBool::new(false),
@@ -1120,7 +1199,14 @@ mod tests {
                 watch: Mutex::new(None),
                 movable: AtomicBool::new(false),
                 dies_during_start: AtomicBool::new(false),
+                panics_in: Mutex::new(None),
+                lost: Arc::default(),
             })
+        }
+        fn bug(&self, call: &str) {
+            // Read and released before the panic, so the lock is not poisoned.
+            let wanted = *self.panics_in.lock().unwrap();
+            assert!(wanted != Some(call), "a bug in {call}");
         }
         fn record(&self, call: impl Into<String>) {
             self.calls.lock().unwrap().push(call.into());
@@ -1131,7 +1217,12 @@ mod tests {
     }
 
     impl Effects for Script {
+        fn lost_task_handler(&self) -> LostTask {
+            let lost = Arc::clone(&self.lost);
+            Arc::new(move |what| lost.lock().unwrap().push(what))
+        }
         fn environment(&self) -> Environment {
+            self.bug("environment");
             self.environment.lock().unwrap().clone()
         }
         async fn core_health(
@@ -1140,6 +1231,7 @@ mod tests {
             dnet_core::profile::CoreBinding,
             dnet_supervisor::runtime::CoreHealth,
         )> {
+            self.bug("core_health");
             self.cores.lock().unwrap().clone()
         }
         async fn reach(&self, endpoints: &[Endpoint]) -> Vec<Reach> {
@@ -1168,6 +1260,7 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(",")
             ));
+            self.bug("race");
             if self.hold_race.load(Ordering::SeqCst) {
                 cancel.cancelled().await;
                 self.race_cancelled.store(true, Ordering::SeqCst);
@@ -1181,6 +1274,7 @@ mod tests {
             _endpoint: EndpointId,
         ) -> Result<(), FailureCause> {
             self.record(format!("start[{profile}]"));
+            self.bug("start_tunnel");
             // A new process replaces whatever was said about the old one, as the real runtime's map does; one
             // that dies while it starts is exited from the first moment.
             {
@@ -1210,8 +1304,15 @@ mod tests {
             self.record(format!("move[{profile}]"));
             self.movable.load(Ordering::SeqCst)
         }
+        fn untested(&self, profile: &ProfileId) -> bool {
+            profile.as_str() == "awg-default"
+        }
         async fn live_check(&self, _profile: &ProfileId) -> LiveCheck {
             self.record("check");
+            self.bug("live_check");
+            if self.silent.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             self.checks
                 .lock()
                 .unwrap()
@@ -1297,6 +1398,105 @@ mod tests {
                     .event
             })
             .collect()
+    }
+
+    // ---------------------------------------------------------------- a task that dies (T247)
+
+    /// A part of the engine that dies on a bug leaves a service that looks alive and does nothing: a frozen
+    /// "Connected", or "busy" for ever. Each of them says it was lost, which in the service ends the process so
+    /// Windows starts it again and start-up recovery runs.
+    #[tokio::test(start_paused = true)]
+    async fn a_part_of_the_engine_that_dies_on_a_bug_is_said_to_be_lost() {
+        for (call, lost) in [
+            ("environment", "the connection engine"),
+            ("start_tunnel", "the connection worker"),
+            ("core_health", "the process watch"),
+            ("race", "the method race"),
+            ("live_check", "the connection check"),
+        ] {
+            let rig = rig();
+            rig.script
+                .races
+                .lock()
+                .unwrap()
+                .push_back(Some(selected("hy2-default")));
+            *rig.script.panics_in.lock().unwrap() = Some(call);
+
+            rig.handle.connect(None).unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+
+            assert_eq!(*rig.script.lost.lock().unwrap(), [lost], "{call}");
+        }
+    }
+
+    /// A method that cannot be raced has never carried anything when its adapter comes up, so it is not "Connected"
+    /// until a check gets through it (T254: a frozen server read as connected for fifty seconds).
+    #[tokio::test(start_paused = true)]
+    async fn t254_an_untested_method_is_not_connected_until_a_check_gets_through() {
+        let rig = rig();
+        rig.script
+            .checks
+            .lock()
+            .unwrap()
+            .push_back(LiveCheck::Failed);
+        rig.handle.connect(Some(id("awg-default"))).unwrap();
+        let failed = until(&rig.handle, |s| s.status == ConnectionStatus::Failed).await;
+        assert_eq!(failed.active_profile, None);
+        assert!(
+            !event_names(&rig.bus).iter().any(|e| e == "PathChanged"),
+            "it was never up"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn t254_turning_off_does_not_wait_for_the_proof_check() {
+        let rig = rig();
+        rig.script.silent.store(true, Ordering::SeqCst);
+        rig.handle.connect(Some(id("awg-default"))).unwrap();
+        while !rig.script.calls().iter().any(|c| c == "check") {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let asked = tokio::time::Instant::now();
+        rig.handle.disconnect().unwrap();
+        while !rig.script.calls().iter().any(|c| c.starts_with("stop")) {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            asked.elapsed() < Duration::from_secs(1),
+            "{:?}",
+            asked.elapsed()
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn t254_an_untested_method_whose_check_passes_is_connected() {
+        let rig = rig();
+        rig.handle.connect(Some(id("awg-default"))).unwrap();
+        until(&rig.handle, |s| s.status == ConnectionStatus::Connected).await;
+        let calls = rig.script.calls();
+        let start = calls
+            .iter()
+            .position(|c| c == "start[awg-default]")
+            .unwrap();
+        assert_eq!(calls[start + 1], "check", "checked before it is called up");
+    }
+
+    /// Ending an orchestrator (a disconnect, a replacement while idle, the service stopping) loses nothing.
+    #[tokio::test(start_paused = true)]
+    async fn an_orchestrator_that_ends_properly_loses_nothing() {
+        let rig = rig();
+        rig.script
+            .races
+            .lock()
+            .unwrap()
+            .push_back(Some(selected("hy2-default")));
+        rig.handle.connect(None).unwrap();
+        until(&rig.handle, |s| s.status == ConnectionStatus::Connected).await;
+        rig.handle.disconnect().unwrap();
+        until(&rig.handle, |s| s.status == ConnectionStatus::Disconnected).await;
+        rig.handle.shutdown().await;
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert!(rig.script.lost.lock().unwrap().is_empty());
     }
 
     // ---------------------------------------------------------------- the happy path

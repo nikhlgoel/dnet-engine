@@ -34,6 +34,8 @@ struct Inner {
     tunnel: TunnelReadings,
     /// What a steady stream of small packets saw through the tunnel (T239).
     stream: StreamQuality,
+    /// The stream probe's round trips, in the shape the carrying network is drawn from (T254).
+    probed: TunnelReadings,
     /// What the runtime last said about each transport process (T170).
     cores: Vec<(CoreBinding, CoreHealth)>,
 }
@@ -80,7 +82,15 @@ impl Telemetry {
     pub fn paths(&self) -> Option<PathsSnapshot> {
         let inner = self.lock();
         let mut snapshot = inner.paths.clone()?;
-        if let Some(seen) = inner.tunnel.summary() {
+        // T254: the once-a-second probe measures what the line under the button shows, so the carrying network shows it
+        // too. The five-second check (a small download, several round trips) stands in until the probe has an answer.
+        let probed = inner.probed.summary().filter(|s| s.rtt.is_some());
+        // The loss of the same minute that line counts.
+        let probed_loss = probed
+            .as_ref()
+            .and_then(|_| inner.stream.summary())
+            .map(|s| f64::from(s.loss_permille) / 1000.0);
+        if let Some(seen) = probed.or_else(|| inner.tunnel.summary()) {
             for path in snapshot
                 .paths
                 .iter_mut()
@@ -90,7 +100,7 @@ impl Telemetry {
                 path.band = Some(seen.band);
                 path.rtt = seen.rtt;
                 path.jitter = seen.jitter;
-                path.loss = Some(seen.loss);
+                path.loss = Some(probed_loss.unwrap_or(seen.loss));
                 path.trace_ms = seen.trace_ms.clone();
                 path.typical_ms = seen.typical_ms;
             }
@@ -124,11 +134,19 @@ impl Telemetry {
         inner.stats.begin(now);
         inner.tunnel.clear();
         inner.stream.clear();
+        inner.probed.clear();
     }
 
     /// One probe of the stream finished: answered after `rtt_ms`, or (`None`) not answered (T239).
     pub fn record_stream(&self, rtt_ms: Option<u32>) {
-        self.lock().stream.record(rtt_ms);
+        let mut inner = self.lock();
+        match rtt_ms {
+            Some(ms) => inner
+                .probed
+                .answered(std::time::Duration::from_millis(u64::from(ms))),
+            None => inner.probed.lost(),
+        }
+        inner.stream.record(rtt_ms);
     }
 
     /// The connection ended.
@@ -189,6 +207,36 @@ mod tests {
         let t = Telemetry::new();
         assert_eq!(t.paths(), None);
         assert_eq!(t.stats(Instant::now()), None);
+    }
+
+    /// The card and the line under the button are one connection: one figure, from the once-a-second probe (T254).
+    #[test]
+    fn t254_the_carrying_network_shows_the_round_trip_the_stream_probe_measures() {
+        let t = Telemetry::new();
+        t.publish_paths(1, snapshot(7));
+        t.record_tunnel(Some(Duration::from_millis(80)));
+        for _ in 0..12 {
+            t.record_stream(Some(15));
+        }
+        let path = t.paths().unwrap().paths.remove(0);
+        assert_eq!(path.rtt, Some(Duration::from_millis(15)));
+    }
+
+    #[test]
+    fn t254_a_probe_that_is_never_answered_leaves_what_the_checks_saw() {
+        let t = Telemetry::new();
+        t.publish_paths(1, snapshot(7));
+        t.record_tunnel(Some(Duration::from_millis(80)));
+        for _ in 0..12 {
+            t.record_stream(None);
+        }
+        let path = t.paths().unwrap().paths.remove(0);
+        assert_eq!(path.rtt, Some(Duration::from_millis(80)));
+        assert_eq!(
+            path.loss,
+            Some(0.0),
+            "an unanswered probe server is not a lossy tunnel"
+        );
     }
 
     #[test]

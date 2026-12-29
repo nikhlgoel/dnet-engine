@@ -6,7 +6,7 @@
   import { en, fill } from '../lib/messages';
   import type { RuleView } from '../lib/model';
   import type { NewRuleInput } from '../lib/bridge';
-  import { EXAMPLE, filterRules, isFilteringRules, NO_RULE_FILTERS, valueProblem, type ActionFilter, type OriginFilter, type RuleFilters } from '../lib/rules';
+  import { cleanValue, EXAMPLE, filterRules, isFilteringRules, NO_RULE_FILTERS, valueProblem, type ActionFilter, type OriginFilter, type RuleFilters } from '../lib/rules';
 
   let { app }: { app: AppState } = $props();
 
@@ -42,7 +42,7 @@
   async function add(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     busy = true;
-    const outcome = await app.bridge.addRule({ kind, value: value.trim(), action });
+    const outcome = await app.bridge.addRule({ kind, value: cleanValue(kind, value), action });
     busy = false;
     // A rule held for approval was not refused: it waits in the list above (T160).
     const waits = !outcome.ok && outcome.code === 'ApprovalRequired';
@@ -97,10 +97,11 @@
             <option value="domain_suffix">{t.matchSuffix}</option>
             <option value="domain">{t.matchDomain}</option>
             <option value="ip_cidr">{t.matchCidr}</option>
+            <option value="application">{t.matchProgram}</option>
           </select>
         </label>
         <label>
-          {t.value}
+          {kind === 'application' ? t.programFile : t.value}
           <input class="input" type="text" autocomplete="off" spellcheck="false" placeholder={EXAMPLE[kind]} aria-invalid={problem !== null} aria-describedby={problem !== null ? 'rule-problem' : undefined} bind:value disabled={connected || busy} />
         </label>
         <label>
@@ -115,7 +116,7 @@
       {#if problem !== null}
         <p id="rule-problem" class="help-line problem" role="status">{showProblem}</p>
       {:else}
-        <p class="help-line">{t.valueHelp}</p>
+        <p class="help-line">{kind === 'application' ? t.programHelp : t.valueHelp}</p>
       {/if}
       {#if connected}
         <DisconnectNote {app} />
@@ -237,9 +238,15 @@
   /* Name, value, where it goes, and the button, on one line; two by two in a narrow window. */
   .fields {
     display: grid;
-    grid-template-columns: 1fr 1.4fr 1fr auto;
+    /* The lists are as wide as their longest words; the address takes what is left. */
+    grid-template-columns: auto minmax(0, 1fr) auto auto;
     gap: var(--s-3);
     align-items: end;
+  }
+
+  .fields input {
+    width: 100%;
+    min-width: 0;
   }
 
   .fields label {

@@ -19,12 +19,51 @@ pub const RUN_DIR_SDDL: &str = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)";
 /// Protected: SYSTEM and Administrators full control, nothing else.
 pub const RUN_FILE_SDDL: &str = "D:P(A;;FA;;;SY)(A;;FA;;;BA)";
 
+/// Where Windows keeps what every account shares. Asked of Windows, not read from the `ProgramData` variable: a
+/// program run with the person's approval inherits the variables that person's other programs can set (T248).
+#[cfg(windows)]
+pub fn program_data() -> PathBuf {
+    win::known_program_data().unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+}
+
+/// Elsewhere there is no service; the variable is what the tests give.
+#[cfg(not(windows))]
+pub fn program_data() -> PathBuf {
+    std::env::var_os("ProgramData")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"))
+}
+
 /// The run directory: `%PROGRAMDATA%\DNet Engine\run`.
 pub fn default_run_dir() -> PathBuf {
-    let base = std::env::var_os("ProgramData")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join("DNet Engine").join("run")
+    program_data().join("DNet Engine").join("run")
+}
+
+/// Refuse `dir` unless it is a real folder that only SYSTEM or Administrators own. Changes nothing.
+#[cfg(windows)]
+pub fn check_owned_dir(dir: &Path) -> std::io::Result<()> {
+    use std::io::{Error, ErrorKind};
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let refuse = |why: &str| {
+        Error::new(
+            ErrorKind::PermissionDenied,
+            format!("refusing {}: {why}", dir.display()),
+        )
+    };
+    let found = std::fs::symlink_metadata(dir)?;
+    if found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(refuse("it is a link"));
+    }
+    if !found.is_dir() {
+        return Err(refuse("it is not a directory"));
+    }
+    let sddl = win::read_owner_and_dacl_sddl(dir)?;
+    if !(sddl.starts_with("O:SY") || sddl.starts_with("O:BA")) {
+        return Err(refuse("it is not owned by SYSTEM or Administrators"));
+    }
+    Ok(())
 }
 
 /// Create `dir` if needed and make it a directory only SYSTEM and Administrators control, or
@@ -44,32 +83,14 @@ pub fn default_run_dir() -> PathBuf {
 #[cfg(windows)]
 pub fn prepare_private_dir(dir: &Path) -> std::io::Result<()> {
     use std::io::{Error, ErrorKind};
-    use std::os::windows::fs::MetadataExt;
 
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    let refuse = |why: &str| {
-        Error::new(
-            ErrorKind::PermissionDenied,
-            format!("refusing {}: {why}", dir.display()),
-        )
-    };
     let owned_by_trusted = |dir: &Path| -> std::io::Result<bool> {
         let sddl = win::read_owner_and_dacl_sddl(dir)?;
         Ok(sddl.starts_with("O:SY") || sddl.starts_with("O:BA"))
     };
 
-    match std::fs::symlink_metadata(dir) {
-        Ok(found) => {
-            if found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-                return Err(refuse("it is a link"));
-            }
-            if !found.is_dir() {
-                return Err(refuse("it is not a directory"));
-            }
-            if !owned_by_trusted(dir)? {
-                return Err(refuse("it is not owned by SYSTEM or Administrators"));
-            }
-        }
+    match check_owned_dir(dir) {
+        Ok(()) => {}
         Err(e) if e.kind() == ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
@@ -77,7 +98,13 @@ pub fn prepare_private_dir(dir: &Path) -> std::io::Result<()> {
     // Restrict the directory first, so what is written into it inherits the restriction on creation.
     win::apply_protected_dacl(dir, RUN_DIR_SDDL)?;
     if !owned_by_trusted(dir)? {
-        return Err(refuse("it is not owned by SYSTEM or Administrators"));
+        return Err(Error::new(
+            ErrorKind::PermissionDenied,
+            format!(
+                "refusing {}: it is not owned by SYSTEM or Administrators",
+                dir.display()
+            ),
+        ));
     }
     Ok(())
 }
@@ -116,6 +143,8 @@ pub mod win {
         OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
         PSID,
     };
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramData, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
 
     fn wide(s: &str) -> Vec<u16> {
         s.encode_utf16().chain(std::iter::once(0)).collect()
@@ -127,6 +156,20 @@ pub mod win {
             .encode_wide()
             .chain(std::iter::once(0))
             .collect()
+    }
+
+    /// The folder Windows itself names for shared program data.
+    pub(super) fn known_program_data() -> Option<std::path::PathBuf> {
+        use std::os::windows::ffi::OsStringExt;
+        // SAFETY: the string Windows gives is NUL-terminated, read once and freed with the call it asks for.
+        unsafe {
+            let found =
+                SHGetKnownFolderPath(&FOLDERID_ProgramData, KF_FLAG_DEFAULT, HANDLE::default())
+                    .ok()?;
+            let path = std::ffi::OsString::from_wide(found.as_wide()).into();
+            CoTaskMemFree(Some(found.0.cast_const().cast()));
+            Some(path)
+        }
     }
 
     /// Replace `path`'s DACL with the one described by `sddl`, marked protected so no

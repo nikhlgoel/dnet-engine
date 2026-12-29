@@ -410,6 +410,7 @@ mod tests {
                 ("udp", 51820, None),
                 ("udp", 443, None),
                 ("tcp", 443, None),
+                ("tcp", 80, None),
                 // The exit's range, as one rule: the person must not be told to open only its first port.
                 ("udp", 32768, Some(60999)),
             ]

@@ -1,0 +1,13 @@
+[
+  {
+    "atMs": 1730000000000,
+    "because": "Hysteria 2 carried 1.2 Mbit/s, the most of the methods tried",
+    "event": "ProfileSelected",
+    "seq": 1
+  },
+  {
+    "because": "the network carrying your connection is working normally again",
+    "event": "Recovered",
+    "seq": 2
+  }
+]

@@ -1,4 +1,8 @@
 <script lang="ts">
+  /**
+   * T250 — what Home says, ranked: the state in large words, one plain sentence, one button. A failure's
+   * explanation is behind its own control, and the button is then the way out.
+   */
   import type { Look } from '../lib/describe';
   import { en } from '../lib/messages';
   import type { Warning } from '../lib/model';
@@ -8,18 +12,28 @@
     warnings,
     notice,
     onaction,
+    ontoggle,
+    yields = false,
   }: {
     look: Look;
     warnings: Warning[];
     /** Something the person asked for was refused: the service's reason. */
     notice: string | null;
     onaction: () => void;
+    /** Turn on, turn off, cancel or stop trying: what the orb does. */
+    ontoggle: () => void;
+    /** Something above holds the way out (the kill switch): nothing here competes with it (T247). */
+    yields?: boolean;
   } = $props();
 
   /** A failure's explanation is behind an arrow: the headline says it in one line, the rest is for whoever wants it. */
   let open = $state(false);
   const failed = $derived(look.lamp === 'fail');
   const hasDetails = $derived(failed && (look.because !== '' || look.advice !== ''));
+  const word = $derived(look.switch.busy ? en.home.cancel : look.switch.on ? en.home.turnOff : en.home.turnOn);
+  // Home keeps what changes what a person should expect. That programs' own name lookups are blocked is a setting
+  // working as chosen: it is in the details and in Settings.
+  const standing = $derived(warnings.filter((w) => w !== 'EncryptedDnsOverridden'));
   // A different failure starts closed again. The headline is read through a derived string, so the effect runs when
   // the words change and not each time the service sends a fresh snapshot with the same ones (which would close the
   // card under a person's eyes every second).
@@ -30,13 +44,10 @@
   });
 </script>
 
-<div class="caption" data-fail={look.lamp === 'fail' ? '' : undefined}>
+<div class="caption" data-fail={failed ? '' : undefined}>
   {#key look.headline}
     <h1 id="headline" class="swap">{look.headline}</h1>
   {/key}
-  {#if look.facts}
-    <p class="facts num">{look.facts}</p>
-  {/if}
   {#if hasDetails}
     <button
       type="button"
@@ -56,30 +67,31 @@
         <p class="dl"><b>{en.details.toTry}</b><span>{look.advice}</span></p>
       {/if}
     </div>
-  {:else}
-    {#key look.because}
-      <p class="because swap">{look.because}</p>
+  {:else if !failed}
+    {#key look.sentence}
+      <p class="sentence swap">{look.sentence}</p>
     {/key}
-    {#if look.advice}
-      <p class="because advice">{look.advice}</p>
-    {/if}
+  {:else if look.advice}
+    <p class="sentence">{look.advice}</p>
   {/if}
-  <!-- The orb above is the switch. This line says so, and says what it is doing now, in words and not only colour. -->
-  <p class="hint">
-    <span class="w">{look.switch.word}</span>
-    <span class="dotsep" aria-hidden="true">·</span>
-    <span>{look.switch.busy ? en.switch.hintBusy : look.switch.on ? en.switch.hintOn : en.switch.hintOff}</span>
-  </p>
   <div class="row-actions">
     {#if look.action}
-      <button type="button" class="btn primary" onclick={onaction}>{look.action.label}</button>
+      <button type="button" class="btn main" class:primary={!yields} onclick={onaction}>{look.action.label}</button>
+      {#if look.switch.on}
+        <button type="button" class="btn quiet" onclick={ontoggle}>{en.home.stopTrying}</button>
+      {/if}
+    {:else}
+      <button type="button" class="btn main" class:primary={!look.switch.on && !yields} onclick={ontoggle}>{word}</button>
     {/if}
   </div>
+  {#if failed && look.switch.on}
+    <p class="standing">{en.home.stillTrying}</p>
+  {/if}
   {#if notice}
     <p class="notice" role="alert">{notice}</p>
   {/if}
-  {#each warnings as w (w)}
-    <p class="notice">{en.notices[w]}</p>
+  {#each standing as w (w)}
+    <p class="standing">{en.notices[w]}</p>
   {/each}
 </div>
 
@@ -88,7 +100,7 @@
     display: grid;
     justify-items: center;
     gap: var(--s-2);
-    padding: 0 var(--s-5) var(--s-3);
+    padding: 0 var(--s-5) var(--s-2);
     text-align: center;
   }
 
@@ -108,19 +120,23 @@
     animation: none;
   }
 
+  /* The words are sized to the room Home has: larger in a large window, smaller in a small one. */
   h1 {
-    font: 500 30px / 1.1 var(--font-display);
-    letter-spacing: -0.005em;
+    font: 600 clamp(var(--fs-2xl), 8cqh, var(--fs-state-large)) / 1.1 var(--font-display);
+    user-select: none;
+    letter-spacing: -0.01em;
     font-variation-settings: 'wdth' 92;
   }
 
   .caption[data-fail] h1 {
-    font-size: var(--fs-xl);
+    font-size: var(--fs-2xl);
   }
 
-  .facts {
+  .sentence {
+    text-wrap: balance;
     color: var(--c-text-2);
-    font-size: var(--fs-sm);
+    font-size: clamp(var(--fs-md), 3.6cqh, var(--fs-lg));
+    max-width: 52ch;
   }
 
   .more {
@@ -132,13 +148,13 @@
     border-radius: var(--r-pill);
     background: transparent;
     color: var(--c-text-2);
-    font: 500 var(--fs-sm) / 1 var(--font-ui);
+    font-size: var(--fs-md);
     cursor: pointer;
     transition: background var(--dur-1) var(--ease);
   }
 
   .more:hover {
-    background: color-mix(in srgb, var(--c-card) 70%, transparent);
+    background: var(--c-card);
     color: var(--c-text);
   }
 
@@ -172,21 +188,11 @@
     gap: var(--s-1);
     margin: 0;
     color: var(--c-text-2);
-    font-size: var(--fs-sm);
-    line-height: var(--lh-body);
   }
 
   .dl b {
-    font: 500 var(--fs-xs) / 1 var(--font-display);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
-    color: var(--c-text-3);
-  }
-
-  .because {
-    color: var(--c-text-2);
-    max-width: 54ch;
-    min-height: 3em;
+    font-weight: 600;
+    color: var(--c-text);
   }
 
   .row-actions {
@@ -195,20 +201,30 @@
     align-items: center;
     justify-content: center;
     flex-wrap: wrap;
+    margin-top: var(--s-2);
   }
 
-  .hint {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--s-2);
-    color: var(--c-text-3);
-    font-size: var(--fs-sm);
+  .main {
+    min-width: 12em;
   }
 
-  .w {
-    font: 500 var(--fs-sm) / 1 var(--font-display);
-    letter-spacing: 0.08em;
-    text-transform: uppercase;
+  .standing {
     color: var(--c-text-2);
+    font-size: var(--fs-sm);
+    max-width: 62ch;
+  }
+
+  @media (max-height: 520px) {
+    .caption {
+      gap: var(--s-1);
+    }
+
+    .row-actions {
+      margin-top: var(--s-1);
+    }
+
+    .standing {
+      font-size: var(--fs-xs);
+    }
   }
 </style>
