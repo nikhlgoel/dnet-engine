@@ -20,7 +20,6 @@ mod pins;
 #[cfg(test)]
 mod release_facts;
 mod server_cores;
-mod site_facts;
 mod spdx;
 mod stage_installer;
 mod static_runtime;

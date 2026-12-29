@@ -4,7 +4,7 @@ A self-hosted tunnel client for Windows and Android that keeps you connected on 
 Your traffic goes through a server **you** run, or one a friend shares with you, using whichever of three connection
 methods works where you are.
 
-[Website](https://nikhlgoel.github.io/dnet-engine/) ·
+[Website](https://dnetengine.vercel.app) ·
 [Download](https://github.com/nikhlgoel/dnet-engine/releases) ·
 [Changelog](CHANGELOG.md)
 

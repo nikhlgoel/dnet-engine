@@ -125,8 +125,6 @@ $RECYCLE.BIN/
 *~
 
 # ---------- The website ----------
-# Copied from docs/design/tokens.css by .github/workflows/pages.yml (and by hand for a local preview).
-site/tokens.css
 
 # ---------- Crash dumps, traces and merge leftovers ----------
 # A dump or an ETW trace holds process memory and network metadata; none belongs in history.
